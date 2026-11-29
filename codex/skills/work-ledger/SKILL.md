@@ -330,8 +330,9 @@ Items with history cannot be deleted; retire them as `dropped`.
   `repos-sync-<host>` current: stage `blocked`, owner `claude`, with the
   repositories it could not sync (dirty, diverged, off-branch, ahead in a
   pull entry) in blocked reason and next action; `installed` when all are in
-  sync. The coordinator hands a blocked one to an agent; the rules are in
-  `~/.config/repos/README.md` ("Scheduled sync").
+  sync. The same job commits idle `matters` changes and starts a headless
+  agent for other leftovers idle 6 hours; their questions land on that item.
+  Rules: `~/.config/repos/README.md` ("Scheduled sync").
 
 ## Example
 
