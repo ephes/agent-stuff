@@ -88,6 +88,9 @@ Periodic coordinator check (coordinator-start).
    (merge-*.out included): touch ~/workspaces/ws-work-planning/coordination/acks/<name>
    (coord-watchdog reports reports unacknowledged for 30 minutes; a rerun of the same name needs a new touch).
    Read coordination/watchdog/latest.json and new lines of watchdog/notifications.log and act on open findings.
+   Repos: work show repos-sync-studio and work show repos-sync-atlas (hourly repos-autosync on each host). Stage blocked =
+   repositories repos sync could not handle: hand them to one agent (rules in ~/.config/repos/README.md, "Scheduled sync";
+   fast-forward or push finished work only, never discard owner work) and tell the owner in plain words what stays his.
 5. Merging runs by itself (owner 2026-11-16: local handoff, nothing may lie around): coordination/katharina/automerge.sh,
    run by the feeder every loop, starts a clerk for every finished Codex job (parked.txt line whose <brief>.out has
    "## Runner closeout", not queued, not running) that is in neither codex/merged.txt nor codex/dropped.txt (up to
