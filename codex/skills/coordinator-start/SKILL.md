@@ -88,8 +88,8 @@ Periodic coordinator check (coordinator-start).
    (merge-*.out included): touch ~/workspaces/ws-work-planning/coordination/acks/<name>
    (coord-watchdog reports reports unacknowledged for 30 minutes; a rerun of the same name needs a new touch).
    Read coordination/watchdog/latest.json and new lines of watchdog/notifications.log and act on open findings.
-   Repos: work show repos-sync-studio and work show repos-sync-atlas (hourly repos-autosync on each host; it commits
-   idle matters changes and starts its own agent for other leftovers idle 6 hours). Relay open questions on these
+   Repos: work show repos-sync-studio and work show repos-sync-atlas (hourly repos-autosync on each host; after 6 idle hours it
+   starts its own agent for every leftover, matters included). Relay open questions on these
    items to the owner in chat with context; dispatch nothing yourself unless an item stays blocked for a day without an agent.
 5. Merging runs by itself (owner 2026-11-16: local handoff, nothing may lie around): coordination/katharina/automerge.sh,
    run by the feeder every loop, starts a clerk for every finished Codex job (parked.txt line whose <brief>.out has
