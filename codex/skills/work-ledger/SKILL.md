@@ -325,6 +325,14 @@ Items with history cannot be deleted; retire them as `dropped`.
   item's `worktree` field, or hold the unpushed or uncommitted work that makes
   it B or C.
 
+- An hourly job on the Studio and on Atlas (`repos-autosync`, LaunchAgent
+  `de.wersdoerfer.repos-autosync`, chezmoi-managed) runs `repos sync` and keeps
+  `repos-sync-<host>` current: stage `blocked`, owner `claude`, with the
+  repositories it could not sync (dirty, diverged, off-branch, ahead in a
+  pull entry) in blocked reason and next action; `installed` when all are in
+  sync. The coordinator hands a blocked one to an agent; the rules are in
+  `~/.config/repos/README.md` ("Scheduled sync").
+
 ## Example
 
 ```sh
