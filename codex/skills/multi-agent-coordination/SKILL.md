@@ -421,6 +421,25 @@ its items keep `--campaign codex-burn`, new items never get it.
   as held or not delivered is not resent: go through the work app (coordinator
   or clerk) or herdr `agent prompt` instead, and note it in the digest.
 
+## T3 Code threads
+
+In T3 Code the sidebar is a flat list, and the owner can only follow what a
+coordinator owns if its workers do not land there.
+
+- **Workers are sub-sessions**: start worker runs with `delegate_task` (or the
+  provider's native subagent tool). They nest under the coordinator, show in
+  its lineage view instead of the sidebar, and are read-only for the owner,
+  who talks to them only through the coordinator. Relay owner messages and
+  record results in the matter or ledger.
+- **Top-level threads only on request**: use `t3_thread_launch` only when the
+  owner wants to chat with a session directly. Title it with the
+  coordinator's prefix (`[Mail] …`, `[Buchhaltung] …`) and settle it with
+  `t3_thread_organize` as soon as its result is recorded.
+- **Settle on close-out**: settle every finished worker and sub-session the
+  coordinator started; leave only the pinned coordinator active. A thread on
+  another machine (laptop icon in the sidebar) takes that environment's
+  `environmentId`.
+
 ## Worker brief checklist
 
 Every brief states the item slug, goal, acceptance criteria, and:
