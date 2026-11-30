@@ -430,6 +430,40 @@ class TestScan(unittest.TestCase):
             self.assertEqual([hit[0] for hit in model_floor.scan(self.root)], ["b-kept"])
         self.assertGreater(getsize(growing), 32)
 
+    def test_file_growing_past_the_limit_during_the_retry_is_skipped(self):
+        self.write("a-growing", "gpt-5\n")
+        self.write("b-kept", "gpt-6.1\n")
+        growing = os.path.join(self.root, "a-growing")
+        before = os.stat(growing)
+        calls = []
+
+        def open_and_change(filename, *args, **kwargs):
+            fh = open(filename, *args, **kwargs)
+            if filename != growing:
+                return fh
+            read = fh.read
+
+            def read_then_change(size):
+                chunk = read(size)
+                calls.append(len(chunk))
+                if len(calls) == 1:
+                    os.utime(growing, ns=(before.st_atime_ns,
+                                          before.st_mtime_ns - 1_000_000_000))
+                elif len(calls) == 3:
+                    with open(growing, "ab") as out:
+                        out.write(b"x" * 64)
+                return chunk
+
+            fh.read = read_then_change
+            return fh
+
+        with (
+            patch.object(model_floor, "MAX_BYTES", 32),
+            patch.object(model_floor, "open", side_effect=open_and_change, create=True),
+        ):
+            self.assertEqual([hit[0] for hit in model_floor.scan(self.root)], ["b-kept"])
+        self.assertGreaterEqual(len(calls), 4)
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "requires a FIFO")
     def test_fallback_scan_skips_fifo_and_continues(self):
         os.mkfifo(os.path.join(self.root, "a-pipe"))
