@@ -244,6 +244,72 @@ class TestScan(unittest.TestCase):
         self.assertIn("config.toml", err)
         self.assertIn("Read failed", err)
 
+    def test_scan_retries_an_in_place_change_after_a_short_chunk(self):
+        self.write("config.toml", "safe___\n")
+        path = os.path.join(self.root, "config.toml")
+        before = os.stat(path)
+
+        def open_and_rewrite(filename, *args, **kwargs):
+            fh = open(filename, *args, **kwargs)
+            read = fh.read
+
+            def read_then_rewrite(size):
+                chunk = read(min(size, 4))
+                self.write("config.toml", "gpt-6.1\n")
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns - 1_000_000_000))
+                fh.read = read
+                return chunk
+
+            fh.read = read_then_rewrite
+            return fh
+
+        with patch.object(model_floor, "open", side_effect=open_and_rewrite, create=True):
+            rc, out, _ = self.run_main(path)
+        self.assertEqual(rc, 1)
+        self.assertIn("config.toml:1: gpt-6.1:", out)
+
+    def test_short_read_after_retry_reports_incomplete(self):
+        self.write("config.toml", "gpt-6.1\n")
+        path = os.path.join(self.root, "config.toml")
+        read = Mock(return_value=b"")
+
+        def open_with_short_read(filename, *args, **kwargs):
+            fh = open(filename, *args, **kwargs)
+            fh.read = read
+            return fh
+
+        with patch.object(model_floor, "open", side_effect=open_with_short_read, create=True):
+            rc, out, err = self.run_main(path)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("config.toml: file changed or ended early during read", err)
+        self.assertEqual(read.call_count, 2)
+
+    @unittest.skipIf(os.name == "nt", "replacing an open file requires POSIX")
+    def test_atomic_save_keeps_the_opened_generation(self):
+        self.write("config.toml", "gpt-6.1\n")
+        path = os.path.join(self.root, "config.toml")
+        self.write("replacement.toml", "gpt-6.2\n")
+        replacement = os.path.join(self.root, "replacement.toml")
+
+        def open_and_replace(filename, *args, **kwargs):
+            fh = open(filename, *args, **kwargs)
+            read = fh.read
+
+            def read_then_replace(size):
+                chunk = read(min(size, 4))
+                os.replace(replacement, path)
+                fh.read = read
+                return chunk
+
+            fh.read = read_then_replace
+            return fh
+
+        with patch.object(model_floor, "open", side_effect=open_and_replace, create=True):
+            rc, out, _ = self.run_main(path)
+        self.assertEqual(rc, 1)
+        self.assertIn("config.toml:1: gpt-6.1:", out)
+        self.assertEqual(self.run_main(path), (0, "", ""))
+
     def test_git_scan_still_skips_deletions_and_ignored_binary_files(self):
         self.write("staged.toml", "model = gpt-6.1\n")
         self.write("deleted.toml", "model = gpt-6.1\n")
