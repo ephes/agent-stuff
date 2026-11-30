@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A finding whose slug holds a word that mixes letters and digits, such as
+  `heis-fail2ban-own-hostname`, is no longer dropped as "bad slug". The slug
+  check used the general token rule, which reads any hyphenated run of 24 or
+  more characters with one mixed piece longer than four characters as a key;
+  the same heis finding was dropped on five runs from 23. to 28.11.2026. Slugs
+  now have their own rule (`slug_looks_like_token`): a mixed piece of 12 or
+  more characters, or three mixed pieces. Credential words still drop a slug.
+
 - The review runs on Claude instead of Codex: `claude-opus-5-5` (effort
   medium) on the claude-katharina account, as one headless `claude -p` per
   round without tools (`--tools ""`, `--restricted`, `--safe-mode`, no
