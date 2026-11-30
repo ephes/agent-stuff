@@ -60,8 +60,11 @@ At the top of a git checkout only tracked and new, not ignored files are
 scanned (`git ls-files --cached --others --exclude-standard`), so local
 scratch output that `.gitignore` covers does not count. Git path records
 retain their original bytes under the platform's filesystem encoding policy.
-If Git enumeration fails, times out or emits diagnostics on stderr, the
+If Git enumeration fails, times out or reports on stderr that its listing is
+incomplete (`warning: could not open directory`, `error:` or `fatal:`), the
 scan reports the error and exits 2, even if Git produced a partial listing.
+Other stderr output, such as the macOS xcrun shim failing to write its cache,
+is ignored.
 Elsewhere the whole tree is walked, skipping `.git`, virtual environments,
 `node_modules` and caches. A directory listing error also exits 2.
 Both scans check for regular files on the opened

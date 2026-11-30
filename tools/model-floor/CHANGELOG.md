@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Exit 2 when a directory walk cannot list a directory or Git reports an
-  enumeration diagnostic on stderr.
+- Exit 2 when a directory walk cannot list a directory or Git reports on
+  stderr that its listing is incomplete. Unrelated Git stderr output, such as
+  xcrun cache warnings in sandboxes, does not fail the scan.
 - Reject a dangling `.model-floor-allow` symlink with exit 2.
 
 - Exit 2 with the affected path when opening or reading a scan input fails.
