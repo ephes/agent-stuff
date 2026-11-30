@@ -478,6 +478,17 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(accepted, [])
         self.assertEqual(len(dropped), 3)
 
+    def test_slugs_with_mixed_words_pass_and_key_shaped_slugs_do_not(self) -> None:
+        # Dropped on five runs (23.-28.11.2026) as "bad slug": ``fail2ban`` read as part of a key.
+        for slug in ("heis-fail2ban-own-hostname", "heis-fail2ban-hostname-unresolved", "obs-ipv6-http2-backup-stalls",
+                     "heis-postgres16-debian12-upgrade"):
+            self.assertTrue(ot.slug_ok(slug), slug)
+        for slug in ("ab12cd34ef56gh78ij90kl12mn34", "heis-deadbeef1234-leak", "a1b2-c3d4-e5f6-thing",
+                     "leaked-password-hunter2", "heis-apikey-in-log"):  # fmt: skip
+            self.assertFalse(ot.slug_ok(slug), slug)
+        accepted, dropped = ot.valid_findings({"findings": [finding("heis-fail2ban-own-hostname")]}, set())
+        self.assertEqual(([f["slug"] for f in accepted], dropped), (["obs-heis-fail2ban-own-hostname"], []))
+
     def test_valid_findings_rules(self) -> None:
         answer = {"findings": [finding("thing-1"), finding("x" * 60), finding("ok-one", title=""), finding("nl\n")]}
 

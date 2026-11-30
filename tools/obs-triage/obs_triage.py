@@ -773,13 +773,24 @@ _FIXED_LINES = re.compile(
 )
 
 
+def slug_looks_like_token(slug: str) -> bool:
+    """Whether a slug (lower-case letters, digits and hyphens, at most 41 characters) may hold a key:
+    a hyphen-free piece of 12 or more characters that mixes letters and digits, or three mixed pieces.
+    Two shorter ones pass (``postgres16-debian12``: a slug is a local hint, a dropped finding costs
+    more). The general ``looks_like_token`` rejects a hyphenated run of 24 or more characters with one
+    mixed piece longer than four characters, so words such as ``fail2ban`` or ``http2`` dropped slugs."""
+
+    mixed = [p for p in slug.split("-") if re.search(r"[a-z]", p) and re.search(r"[0-9]", p)]
+    return any(len(p) >= 12 for p in mixed) or len(mixed) >= 3
+
+
 def slug_ok(slug: str) -> bool:
     """The model's slug (a hint for deduplication, kept in the run report only): syntax, and neither
     the bare nor the ``obs-`` form names a credential or looks like a token."""
 
     bare = slug.removeprefix(SLUG_PREFIX)
     forms = (bare, SLUG_PREFIX + bare)
-    return bool(SLUG.fullmatch(bare)) and not any(names_credential(f) or looks_like_token(f) for f in forms)
+    return bool(SLUG.fullmatch(bare)) and not any(names_credential(f) or slug_looks_like_token(f) for f in forms)
 
 
 def digest_safe(item: dict[str, Any]) -> dict[str, Any]:

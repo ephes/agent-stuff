@@ -80,7 +80,10 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    the day's reruns; never taken from model text, because the slug is what
    Telegram shows). The model's slug is a hint for deduplication within the
    day (3 to 41 characters of `[a-z0-9-]`, full match; not a credential word
-   or token-like; kept in the day file and the run report only); title
+   and no key-shaped piece, `slug_looks_like_token`: a piece between hyphens
+   of 12 or more characters mixing letters and digits, or three mixed
+   pieces, so words such as `fail2ban`, `ipv6` or `http2` pass; kept in the
+   day file and the run report only); title
    at most 120 and summary at most 600 characters). Each text field (the
    first 4,000 characters are looked at) is withheld whole, replaced by a
    pointer to the local run report, when
@@ -102,9 +105,9 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
      absolute path of short plain segments; or a hyphenated run of 24 or
      more (any number of hyphens, UUIDs set aside) with a piece longer than
      four characters mixing letters and digits, or three such pieces.
-   A slug or project that names a credential or looks like a token drops
-   the finding. Otherwise mail addresses become `<mail>` and whitespace
-   collapses. The item: stage `idea`,
+   A project that names a credential or looks like a token by this rule,
+   or a slug that fails its own rule above, drops the finding. Otherwise
+   mail addresses become `<mail>` and whitespace collapses. The item: stage `idea`,
    horizon `next`, owner `claude`, campaign `obs-triage`, the evidence as a
    note. At most five a day, counted over reruns (findings over the limit are
    announced as a count). Before the first write, the slugs are reserved in
