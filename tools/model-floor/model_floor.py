@@ -199,6 +199,9 @@ class GitEnumerationError(RuntimeError):
     """Git could not enumerate files for a checkout."""
 
 
+_GIT_INCOMPLETE_PREFIXES = (b"warning: could not open directory", b"error: ", b"fatal: ")
+
+
 def git_files(root):
     """Tracked and new (not ignored) files, or None if there is no .git entry."""
     try:
@@ -219,8 +222,12 @@ def git_files(root):
     if proc.returncode != 0:
         raise GitEnumerationError(f"git ls-files failed (exit {proc.returncode})")
     # ls-files can exit successfully with a partial listing and a warning.
-    if proc.stderr:
-        detail = _display_path(os.fsdecode(proc.stderr.rstrip()[:512]))
+    # Other stderr noise (such as the macOS xcrun shim failing to write its
+    # cache, or an unreadable global attributes file) does not shorten it.
+    incomplete = [line for line in (proc.stderr or b"").splitlines()
+                  if line.startswith(_GIT_INCOMPLETE_PREFIXES)]
+    if incomplete:
+        detail = _display_path(os.fsdecode(incomplete[0].rstrip()[:512]))
         raise GitEnumerationError(f"git ls-files reported a diagnostic: {detail}")
     names = sorted({os.fsdecode(n) for n in proc.stdout.split(b"\0") if n})
     return [os.path.join(root, n) for n in names]

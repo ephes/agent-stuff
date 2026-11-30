@@ -170,6 +170,28 @@ class TestScan(unittest.TestCase):
         found = sorted(f[0] for f in model_floor.scan(self.root))
         self.assertEqual(found, ["kept.md", "new.md"])
 
+    def test_harmless_git_stderr_does_not_fail_the_scan(self):
+        os.mkdir(os.path.join(self.root, ".git"))
+        noise = (b"git: error: couldn't create cache file '/tmp/xcrun_db-x' "
+                 b"(errno=Operation not permitted)\n"
+                 b"warning: unable to access '/home/u/.config/git/attributes': "
+                 b"Permission denied\n")
+        self.write("kept.md", "gpt-6.1\n")
+        proc = subprocess.CompletedProcess([], 0, stdout=b"kept.md\0", stderr=noise)
+        with patch.object(model_floor.subprocess, "run", return_value=proc):
+            found = [f[0] for f in model_floor.scan(self.root)]
+        self.assertEqual(found, ["kept.md"])
+
+    def test_incomplete_git_listing_on_stderr_fails_the_scan(self):
+        os.mkdir(os.path.join(self.root, ".git"))
+        noise = (b"git: error: couldn't create cache file\n"
+                 b"warning: could not open directory 'locked/': Permission denied\n")
+        proc = subprocess.CompletedProcess([], 0, stdout=b"", stderr=noise)
+        with patch.object(model_floor.subprocess, "run", return_value=proc):
+            with self.assertRaisesRegex(model_floor.GitEnumerationError,
+                                        "could not open directory 'locked/'"):
+                list(model_floor.iter_files(self.root))
+
     def test_unreadable_file_reports_incomplete_for_git_and_explicit_scans(self):
         rel = "kept\nconfig.toml"
         self.write(rel, "model = gpt-6.1\n")
