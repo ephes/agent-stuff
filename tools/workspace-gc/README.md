@@ -5,8 +5,10 @@ the ones that are provably safe to lose, plus the empty workspace directories
 that removed checkouts leave behind. Dry run by default. Python 3.11 or newer,
 stdlib only, no dependencies. When `python3` on the PATH is older (atlas: the
 login PATH finds `/usr/bin/python3`, 3.9), `bin/workspace-gc` runs itself again
-under the newest `python3.N` on the PATH (N from 20 down to 11), and stops with
-an error before inspecting anything when none is installed.
+under the newest working `python3.N` on the PATH (N from 20 down to 11). It
+tries the next candidate if an interpreter cannot start, fails the Python 3.11
+version check, or takes more than five seconds to answer. If none works, it
+stops with an error before inspecting anything.
 
 ```sh
 ~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc            # text report (dry run)

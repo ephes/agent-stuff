@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Skip unusable `python3.N` candidates during startup so an older working
+  Python 3.11+ on the PATH can run the command.
+
 - A removal under an old Python no longer deletes a clone half-way. On atlas
   the login PATH finds `/usr/bin/python3` (3.9) first, whose `shutil.rmtree`
   has no `dir_fd`: on 2026-11-27 `remove --apply` of finished cast-react

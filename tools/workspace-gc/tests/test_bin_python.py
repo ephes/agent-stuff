@@ -4,6 +4,7 @@ under a newer python3.1x, or stops before importing the tool."""
 import os
 import runpy
 import shutil
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -17,17 +18,19 @@ class Exec(Exception):
     pass
 
 
-def fake_execv(path, argv):
-    raise Exec(path, argv)
+def fake_execve(path, argv, env):
+    raise Exec(path, argv, env["WORKSPACE_GC_REEXEC"])
 
 
 class TestOldPython(unittest.TestCase):
-    def run_bin(self, found, env=None):
+    def run_bin(self, found, env=None, probe=None):
         which = lambda name: found.get(name)  # noqa: E731
         with mock.patch.object(sys, "version_info", OLD), \
                 mock.patch.object(sys, "argv", ["workspace-gc", "remove", "/x"]), \
                 mock.patch.object(shutil, "which", which), \
-                mock.patch.object(os, "execv", fake_execv), \
+                mock.patch.object(os, "execve", fake_execve), \
+                mock.patch.object(subprocess, "run", side_effect=probe,
+                                  return_value=subprocess.CompletedProcess([], 0)), \
                 mock.patch.dict(os.environ, env or {}, clear=False):
             if env is None:
                 os.environ.pop("WORKSPACE_GC_REEXEC", None)
@@ -38,7 +41,8 @@ class TestOldPython(unittest.TestCase):
         found = {"python3.12": "/opt/py/python3.12", "python3.14": "/opt/py/python3.14"}
         with self.assertRaises(Exec) as ctx:
             self.run_bin(found)
-        path, argv = ctx.exception.args
+        path, argv, marker = ctx.exception.args
+        self.assertEqual(marker, "1")
         self.assertEqual(path, "/opt/py/python3.14")
         self.assertEqual(argv, ["/opt/py/python3.14", os.path.realpath(BIN), "remove", "/x"])
 
@@ -46,6 +50,19 @@ class TestOldPython(unittest.TestCase):
         with self.assertRaises(Exec) as ctx:
             self.run_bin({"python3.15": "/opt/py/python3.15"})
         self.assertEqual(ctx.exception.args[0], "/opt/py/python3.15")
+
+    def test_skips_unusable_newer_candidates(self):
+        newest = "/opt/py/python3.15"
+        fallback = "/opt/py/python3.14"
+        for failure in (OSError("cannot launch"), subprocess.TimeoutExpired(newest, 5),
+                        subprocess.CompletedProcess([], 1)):
+            with self.subTest(failure=failure):
+                with self.assertRaises(Exec) as ctx:
+                    self.run_bin(
+                        {"python3.15": newest, "python3.14": fallback},
+                        probe=[failure, subprocess.CompletedProcess([], 0)],
+                    )
+                self.assertEqual(ctx.exception.args[0], fallback)
 
     def test_stops_without_newer_python(self):
         with self.assertRaises(SystemExit) as ctx:

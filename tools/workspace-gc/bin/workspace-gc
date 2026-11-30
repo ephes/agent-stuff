@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
 import shutil
+import subprocess
 import sys
 
 # Removal deletes through directory descriptors (shutil.rmtree(dir_fd=...)),
@@ -14,9 +15,19 @@ if sys.version_info < (3, 11):
     if not os.environ.get("WORKSPACE_GC_REEXEC"):
         for minor in range(20, 10, -1):   # python3.20 down to python3.11
             exe = shutil.which(f"python3.{minor}")
-            if exe:
-                os.environ["WORKSPACE_GC_REEXEC"] = "1"
-                os.execv(exe, [exe, os.path.realpath(__file__), *sys.argv[1:]])
+            if not exe:
+                continue
+            try:
+                probe = subprocess.run(
+                    [exe, "-c", "import sys; sys.exit(sys.version_info < (3, 11))"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+                )
+                if probe.returncode != 0:
+                    continue
+                os.execve(exe, [exe, os.path.realpath(__file__), *sys.argv[1:]],
+                          dict(os.environ, WORKSPACE_GC_REEXEC="1"))
+            except (OSError, subprocess.TimeoutExpired):
+                continue
     sys.exit(f"workspace-gc: needs Python 3.11 or newer, this is {sys.version.split()[0]}; "
              "install python3.14 or run the script with it")
 
