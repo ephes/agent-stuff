@@ -172,14 +172,14 @@ def _read_regular_file(path, max_bytes, *, missing_ok=False):
                 if not chunk:
                     break
                 data.extend(chunk)
+            if len(data) > max_bytes:
+                raise FileAdmissionError(f"file exceeds {max_bytes} bytes")
             after = os.fstat(fd)
             if (len(data) < before.st_size
                     or before.st_size != after.st_size
                     or before.st_mtime_ns != after.st_mtime_ns
                     or before.st_ctime_ns != after.st_ctime_ns):
                 continue
-            if len(data) > max_bytes:
-                raise FileAdmissionError(f"file exceeds {max_bytes} bytes")
             return data
     raise ScanInputError(path, "file changed or ended early during read")
 
