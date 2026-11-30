@@ -52,21 +52,23 @@ Model ids in history name what ran at that time and stay as written:
 
 The optional `.model-floor-allow` must be a readable regular UTF-8 file
 of at most 65,536 bytes with at most 256 glob entries. Blank lines and
-comments do not count toward the entry limit. Invalid configuration exits
-with status 2 before any files under that directory are scanned.
+comments do not count toward the entry limit. An absent allowlist is optional.
+A dangling allowlist symlink is invalid configuration and exits 2 before any
+files under that directory are scanned.
 
 At the top of a git checkout only tracked and new, not ignored files are
 scanned (`git ls-files --cached --others --exclude-standard`), so local
 scratch output that `.gitignore` covers does not count. Git path records
 retain their original bytes under the platform's filesystem encoding policy.
-If enumeration of a checkout fails or times out, the scan reports the
-failure and exits 2.
+If Git enumeration fails, times out or emits diagnostics on stderr, the
+scan reports the error and exits 2, even if Git produced a partial listing.
 Elsewhere the whole tree is walked, skipping `.git`, virtual environments,
-`node_modules` and caches. Both scans check for regular files on the opened
+`node_modules` and caches. A directory listing error also exits 2.
+Both scans check for regular files on the opened
 handle and skip binary files and files over 2 MB, including files that grow
 past the limit during the read.
 Files missing when a directory scan tries to open them are skipped, as are
-symlinks that do not resolve (dangling or looping). Other
+ordinary scan-input symlinks that do not resolve (dangling or looping). Other
 open errors and read errors report the affected path and exit 2. Explicit
 file targets also exit 2 if they disappear before opening.
 

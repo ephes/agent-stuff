@@ -105,6 +105,12 @@ class TestScan(unittest.TestCase):
         with patch.object(model_floor, "MAX_ALLOW_GLOBS", 2, create=True):
             self.assertEqual(self.run_main(self.root), (0, "", ""))
 
+    def test_dangling_allowlist_reports_incomplete_configuration(self):
+        os.symlink("missing", os.path.join(self.root, ".model-floor-allow"))
+        rc, out, err = self.run_main(self.root)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn(".model-floor-allow: expected a regular file", err)
+
     def test_invalid_allowlist_reports_incomplete_configuration(self):
         self.write("active.md", "gpt-6.1\n")
         path = os.path.join(self.root, ".model-floor-allow")
@@ -342,13 +348,32 @@ class TestScan(unittest.TestCase):
         self.assertEqual(self.run_main(self.root), (1, *expected))
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root bypasses permissions")
+    def test_unreadable_subdirectory_reports_incomplete_with_and_without_git(self):
+        self.write("locked/a.toml", "model = gpt-6.1\n")
+        locked = os.path.join(self.root, "locked")
+        for git in (False, True):
+            with self.subTest(git=git):
+                if git:
+                    subprocess.run(["git", "init", "-q", self.root], check=True)
+                os.chmod(locked, 0)
+                try:
+                    rc, out, err = self.run_main(self.root)
+                finally:
+                    os.chmod(locked, 0o700)
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn("locked", err)
+                self.assertIn("Permission denied", err)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root bypasses permissions")
     def test_symlink_into_unsearchable_directory_reports_incomplete(self):
         self.write("locked/a.toml", "model = gpt-6.1\n")
         os.symlink(os.path.join("locked", "a.toml"), os.path.join(self.root, "link.toml"))
+        self.write(".gitignore", "locked/\n")
+        subprocess.run(["git", "init", "-q", self.root], check=True)
         locked = os.path.join(self.root, "locked")
         os.chmod(locked, 0)
         try:
-            # The fallback walk cannot list locked/, so only the link is opened.
+            # Git ignores locked/ itself, leaving the scanner to open the link.
             rc, out, err = self.run_main(self.root)
         finally:
             os.chmod(locked, 0o700)
