@@ -1,0 +1,16 @@
+{{ if and (eq .chezmoi.os "darwin") (eq (output "scutil" "--get" "LocalHostName" | trim) "studio") -}}
+#!/bin/bash
+# (Re)load the emerge-daily-watch LaunchAgent when its plist changes.
+# Studio only, keyed on LocalHostName (.chezmoi.hostname follows reverse DNS).
+# plist hash: {{ include "private_Library/LaunchAgents/de.wersdoerfer.emerge-daily-watch.plist.tmpl" | sha256sum }}
+set -euo pipefail
+uid="$(id -u)"
+label=de.wersdoerfer.emerge-daily-watch
+plist="$HOME/Library/LaunchAgents/$label.plist"
+mkdir -p "$HOME/.local/state/emerge-daily-watch"
+launchctl bootout "gui/$uid/$label" 2>/dev/null || true
+# No GUI session (e.g. chezmoi apply over ssh before login): it loads at next login.
+launchctl bootstrap "gui/$uid" "$plist" 2>/dev/null \
+    && echo "$label LaunchAgent (re)loaded" \
+    || echo "$label LaunchAgent installed; loads at next GUI login"
+{{ end -}}

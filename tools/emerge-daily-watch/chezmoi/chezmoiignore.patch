@@ -1,0 +1,11 @@
+diff --git a/.chezmoiignore b/.chezmoiignore
+--- a/.chezmoiignore
++++ b/.chezmoiignore
+@@ -30,6 +30,7 @@
+ Library/LaunchAgents/de.wersdoerfer.obs-triage.plist
+ Library/LaunchAgents/de.wersdoerfer.obs-launchd-check.plist
+ Library/LaunchAgents/de.wersdoerfer.obs-weekly.plist
++Library/LaunchAgents/de.wersdoerfer.emerge-daily-watch.plist
+ Library/LaunchAgents/de.wersdoerfer.tm-guard.plist
+ Library/LaunchAgents/de.wersdoerfer.emerge-relay-sync.plist
+ .local/bin/emerge-relay-sync

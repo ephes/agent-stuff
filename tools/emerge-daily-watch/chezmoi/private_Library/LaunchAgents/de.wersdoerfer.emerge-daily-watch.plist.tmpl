@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Managed by chezmoi; edit the source template, not this file.
+
+         Daily at 05:15 and 07:00: reads the newest scheduled emerge pipeline
+         on git.coreso.eu (glab, SOCKS proxy 127.0.0.1:21443), collects the
+         failing frontend tests and keeps the work item emerge-daily-run
+         current (blocked for claude when frontend jobs failed). It judges
+         the pipeline once its frontend jobs are done (about 04:50; the
+         backend runs until about 06:30). The 07:00 run catches frontend jobs
+         still running at 05:15 (summer time) and reports a pipeline that
+         could not be read. agent-stuff tools/emerge-daily-watch. Studio only. -->
+    <key>Label</key>
+    <string>de.wersdoerfer.emerge-daily-watch</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{ .brew_prefix }}/opt/python@3/libexec/bin/python</string>
+        <string>{{ .chezmoi.homeDir }}/projects/agent-stuff/tools/emerge-daily-watch/bin/emerge-daily-watch</string>
+        <string>run</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>{{ .brew_prefix }}/bin:{{ .chezmoi.homeDir }}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>WORK_AGENT</key>
+        <string>emerge-daily-watch</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>5</integer>
+            <key>Minute</key>
+            <integer>15</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>7</integer>
+            <key>Minute</key>
+            <integer>0</integer>
+        </dict>
+    </array>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>{{ .chezmoi.homeDir }}/Library/Logs/emerge-daily-watch.log</string>
+    <key>StandardErrorPath</key>
+    <string>{{ .chezmoi.homeDir }}/Library/Logs/emerge-daily-watch.log</string>
+</dict>
+</plist>
