@@ -132,10 +132,6 @@ def _read_regular_file(path, max_bytes, *, missing_ok=False):
     """Read an opened regular file within max_bytes, or return None if absent."""
     try:
         fh = open(path, "rb", buffering=0, opener=_open_nonblocking)
-    except FileNotFoundError:
-        if missing_ok:
-            return None
-        raise
     except OSError as exc:
         # Some nonregular files (such as sockets) cannot be opened at all,
         # and a symlink that does not resolve (such as a loop) names none.
@@ -146,6 +142,10 @@ def _read_regular_file(path, max_bytes, *, missing_ok=False):
                 raise exc from None
             try:
                 mode = os.lstat(path).st_mode
+            except FileNotFoundError:
+                if missing_ok and exc.errno == errno.ENOENT:
+                    return None
+                raise exc from None
             except OSError:
                 raise exc from None
             if stat.S_ISLNK(mode):
@@ -218,8 +218,16 @@ def git_files(root):
         raise GitEnumerationError(f"cannot run git ls-files: {exc.strerror}") from exc
     if proc.returncode != 0:
         raise GitEnumerationError(f"git ls-files failed (exit {proc.returncode})")
+    # ls-files can exit successfully with a partial listing and a warning.
+    if proc.stderr:
+        detail = _display_path(os.fsdecode(proc.stderr.rstrip()[:512]))
+        raise GitEnumerationError(f"git ls-files reported a diagnostic: {detail}")
     names = sorted({os.fsdecode(n) for n in proc.stdout.split(b"\0") if n})
     return [os.path.join(root, n) for n in names]
+
+
+def _walk_error(exc):
+    raise ScanInputError(exc.filename, f"cannot list directory: {exc.strerror}") from exc
 
 
 def iter_files(root):
@@ -227,7 +235,7 @@ def iter_files(root):
     if tracked is not None:
         yield from tracked
         return
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for name in sorted(filenames):
             yield os.path.join(dirpath, name)

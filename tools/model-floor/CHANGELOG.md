@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Exit 2 when a directory walk cannot list a directory or Git reports an
+  enumeration diagnostic on stderr.
+- Reject a dangling `.model-floor-allow` symlink with exit 2.
+
 - Exit 2 with the affected path when opening or reading a scan input fails.
   Keep skipping files already absent when a directory scan opens them and
   symlinks that do not resolve, such as loops.
