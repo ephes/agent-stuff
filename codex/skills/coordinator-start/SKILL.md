@@ -49,17 +49,27 @@ autoround pause, blocked items) and the next steps you will take.
 
 ## 4. Schedule exactly one recurring check
 
-Claude Code: `CronList` first; if a coordinator check already exists, keep it
-and do not add another. Otherwise `CronCreate` with `cron: "7,37 * * * *"`,
-`recurring: true` and the prompt below verbatim. Recurring jobs expire after 7
-days and die with the session, so this skill re-creates the job on every
-restart. Run the same check whenever you handle worker results; scheduled
-checks fire only while the session is idle.
+Claude Code: start with `CronList` on every load, including when resuming a
+session. Identify this skill's jobs by their prompt prefix
+`Periodic coordinator check (coordinator-start)`, including the old unversioned
+prompt. Compare the stored prompt's first line with the first line below.
+
+- Keep one job whose first line matches exactly and whose schedule is
+  `7,37 * * * *` and recurring.
+- Use `CronDelete` by ID for every other job with this skill's prefix,
+  including old versions and duplicates. Leave unrelated jobs alone.
+- If no current job remains, wait for the deletions to succeed, then use
+  `CronCreate` with `cron: "7,37 * * * *"`, `recurring: true` and the prompt
+  below verbatim. This also recreates an expired job.
+
+Increment the version in the first line whenever the scheduled prompt changes,
+so a resumed session replaces stale instructions. Run the same check whenever
+you handle worker results. Scheduled checks fire between turns.
 
 ## Periodic check prompt
 
 ```text
-Periodic coordinator check (coordinator-start).
+Periodic coordinator check (coordinator-start) v1.
 0. Heartbeat: touch ~/workspaces/ws-work-planning/coordination/coordinator.heartbeat
    (coord-watchdog reports it after 45 minutes without a touch; never touch it without running this check).
 1. Usage: work usage status --max-age 30m --provider claude. Exit 0: the Studio's usage-collect LaunchAgent keeps
