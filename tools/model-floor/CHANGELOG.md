@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Exit 2 when Git returns an unterminated path record.
 - Exit 2 when a directory walk cannot list a directory or Git reports on
   stderr that its listing is incomplete. Unrelated Git stderr output, such as
   xcrun cache warnings in sandboxes, does not fail the scan.
