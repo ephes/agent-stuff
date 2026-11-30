@@ -229,6 +229,8 @@ def git_files(root):
     if incomplete:
         detail = _display_path(os.fsdecode(incomplete[0].rstrip()[:512]))
         raise GitEnumerationError(f"git ls-files reported a diagnostic: {detail}")
+    if proc.stdout and not proc.stdout.endswith(b"\0"):
+        raise GitEnumerationError("git ls-files returned an unterminated path record")
     names = sorted({os.fsdecode(n) for n in proc.stdout.split(b"\0") if n})
     return [os.path.join(root, n) for n in names]
 

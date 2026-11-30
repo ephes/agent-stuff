@@ -60,6 +60,8 @@ At the top of a git checkout only tracked and new, not ignored files are
 scanned (`git ls-files --cached --others --exclude-standard`), so local
 scratch output that `.gitignore` covers does not count. Git path records
 retain their original bytes under the platform's filesystem encoding policy.
+An empty listing is valid. Each path record must end with a NUL byte,
+and an unterminated record causes exit 2.
 If Git enumeration fails, times out or reports on stderr that its listing is
 incomplete (`warning: could not open directory`, `error:` or `fatal:`), the
 scan reports the error and exits 2, even if Git produced a partial listing.

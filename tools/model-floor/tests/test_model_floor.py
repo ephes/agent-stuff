@@ -192,6 +192,21 @@ class TestScan(unittest.TestCase):
                                         "could not open directory 'locked/'"):
                 list(model_floor.iter_files(self.root))
 
+    def test_unterminated_git_listing_fails_the_scan(self):
+        os.mkdir(os.path.join(self.root, ".git"))
+        self.write("kept.md", "model = gpt-6.2\n")
+        proc = subprocess.CompletedProcess([], 0, stdout=b"kept.md\0partial")
+        with patch.object(model_floor.subprocess, "run", return_value=proc):
+            rc, out, err = self.run_main(self.root)
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("git ls-files returned an unterminated path record", err)
+
+    def test_empty_git_listing_is_valid(self):
+        os.mkdir(os.path.join(self.root, ".git"))
+        proc = subprocess.CompletedProcess([], 0, stdout=b"")
+        with patch.object(model_floor.subprocess, "run", return_value=proc):
+            self.assertEqual(self.run_main(self.root), (0, "", ""))
+
     def test_unreadable_file_reports_incomplete_for_git_and_explicit_scans(self):
         rel = "kept\nconfig.toml"
         self.write(rel, "model = gpt-6.1\n")
