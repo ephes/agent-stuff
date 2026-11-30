@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Retry a changed or short read once on the opened file and exit 2 if the
+  retry also changes or ends early. Atomic saves can leave a complete opened
+  version available to the scan.
 - Exit 2 when Git returns an unterminated path record.
 - Exit 2 when a directory walk cannot list a directory or Git reports on
   stderr that its listing is incomplete. Unrelated Git stderr output, such as

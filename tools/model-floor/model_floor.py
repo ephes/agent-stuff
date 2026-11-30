@@ -155,21 +155,33 @@ def _read_regular_file(path, max_bytes, *, missing_ok=False):
             raise FileAdmissionError("expected a regular file") from exc
         raise
 
-    data = bytearray()
     with fh:
-        info = os.fstat(fh.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise FileAdmissionError("expected a regular file")
-        if info.st_size > max_bytes:
-            raise FileAdmissionError(f"file exceeds {max_bytes} bytes")
-        while len(data) <= max_bytes:
-            chunk = fh.read(max_bytes + 1 - len(data))
-            if not chunk:
-                break
-            data.extend(chunk)
-    if len(data) > max_bytes:
-        raise FileAdmissionError(f"file exceeds {max_bytes} bytes")
-    return data
+        fd = fh.fileno()
+        for attempt in range(2):
+            # Keep the opened inode across an atomic replacement of the path.
+            if attempt:
+                fh.seek(0)
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise FileAdmissionError("expected a regular file")
+            if before.st_size > max_bytes:
+                raise FileAdmissionError(f"file exceeds {max_bytes} bytes")
+            data = bytearray()
+            while len(data) <= max_bytes:
+                chunk = fh.read(max_bytes + 1 - len(data))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            after = os.fstat(fd)
+            if (len(data) < before.st_size
+                    or before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns
+                    or before.st_ctime_ns != after.st_ctime_ns):
+                continue
+            if len(data) > max_bytes:
+                raise FileAdmissionError(f"file exceeds {max_bytes} bytes")
+            return data
+    raise ScanInputError(path, "file changed or ended early during read")
 
 
 def scan_file(path, *, missing_ok=False):

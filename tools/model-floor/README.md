@@ -72,6 +72,13 @@ Elsewhere the whole tree is walked, skipping `.git`, virtual environments,
 Both scans check for regular files on the opened
 handle and skip binary files and files over 2 MB, including files that grow
 past the limit during the read.
+For a file within its size limit, including the allowlist, the scanner
+checks size and modification and change times on the opened handle before
+and after reading. A change or an early end of file triggers one retry from
+the start of that handle. If the retry also changes or ends early, the scan
+reports the affected path and exits 2. An atomic replacement can leave the
+opened file readable and stable, so a scan already in progress can use that
+complete version.
 Files missing when a directory scan tries to open them are skipped, as are
 ordinary scan-input symlinks that do not resolve (dangling or looping). Other
 open errors and read errors report the affected path and exit 2. Explicit
