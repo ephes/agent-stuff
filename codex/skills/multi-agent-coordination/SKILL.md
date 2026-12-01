@@ -438,9 +438,12 @@ coordinator owns if its workers do not land there.
   who talks to them only through the coordinator. Relay owner messages and
   record results in the matter or ledger.
 - **Top-level threads only on request**: use `t3_thread_launch` only when the
-  owner wants to chat with a session directly. Title it with the
-  coordinator's prefix (`[Mail] …`, `[Buchhaltung] …`) and settle it with
-  `t3_thread_organize` as soon as its result is recorded.
+  owner wants to chat with a session directly. The sidebar cannot group
+  threads, so names carry the grouping: coordinators are pinned and titled
+  in brackets (`[Mail]`, `[Weihnachten]`); a coordinator's own top-level
+  thread is titled `<Coordinator> › <topic>` (`Weihnachten › Geschenk
+  Nora`), without brackets. Settle it with `t3_thread_organize` as soon as
+  its result is recorded.
 - **Settle on close-out**: settle every finished worker and sub-session the
   coordinator started; leave only the pinned coordinator active. A thread on
   another machine (laptop icon in the sidebar) takes that environment's
