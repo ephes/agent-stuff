@@ -69,8 +69,8 @@ class TestReportPublication(unittest.TestCase):
 
         def link(*_):
             events.append("link")
-            self.assertIn("synthetic prune failure", txt.read_text())
-            self.assertEqual(json.loads(data.read_text())["prune_errors"], inv.run.prune_errors)
+            self.assertIn("synthetic prune failure", txt.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(data.read_text(encoding="utf-8"))["prune_errors"], inv.run.prune_errors)
             return "work item: updated"
 
         def unlink(path, **kwargs):
@@ -105,20 +105,20 @@ class TestReportPublication(unittest.TestCase):
         self.assertIn("synthetic prune failure", out.getvalue())
         summary = out.getvalue().splitlines()[0]
         if fault in ("second replace", "directory sync"):
-            self.assertEqual(json.loads(data.read_text())["generated_at"], "current synthetic run")
+            self.assertEqual(json.loads(data.read_text(encoding="utf-8"))["generated_at"], "current synthetic run")
             self.assertIn("publication uncertain", summary)
             sync_status = ("directory sync failed" if fault == "directory sync"
                            else "directory sync not attempted")
             self.assertIn(f"latest.json: replaced, {sync_status}", summary)
         else:
             self.assertIn("publication failed before replacement", summary)
-            self.assertEqual(data.read_text(), "prior JSON evidence")
+            self.assertEqual(data.read_text(encoding="utf-8"), "prior JSON evidence")
             self.assertIn("latest.json: unchanged", summary)
         if fault != "directory sync":
-            self.assertEqual(txt.read_text(), "prior text evidence")
+            self.assertEqual(txt.read_text(encoding="utf-8"), "prior text evidence")
             self.assertIn("latest.txt: unchanged", summary)
         else:
-            self.assertIn("current synthetic run", txt.read_text())
+            self.assertIn("current synthetic run", txt.read_text(encoding="utf-8"))
             self.assertIn("latest.txt: replaced, directory sync failed", summary)
 
 
