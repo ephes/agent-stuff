@@ -20,12 +20,17 @@ class TestReportPublication(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.check_publication(Path(tmp), "file sync", fail_unlink=True)
 
+    def test_short_write_in_either_stage_preserves_both_reports(self):
+        for name in ("latest.json", "latest.txt"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                self.check_publication(Path(tmp), f"short write while staging {name}")
+
     def check_publication(self, out_dir, fault, *, fail_unlink=False):
         txt, data = out_dir / "latest.txt", out_dir / "latest.json"
         txt.write_text("prior text evidence")
         data.write_text("prior JSON evidence")
         inv = inventory.Inventory(roots=["/synthetic"], checkouts=[], signals=ok_signals())
-        inv.run = inventory.Run(skipped=1, prune_errors={"/synthetic": "synthetic prune failure"})
+        inv.run = inventory.Run(skipped=1, prune_errors={"/synthetic/λ": "synthetic prune failure"})
         args = cli.parser().parse_args(["report", "--apply", "--out-dir", str(out_dir),
                                        "--work-item", "synthetic"])
         events = []
@@ -35,11 +40,16 @@ class TestReportPublication(unittest.TestCase):
 
         def fdopen(fd, *args, **kwargs):
             fh = real_fdopen(fd, *args, **kwargs)
-            if fault == "write" and events == ["file sync"]:
+            name = "latest.txt" if events == ["file sync"] else "latest.json"
+            if fault == f"short write while staging {name}" or (
+                    fault == "write" and name == "latest.txt"):
                 wrapped = mock.MagicMock(wraps=fh)
                 wrapped.__enter__.return_value = wrapped
                 wrapped.__exit__.side_effect = fh.__exit__
-                wrapped.write.side_effect = OSError("synthetic write failure")
+                if fault == "write":
+                    wrapped.write.side_effect = OSError("synthetic write failure")
+                else:
+                    wrapped.write.side_effect = lambda payload: fh.write(payload[:len(payload) // 2])
                 return wrapped
             return fh
 
@@ -71,6 +81,7 @@ class TestReportPublication(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(cli, "_build", return_value=inv), \
              mock.patch.object(cli, "_apply", return_value=inv.run), \
+             mock.patch.object(report, "now_iso", return_value="current synthetic run"), \
              mock.patch.object(cli.os, "fdopen", side_effect=fdopen), \
              mock.patch.object(cli.os, "fsync", side_effect=sync), \
              mock.patch.object(cli.os, "replace", side_effect=replace), \
@@ -87,15 +98,28 @@ class TestReportPublication(unittest.TestCase):
             upsert.assert_called_once()
             return
         upsert.assert_not_called()
-        self.assertIn(f"synthetic {fault} failure", out.getvalue())
-        self.assertIn("synthetic prune failure", out.getvalue())
-        if fault in ("second replace", "directory sync"):
-            self.assertIn("publication uncertain", out.getvalue())
+        if fault.startswith("short write"):
+            self.assertIn(fault, out.getvalue())
         else:
-            self.assertIn("publication failed before replacement", out.getvalue())
+            self.assertIn(f"synthetic {fault} failure", out.getvalue())
+        self.assertIn("synthetic prune failure", out.getvalue())
+        summary = out.getvalue().splitlines()[0]
+        if fault in ("second replace", "directory sync"):
+            self.assertEqual(json.loads(data.read_text())["generated_at"], "current synthetic run")
+            self.assertIn("publication uncertain", summary)
+            sync_status = ("directory sync failed" if fault == "directory sync"
+                           else "directory sync not attempted")
+            self.assertIn(f"latest.json: replaced, {sync_status}", summary)
+        else:
+            self.assertIn("publication failed before replacement", summary)
             self.assertEqual(data.read_text(), "prior JSON evidence")
+            self.assertIn("latest.json: unchanged", summary)
         if fault != "directory sync":
             self.assertEqual(txt.read_text(), "prior text evidence")
+            self.assertIn("latest.txt: unchanged", summary)
+        else:
+            self.assertIn("current synthetic run", txt.read_text())
+            self.assertIn("latest.txt: replaced, directory sync failed", summary)
 
 
 class TestReport(unittest.TestCase):

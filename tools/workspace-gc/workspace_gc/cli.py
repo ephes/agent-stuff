@@ -18,6 +18,7 @@ import socket
 import sys
 import tempfile
 from contextlib import suppress
+from dataclasses import dataclass
 
 from . import budget
 from . import empties
@@ -239,29 +240,41 @@ def _make_report_dir(path: str) -> None:
         _sync_directory(parent)
 
 
-def _publish_report(out_dir: str, files: dict[str, str]) -> str | None:
+@dataclass
+class _ReportPublication:
+    replaced: set[str]
+    directory_synced: bool | None  # None until a directory sync is attempted
+    error: OSError | None = None
+
+
+def _publish_report(out_dir: str, files: dict[str, str]) -> _ReportPublication:
     staged = {}
-    replaced = False
+    replaced = set()
+    directory_synced = None
     try:
         for name, text in files.items():
+            contents = text.encode("utf-8")
             fd, staged[name] = tempfile.mkstemp(dir=out_dir, prefix=".tmp-")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(text)
+            with os.fdopen(fd, "wb") as fh:
+                written = fh.write(contents)
+                if written != len(contents):
+                    raise OSError(f"short write while staging {name}: {written} of "
+                                  f"{len(contents)} bytes")
                 fh.flush()
                 os.fsync(fh.fileno())
         for name in files:
             os.replace(staged[name], os.path.join(out_dir, name))
             del staged[name]
-            replaced = True
+            replaced.add(name)
+        directory_synced = False
         _sync_directory(out_dir)
     except OSError as exc:
-        status = "uncertain" if replaced else "failed before replacement"
-        return f"report publication {status}: {exc}"
+        return _ReportPublication(replaced, directory_synced, exc)
     finally:
         for tmp in staged.values():
             with suppress(OSError):
                 os.unlink(tmp)
-    return None
+    return _ReportPublication(replaced, True)
 
 
 def _preview_prune(inv) -> None:
@@ -495,13 +508,23 @@ def cmd_report(a, sig, out) -> int:
     stamp = rep.now_iso()
     text = rep.to_text(inv, stamp)
     # Replace the work item's linked text last so an earlier failure leaves it intact.
-    error = _publish_report(out_dir, {
+    files = {
         "latest.json": json.dumps(rep.to_json(inv, stamp), indent=2) + "\n",
         "latest.txt": text,
-    })
+    }
+    publication = _publish_report(out_dir, files)
     msg = f"{stamp} {rep.summary_line(inv)}"
-    if error:
-        out.write(rep.escape(f"{msg}; {error}") + "\n")
+    if publication.error is not None:
+        status = "uncertain" if publication.replaced else "failed before replacement"
+        sync_status = ("directory sync not attempted" if publication.directory_synced is None
+                       else "directory sync failed")
+        file_status = "; ".join(
+            f"{name}: replaced, {sync_status}" if name in publication.replaced
+            else f"{name}: unchanged"
+            for name in files
+        )
+        out.write(rep.escape(f"{msg}; report publication {status}: {publication.error}; "
+                             f"{file_status}") + "\n")
         out.write(text)
         return code or 1
     if a.work_item:
