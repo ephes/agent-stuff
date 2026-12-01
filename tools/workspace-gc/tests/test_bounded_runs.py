@@ -1,11 +1,12 @@
 """Bounded runs: step and run time limits, the shared borrowed-objects walk,
 bounded parallelism, network timeouts and the run lock."""
 
+import io
 import json
 import os
 import time
 import unittest
-from contextlib import suppress
+from contextlib import redirect_stderr, suppress
 from unittest import mock
 
 from tests.helpers import GitFixture, ok_signals, sh
@@ -145,6 +146,48 @@ class TestRunLock(unittest.TestCase):
             # Clean up the leaked descriptor if the regression returns.
             os.close(stamp.call_args.args[0])
             raise
+
+    def test_cli_preserves_outcome_when_releasing_run_lock_fails(self):
+        argv = ["scan", "--apply", "--json", "--lock-file", self.path]
+        flock = runlock.fcntl.flock
+        close = os.close
+
+        for fault in ("unlock", "close"):
+            for scan_error in (None, OSError("synthetic scan failed")):
+                with self.subTest(fault=fault, scan_error=scan_error):
+                    closed = []
+
+                    def unlock(fd, operation):
+                        if fault == "unlock" and operation == runlock.fcntl.LOCK_UN:
+                            raise OSError("synthetic unlock failed")
+                        return flock(fd, operation)
+
+                    def close_lock(fd):
+                        close(fd)
+                        closed.append(fd)
+                        if fault == "close":
+                            raise OSError("synthetic close failed")
+
+                    inv = inventory.Inventory(roots=["/synthetic"], checkouts=[], signals=ok_signals())
+                    inv.run = inventory.Run(skipped=1)
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(cli, "_build", return_value=inv, side_effect=scan_error), \
+                         mock.patch.object(cli, "_apply", return_value=inv.run), \
+                         mock.patch.object(runlock.fcntl, "flock", side_effect=unlock), \
+                         mock.patch.object(runlock.os, "close", side_effect=close_lock), \
+                         redirect_stderr(err):
+                        if scan_error is None:
+                            self.assertEqual(cli.main(argv, signals=inv.signals, out=out), 1)
+                            self.assertIn("1 skipped", json.loads(out.getvalue())["summary"])
+                        else:
+                            with self.assertRaises(OSError) as raised:
+                                cli.main(argv, signals=inv.signals, out=out)
+                            self.assertIs(raised.exception, scan_error)
+                    self.assertIn(f"run lock release failed: synthetic {fault} failed", err.getvalue())
+                    self.assertEqual(len(closed), 1)
+                    with self.assertRaises(OSError):
+                        os.fstat(closed[0])
+                    runlock.acquire(self.path).release()
 
     def test_lock_of_a_dead_holder_is_free(self):
         import subprocess

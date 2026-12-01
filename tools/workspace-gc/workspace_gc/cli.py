@@ -17,6 +17,7 @@ import os
 import socket
 import sys
 import tempfile
+from contextlib import suppress
 
 from . import budget
 from . import empties
@@ -221,17 +222,46 @@ def _build(a, sig, only=None):
     return inv
 
 
-def _write_atomic(path: str, text: str) -> None:
-    d = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-")
+def _sync_directory(path: str) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+        os.fsync(fd)
+    finally:
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _make_report_dir(path: str) -> None:
+    if not os.path.isdir(path):
+        parent = os.path.dirname(path)
+        _make_report_dir(parent)
+        os.makedirs(path, exist_ok=True)
+        _sync_directory(parent)
+
+
+def _publish_report(out_dir: str, files: dict[str, str]) -> str | None:
+    staged = {}
+    replaced = False
+    try:
+        for name, text in files.items():
+            fd, staged[name] = tempfile.mkstemp(dir=out_dir, prefix=".tmp-")
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+        for name in files:
+            os.replace(staged[name], os.path.join(out_dir, name))
+            del staged[name]
+            replaced = True
+        _sync_directory(out_dir)
+    except OSError as exc:
+        status = "uncertain" if replaced else "failed before replacement"
+        return f"report publication {status}: {exc}"
+    finally:
+        for tmp in staged.values():
+            with suppress(OSError):
+                os.unlink(tmp)
+    return None
 
 
 def _preview_prune(inv) -> None:
@@ -454,7 +484,7 @@ def _upsert_item(a, inv, out_dir: str) -> str:
 
 def cmd_report(a, sig, out) -> int:
     out_dir = os.path.realpath(os.path.expanduser(a.out_dir))
-    os.makedirs(out_dir, exist_ok=True)
+    _make_report_dir(out_dir)
     inv = _build(a, sig)
     if a.apply:
         code = _exit_code(_apply(a, inv))
@@ -462,10 +492,17 @@ def cmd_report(a, sig, out) -> int:
         _preview_prune(inv)
         code = 0
     stamp = rep.now_iso()
-    _write_atomic(os.path.join(out_dir, "latest.txt"), rep.to_text(inv, stamp))
-    _write_atomic(os.path.join(out_dir, "latest.json"),
-                  json.dumps(rep.to_json(inv, stamp), indent=2) + "\n")
+    text = rep.to_text(inv, stamp)
+    # Replace the work item's linked text last so an earlier failure leaves it intact.
+    error = _publish_report(out_dir, {
+        "latest.json": json.dumps(rep.to_json(inv, stamp), indent=2) + "\n",
+        "latest.txt": text,
+    })
     msg = f"{stamp} {rep.summary_line(inv)}"
+    if error:
+        out.write(rep.escape(f"{msg}; {error}") + "\n")
+        out.write(text)
+        return code or 1
     if a.work_item:
         msg += f"; {_upsert_item(a, inv, out_dir)}"
     out.write(rep.escape(msg) + "\n")
@@ -501,4 +538,10 @@ def main(argv: list[str] | None = None, *, signals: sig_mod.Signals | None = Non
         return {"scan": cmd_scan, "remove": cmd_remove, "report": cmd_report}[a.cmd](a, sig, out)
     finally:
         if lock is not None:
-            lock.release()
+            try:
+                lock.release()
+            except OSError as exc:
+                # Preserve the command's result or exception, even if stderr fails.
+                with suppress(OSError):
+                    print(f"workspace-gc: run lock release failed: {rep.escape(exc)}",
+                          file=sys.stderr)

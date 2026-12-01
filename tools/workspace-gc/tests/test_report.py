@@ -1,8 +1,101 @@
+import io
 import json
+import os
+import stat
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
-from workspace_gc import report, inventory, empties, husks
+from workspace_gc import cli, report, inventory, empties, husks
 from tests.helpers import ok_signals
+
+
+class TestReportPublication(unittest.TestCase):
+    def test_receipt_requires_synced_report_pair(self):
+        for fault in (None, "write", "file sync", "first replace", "second replace", "directory sync"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                self.check_publication(Path(tmp), fault)
+
+    def test_staged_file_cleanup_failure_preserves_publication_diagnostic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.check_publication(Path(tmp), "file sync", fail_unlink=True)
+
+    def check_publication(self, out_dir, fault, *, fail_unlink=False):
+        txt, data = out_dir / "latest.txt", out_dir / "latest.json"
+        txt.write_text("prior text evidence")
+        data.write_text("prior JSON evidence")
+        inv = inventory.Inventory(roots=["/synthetic"], checkouts=[], signals=ok_signals())
+        inv.run = inventory.Run(skipped=1, prune_errors={"/synthetic": "synthetic prune failure"})
+        args = cli.parser().parse_args(["report", "--apply", "--out-dir", str(out_dir),
+                                       "--work-item", "synthetic"])
+        events = []
+        real_sync, real_replace = os.fsync, os.replace
+        real_fdopen = os.fdopen
+        real_unlink = os.unlink
+
+        def fdopen(fd, *args, **kwargs):
+            fh = real_fdopen(fd, *args, **kwargs)
+            if fault == "write" and events == ["file sync"]:
+                wrapped = mock.MagicMock(wraps=fh)
+                wrapped.__enter__.return_value = wrapped
+                wrapped.__exit__.side_effect = fh.__exit__
+                wrapped.write.side_effect = OSError("synthetic write failure")
+                return wrapped
+            return fh
+
+        def sync(fd):
+            event = "directory sync" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file sync"
+            events.append(event)
+            if event == fault:
+                raise OSError(f"synthetic {event} failure")
+            real_sync(fd)
+
+        def replace(src, dst):
+            event = "second replace" if "first replace" in events else "first replace"
+            events.append(event)
+            if event == fault:
+                raise OSError(f"synthetic {event} failure")
+            real_replace(src, dst)
+
+        def link(*_):
+            events.append("link")
+            self.assertIn("synthetic prune failure", txt.read_text())
+            self.assertEqual(json.loads(data.read_text())["prune_errors"], inv.run.prune_errors)
+            return "work item: updated"
+
+        def unlink(path, **kwargs):
+            if fail_unlink and Path(path).name.startswith(".tmp-"):
+                raise OSError("synthetic staged file cleanup failure")
+            return real_unlink(path, **kwargs)
+
+        out = io.StringIO()
+        with mock.patch.object(cli, "_build", return_value=inv), \
+             mock.patch.object(cli, "_apply", return_value=inv.run), \
+             mock.patch.object(cli.os, "fdopen", side_effect=fdopen), \
+             mock.patch.object(cli.os, "fsync", side_effect=sync), \
+             mock.patch.object(cli.os, "replace", side_effect=replace), \
+             mock.patch.object(cli.os, "unlink", side_effect=unlink), \
+             mock.patch.object(cli, "_upsert_item", side_effect=link) as upsert:
+            self.assertEqual(cli.cmd_report(args, inv.signals, out), 1)
+
+        temp_files = list(out_dir.glob(".tmp-*"))
+        self.assertEqual(len(temp_files), int(fail_unlink))
+        self.assertCountEqual(out_dir.iterdir(), [txt, data, *temp_files])
+        if fault is None:
+            self.assertEqual(events, ["file sync", "file sync", "first replace",
+                                      "second replace", "directory sync", "link"])
+            upsert.assert_called_once()
+            return
+        upsert.assert_not_called()
+        self.assertIn(f"synthetic {fault} failure", out.getvalue())
+        self.assertIn("synthetic prune failure", out.getvalue())
+        if fault in ("second replace", "directory sync"):
+            self.assertIn("publication uncertain", out.getvalue())
+        else:
+            self.assertIn("publication failed before replacement", out.getvalue())
+            self.assertEqual(data.read_text(), "prior JSON evidence")
+        if fault != "directory sync":
+            self.assertEqual(txt.read_text(), "prior text evidence")
 
 
 class TestReport(unittest.TestCase):
