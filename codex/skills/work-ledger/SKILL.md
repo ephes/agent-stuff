@@ -65,8 +65,9 @@ max 40) or `--agent <name>` on any command, which overrides it.
 - **Note progress** (`work note <slug> "<text>" [--link URL]`) to append to the
   item's history without touching its fields; `work notes <slug>` lists them.
 - **Ask** (`work ask <slug> "<text>" --kind question|approval|acceptance`)
-  rarely: only for C-class decisions and subjective acceptance checks
-  (`multi-agent-coordination`, **Decision classes**). Unknown means
+  rarely: only for C-class decisions (`multi-agent-coordination`,
+  **Decision classes**) and the rare acceptance checks only the owner can do
+  (**Rules**, *Acceptance requests are rare*). Unknown means
   investigate or park, not ask.
 - **Pick up answers** (`work responses`) at the start of a coordination turn;
   act on each one, then `work consume <id>`.
@@ -214,7 +215,7 @@ verified, not the one you expect.
 | `local` | commit exists only in a local checkout |
 | `pushed` | `git ls-remote` shows the commit on a non-default branch |
 | `merged` | the commit is on the remote default branch |
-| `installed` | running on the target device or host (version observed there) |
+| `installed` | running on the target device or host (version observed there); the end state for internal fixes |
 | `accepted` | the owner signed off via an acceptance request or directly in the UI; only the owner can sign off |
 | `blocked` / `parked` / `dropped` | cannot move / paused or finished at a checkpoint / abandoned (only the owner reopens it) |
 
@@ -230,7 +231,7 @@ Items with history cannot be deleted; retire them as `dropped`.
 - **`checked_at` is when the facts were checked** (`--checked-at now` only if
   you just re-verified them), not when you edited the item.
 - **Owner requests** are only C-class decisions (`multi-agent-coordination`,
-  **Decision classes**) and subjective acceptance checks (below): merges,
+  **Decision classes**) and rare acceptance checks (below): merges,
   routine deploys, parked reviews and planning proposals are never asked. Each request is one plain-language sentence saying what changes for
   the owner, plus a recommendation and the safe default if he does not answer
   (`Retire the Minecraft server? Nobody has played since June. I recommend
@@ -243,13 +244,25 @@ Items with history cannot be deleted; retire them as `dropped`.
   When answers arrive seconds apart (e.g. more than 5 in a minute), treat
   C-class answers in that burst as unconfirmed: do not act on them, and re-ask
   each one separately.
-- **No routine acceptance asks.** For code-only or technically verifiable
-  work, record the evidence and set the strongest verified stage (often
-  `installed`); that is the end state, not a wait on the owner. Ask for
-  acceptance only when the check is subjective (look and feel, family-facing
-  behaviour).
-- **Only the owner signs off `accepted`.** For a batch ready for subjective
-  hands-on checks, use `work ask <slug> "<what to test>" --kind acceptance --also slug2,slug3`.
+- **Internal fixes close without the owner** (owner 2026-12-01). Internal
+  fixes, robustness and maintenance work never get an acceptance request.
+  Record the evidence and set the strongest verified stage: `installed` once
+  rolled out and verified on the target (`merged` for merge-only work). That
+  is the end state. Watch it for one quiet day; if it misbehaves, move it back
+  and fix it, otherwise there is nothing more to record. Nothing in the owner's
+  view waits on such items: the work app has no list of installed items to
+  tick off.
+- **Acceptance requests are rare.** The owner's acceptance queue is only the
+  open acceptance requests (cards under *Waiting on you*), and he will hardly
+  ever try anything himself. Ask only for really important things that only
+  he can check: real hardware, his real data, a key visible feature. When in
+  doubt, do not ask. The text is one or two plain German lines saying what to
+  try, without technical detail (`Spiel auf dem iPhone im Flugmodus eine
+  geladene Folge ab: Läuft sie?`). The server rejects acceptance texts
+  over 300 characters. Do not pass `--context`; on an acceptance card it is
+  folded away under *Details*, and the item's summary is not shown.
+- **Only the owner signs off `accepted`.** For a few related items that need
+  the same hands-on check, use `work ask <slug> "<what to try>" --kind acceptance --also slug2,slug3`.
   `--also` is repeatable and comma-separated, only for acceptance; API field
   `items`, up to 200 items total including `<slug>`. Requests and responses
   carry `items` (all covered slugs, `<slug>` first) and `accepted_items` (the
@@ -257,8 +270,9 @@ Items with history cannot be deleted; retire them as `dropped`.
   The owner's *Tested OK* sets all ticked items in a bulk request to `accepted`
   directly: read `accepted_items`, act on the rest, then consume the response;
   no PUT to `accepted` is needed. Unticked items stay unchanged; fix them and
-  ask again. The owner can also accept installed items directly in the UI with
-  *Accept selected*. A single-item request keeps the existing flow: wait for
+  ask again. The owner can still accept installed items directly with
+  *Accept selected* on the Finished and item-list pages; he is not expected
+  to. A single-item request keeps the existing flow: wait for
   *tested OK*, then set `--stage accepted`. The API checks the newest
   non-withdrawn acceptance request covering each item; missing, open,
   *problem* or unticked verdicts reject that transition with `400` and

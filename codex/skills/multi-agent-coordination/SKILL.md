@@ -145,12 +145,18 @@ the campaign's values, because workers see nothing else.
   Act on one through a worker and record the outcome; consume a work-app
   response afterwards (**Planning and dispatch order** for chat
   instructions).
-- **No routine acceptance asks.** For code-only or technically verifiable
-  work, record the evidence and set the strongest verified stage (often
-  `installed`); do not ask the owner for *Tested OK*. Ask for acceptance only
-  when the check is subjective (look and feel, family-facing behaviour), with
-  `work ask <slug> "<what to test>" --kind acceptance --also slug2,slug3`; his
-  *Tested OK* sets the ticked items to `accepted` (`work-ledger`).
+- **Internal fixes close without the owner** (owner 2026-12-01: "das müssen
+  wirklich wichtige Sachen sein, weil ich werde kaum je irgendwas ausprobieren
+  selber"). Internal fixes and robustness work never get an acceptance
+  request: once rolled out and verified, `installed` (or `merged` for
+  merge-only work) is the end state; watch one quiet day, and on trouble move
+  the item back and fix it. Workers' briefs must not tell them to ask for
+  acceptance. Ask for acceptance only for rare, really important things only
+  the owner can check (real hardware, his real data, a key visible feature),
+  as one or two plain German lines saying what to try, no technical detail,
+  no `--context`: `work ask <slug> "<what to try>" --kind acceptance`
+  (`--also` for a few items needing the same check). When in doubt, do not
+  ask. His *Tested OK* sets the ticked items to `accepted` (`work-ledger`).
 - For stacked branches (for example security fixes touching the same files),
   base each on the previous unmerged branch and state the merge order in the
   brief.
