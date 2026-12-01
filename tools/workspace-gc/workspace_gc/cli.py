@@ -519,12 +519,11 @@ def cmd_report(a, sig, out) -> int:
         sync_status = ("directory sync not attempted" if publication.directory_synced is None
                        else "directory sync failed")
         file_status = "; ".join(
-            f"{name}: replaced, {sync_status}" if name in publication.replaced
-            else f"{name}: unchanged"
+            f"{name}: {'replaced' if name in publication.replaced else 'unchanged'}"
             for name in files
         )
         out.write(rep.escape(f"{msg}; report publication {status}: {publication.error}; "
-                             f"{file_status}") + "\n")
+                             f"{file_status}; {sync_status}") + "\n")
         out.write(text)
         return code or 1
     if a.work_item:

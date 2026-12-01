@@ -104,12 +104,13 @@ class TestReportPublication(unittest.TestCase):
             self.assertIn(f"synthetic {fault} failure", out.getvalue())
         self.assertIn("synthetic prune failure", out.getvalue())
         summary = out.getvalue().splitlines()[0]
+        sync_status = ("directory sync failed" if fault == "directory sync"
+                       else "directory sync not attempted")
+        self.assertTrue(summary.endswith(f"; {sync_status}"), summary)
         if fault in ("second replace", "directory sync"):
             self.assertEqual(json.loads(data.read_text(encoding="utf-8"))["generated_at"], "current synthetic run")
             self.assertIn("publication uncertain", summary)
-            sync_status = ("directory sync failed" if fault == "directory sync"
-                           else "directory sync not attempted")
-            self.assertIn(f"latest.json: replaced, {sync_status}", summary)
+            self.assertIn("latest.json: replaced;", summary)
         else:
             self.assertIn("publication failed before replacement", summary)
             self.assertEqual(data.read_text(encoding="utf-8"), "prior JSON evidence")
@@ -119,7 +120,7 @@ class TestReportPublication(unittest.TestCase):
             self.assertIn("latest.txt: unchanged", summary)
         else:
             self.assertIn("current synthetic run", txt.read_text(encoding="utf-8"))
-            self.assertIn("latest.txt: replaced, directory sync failed", summary)
+            self.assertIn("latest.txt: replaced;", summary)
 
 
 class TestReport(unittest.TestCase):
