@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Reject nonfinite or negative workspace durations before reading any sources.
+  Keep zero as the way to disable the step and run limits or walk for
+  borrowed objects on every removal.
+
+- Filter removed paths out of the remaining checkouts and prune targets in
+  linear time, preserving their order.
+
 - Sync both report files and their directory before updating the work item.
   Leave the previous report in place on staging failure and emit the current
   run's diagnostics if publication fails or its durability is uncertain.

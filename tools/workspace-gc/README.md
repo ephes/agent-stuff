@@ -359,6 +359,10 @@ started 2026-11-11 08:00 was still going after 29 hours: every clone removal
 walked all of `~/workspaces` and `~/projects` again for borrowed objects,
 ~50s per walk under load, for hundreds of clones).
 
+Pass finite, nonnegative numbers to `--step-timeout`, `--max-runtime`, and
+`--lending-ttl`. The run limit must also fit in seconds. Zero disables the
+step or run limit and makes the borrowed-objects walk run for every removal.
+
 - **One step per checkout** (`--step-timeout SECONDS`, default 600): the
   inspection of one checkout, and the re-checks before one removal, are each a
   step. Filesystem walks check the deadline once per directory, git and du get
@@ -564,7 +568,9 @@ Partial apply runs retain successful removals and report each failed prune or
 attempted empty/husk cleanup. Such runs exit 1; initial signal refusal exits 2.
 Expected keeps are not failed attempts. JSON includes prune_errors and skipped
 cleanup outcomes; text reports the same errors. Independent safe cleanup
-continues after a prune failure. Removed clone paths are not pruned afterward.
+continues after a prune failure. The run indexes successful removals by path
+once and excludes them from both the remaining checkout list and the prune
+targets, preserving the order of each list.
 
 Git safety commands remove inherited repository/object/index/namespace redirection
 and command-line config injection variables. Explicit global/system config-file
