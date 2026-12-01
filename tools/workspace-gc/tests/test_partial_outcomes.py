@@ -15,6 +15,37 @@ class TestPartialOutcomes(unittest.TestCase):
         args.regenerable_file=None
         return args, inv
 
+    def test_removed_path_filter_uses_linear_comparisons_and_preserves_order(self):
+        args, inv = self.fixture()
+        comparisons = 0
+
+        class CountedPath(str):
+            def __eq__(self, other):
+                nonlocal comparisons
+                comparisons += 1
+                return super().__eq__(other)
+
+            __hash__ = str.__hash__
+
+        inv.checkouts = [
+            inventory.Checkout(path=CountedPath(f"/synthetic/{i:03d}"), root="/synthetic",
+                               workspace="/synthetic", kind="clone", cls="A" if i % 2 else "D")
+            for i in reversed(range(100))
+        ]
+        targets = [str(co.path) for co in inv.checkouts]
+        survivors = [co for co in inv.checkouts if co.cls == "D"]
+        with mock.patch.object(inventory, "prune_targets", return_value=targets), \
+                mock.patch.object(remove, "remove_checkout", return_value="removed clone"), \
+                mock.patch.object(remove, "prune", return_value=[]) as prune, \
+                mock.patch.object(empties, "remove"), mock.patch.object(husks, "remove"):
+            run = cli._apply(args, inv)
+
+        path_comparisons = comparisons
+        self.assertEqual(inv.checkouts, survivors)
+        self.assertEqual(prune.call_args_list, [mock.call(co.path) for co in survivors])
+        self.assertEqual([co.path for co in run.removed], sorted(targets[::2]))
+        self.assertLessEqual(path_comparisons, 2 * len(targets))
+
     def test_prune_failure_keeps_partial_receipt_and_continues_cleanup(self):
         args, inv = self.fixture()
         with mock.patch.object(cli, '_build', return_value=inv), mock.patch.object(inventory, 'prune_targets', return_value=['/synthetic/owner']), mock.patch.object(remove, 'remove_checkout', return_value='removed clone /synthetic/ws/repo'), mock.patch.object(remove, 'prune', side_effect=GitError('synthetic prune failure')), mock.patch.object(empties, 'remove') as empty_cleanup, mock.patch.object(husks, 'remove') as husk_cleanup:

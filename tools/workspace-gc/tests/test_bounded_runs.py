@@ -14,6 +14,30 @@ from workspace_gc import budget, cli, git as git_mod, inventory, runlock
 from workspace_gc import remove as rm_mod
 
 
+class TestBudgetArguments(unittest.TestCase):
+    def test_nonfinite_durations_fail_before_reading_sources(self):
+        for flag in ("--step-timeout", "--max-runtime", "--lending-ttl"):
+            for value in ("nan", "inf", "-inf"):
+                with self.subTest(flag=flag, value=value):
+                    self.assert_invalid_duration(flag, value)
+        self.assert_invalid_duration("--max-runtime", "1e308")
+
+    def assert_invalid_duration(self, flag, value):
+        err = io.StringIO()
+        with redirect_stderr(err), mock.patch.object(cli, "_signals") as signals, \
+                mock.patch.object(cli, "cmd_scan"), self.assertRaises(SystemExit) as exc:
+            cli.main(["scan", f"{flag}={value}"], out=io.StringIO())
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn(f"argument {flag}:", err.getvalue())
+        signals.assert_not_called()
+
+    def test_zero_disables_step_and_runtime_limits(self):
+        args = cli.parser().parse_args(["scan", "--step-timeout=0", "--max-runtime=0"])
+        self.assertIsNone(cli._clock(args).deadline)
+        with budget.step(args.step_timeout):
+            self.assertIsNone(budget.remaining())
+
+
 class TestBudget(unittest.TestCase):
     def test_no_step_means_no_limit(self):
         self.assertIsNone(budget.remaining())

@@ -55,11 +55,11 @@ def _finite(value: str) -> float:
     return n
 
 
-def _seconds(value: str) -> float:
-    n = float(value)
-    if n < 0:
-        raise argparse.ArgumentTypeError("must not be negative")
-    return n
+def _runtime_minutes(value: str) -> float:
+    minutes = _finite(value)
+    if not math.isfinite(minutes * 60):
+        raise argparse.ArgumentTypeError("must be representable as a finite number of seconds")
+    return minutes
 
 
 def _common(p: argparse.ArgumentParser) -> None:
@@ -89,14 +89,14 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-sizes", action="store_true", help="skip du (faster)")
     p.add_argument("--jobs", type=_jobs, default=8,
                    help=f"checkouts inspected in parallel (1-{inv_mod.MAX_JOBS}, default %(default)s)")
-    p.add_argument("--step-timeout", type=_seconds, default=DEFAULT_STEP_TIMEOUT, metavar="SECONDS",
+    p.add_argument("--step-timeout", type=_finite, default=DEFAULT_STEP_TIMEOUT, metavar="SECONDS",
                    help="time limit for inspecting one checkout and for the re-checks before one "
                         "removal; out of time means class C or skip (default %(default)g; 0: none)")
-    p.add_argument("--max-runtime", type=_seconds, default=DEFAULT_MAX_RUNTIME, metavar="MINUTES",
+    p.add_argument("--max-runtime", type=_runtime_minutes, default=DEFAULT_MAX_RUNTIME, metavar="MINUTES",
                    help="time limit for the whole run: checkouts not inspected by then are class C, "
                         "removals not started by then are skipped and the report is written "
                         "(default %(default)g; 0: none)")
-    p.add_argument("--lending-ttl", type=_seconds, default=inv_mod.DEFAULT_LENDING_TTL,
+    p.add_argument("--lending-ttl", type=_finite, default=inv_mod.DEFAULT_LENDING_TTL,
                    metavar="SECONDS",
                    help="reuse the walk for repositories borrowing a clone's objects for this "
                         "long between removals (default %(default)g; 0: walk for every removal)")
@@ -309,9 +309,10 @@ def _apply(a, inv) -> inv_mod.Run:
             outcome = f"skipped: {exc}"
             co.reasons.insert(0, f"not removed in this run: {exc}")
         run.outcomes.append({"path": co.path, "outcome": outcome})
-    inv.checkouts = [c for c in inv.checkouts if c not in run.removed]
+    removed_paths = {co.path for co in run.removed}
+    inv.checkouts = [c for c in inv.checkouts if c.path not in removed_paths]
     # A clone successfully removed above has no worktree metadata left.
-    targets = [r for r in targets if not any(co.path == r for co in run.removed)]
+    targets = [r for r in targets if r not in removed_paths]
     cleanup_left = lambda: any(e.removable for e in inv.empty_dirs) or \
         any(h.removable or h.stale for h in inv.husks)
     if _clock(a).expired():
