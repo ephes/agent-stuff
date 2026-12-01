@@ -12,7 +12,8 @@ from tests.helpers import ok_signals
 
 class TestReportPublication(unittest.TestCase):
     def test_receipt_requires_synced_report_pair(self):
-        for fault in (None, "write", "file sync", "first replace", "second replace", "directory sync"):
+        for fault in (None, "write", "file sync", "first replace", "first replace after rename",
+                      "second replace", "directory sync"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 self.check_publication(Path(tmp), fault)
 
@@ -66,6 +67,8 @@ class TestReportPublication(unittest.TestCase):
             if event == fault:
                 raise OSError(f"synthetic {event} failure")
             real_replace(src, dst)
+            if fault == f"{event} after rename":
+                raise OSError(f"synthetic {fault} failure")
 
         def link(*_):
             events.append("link")
@@ -111,13 +114,22 @@ class TestReportPublication(unittest.TestCase):
             self.assertEqual(json.loads(data.read_text(encoding="utf-8"))["generated_at"], "current synthetic run")
             self.assertIn("publication uncertain", summary)
             self.assertIn("latest.json: replaced;", summary)
+        elif fault.startswith("first replace"):
+            self.assertIn("publication uncertain", summary)
+            self.assertIn("latest.json: replacement uncertain;", summary)
+            if fault == "first replace":
+                self.assertEqual(data.read_text(encoding="utf-8"), "prior JSON evidence")
+            else:
+                self.assertEqual(json.loads(data.read_text(encoding="utf-8"))["generated_at"],
+                                 "current synthetic run")
         else:
             self.assertIn("publication failed before replacement", summary)
             self.assertEqual(data.read_text(encoding="utf-8"), "prior JSON evidence")
             self.assertIn("latest.json: unchanged", summary)
         if fault != "directory sync":
             self.assertEqual(txt.read_text(encoding="utf-8"), "prior text evidence")
-            self.assertIn("latest.txt: unchanged", summary)
+            self.assertIn("latest.txt: replacement uncertain" if fault == "second replace"
+                          else "latest.txt: unchanged", summary)
         else:
             self.assertIn("current synthetic run", txt.read_text(encoding="utf-8"))
             self.assertIn("latest.txt: replaced;", summary)

@@ -13,8 +13,9 @@
 - Preserve both previous reports when either staging write falls short of
   the expected UTF-8 byte count.
 
-- On report publication failure, show which files were replaced and the
-  status of the directory sync before skipping the work item update.
+- On report publication failure, show which files were replaced, which were
+  left unchanged and which rename raised with an uncertain outcome, plus the
+  status of the directory sync, before skipping the work item update.
 
 - Sync both report files and their directory before updating the work item.
   Leave the previous report in place on staging failure and emit the current

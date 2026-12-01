@@ -245,12 +245,15 @@ class _ReportPublication:
     replaced: set[str]
     directory_synced: bool | None  # None until a directory sync is attempted
     error: OSError | None = None
+    # A failed rename may still have taken effect (e.g. a lost NFS reply).
+    uncertain: str | None = None
 
 
 def _publish_report(out_dir: str, files: dict[str, str]) -> _ReportPublication:
     staged = {}
     replaced = set()
     directory_synced = None
+    attempting = None
     try:
         for name, text in files.items():
             contents = text.encode("utf-8")
@@ -263,13 +266,15 @@ def _publish_report(out_dir: str, files: dict[str, str]) -> _ReportPublication:
                 fh.flush()
                 os.fsync(fh.fileno())
         for name in files:
+            attempting = name
             os.replace(staged[name], os.path.join(out_dir, name))
+            attempting = None
             del staged[name]
             replaced.add(name)
         directory_synced = False
         _sync_directory(out_dir)
     except OSError as exc:
-        return _ReportPublication(replaced, directory_synced, exc)
+        return _ReportPublication(replaced, directory_synced, exc, attempting)
     finally:
         for tmp in staged.values():
             with suppress(OSError):
@@ -515,11 +520,14 @@ def cmd_report(a, sig, out) -> int:
     publication = _publish_report(out_dir, files)
     msg = f"{stamp} {rep.summary_line(inv)}"
     if publication.error is not None:
-        status = "uncertain" if publication.replaced else "failed before replacement"
+        status = ("uncertain" if publication.replaced or publication.uncertain
+                  else "failed before replacement")
         sync_status = ("directory sync not attempted" if publication.directory_synced is None
                        else "directory sync failed")
         file_status = "; ".join(
-            f"{name}: {'replaced' if name in publication.replaced else 'unchanged'}"
+            f"{name}: " + ("replaced" if name in publication.replaced
+                           else "replacement uncertain" if name == publication.uncertain
+                           else "unchanged")
             for name in files
         )
         out.write(rep.escape(f"{msg}; report publication {status}: {publication.error}; "
