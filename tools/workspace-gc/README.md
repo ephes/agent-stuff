@@ -330,6 +330,15 @@ hours. The job
 - sets the work item's next action to the one-line summary, and withdraws the
   approval requests that earlier, report-only versions of the job opened.
 
+The job syncs both staged files, replaces JSON first and the linked text
+second, then syncs the output directory before updating the work item.
+A failure before replacement preserves both previous files. After any
+replacement, a publication failure is reported as uncertain because the
+files can show different runs or the new names may be unsynced. On publication
+failure the command emits the current report to stdout, skips the work item
+update, and returns 1 for an otherwise successful run. A refused run still
+returns 2.
+
 To preview what the next run would do, run the same command without `--apply`
 and with another `--out-dir` and no `--work-item`, so the last real report
 stays in place:
@@ -405,7 +414,9 @@ walked all of `~/workspaces` and `~/projects` again for borrowed objects,
   kernel releases the lock when the holder exits, however it exits, so a
   killed run leaves nothing to clean up. Lock release attempts to close its
   descriptor once, even if unlocking fails. If both operations report OS
-  errors, release reports the unlock error. A dry-run `scan` takes no lock.
+  errors, release reports the unlock error. The CLI writes release errors to
+  stderr and preserves the command's exit status or original exception.
+  A dry-run `scan` takes no lock.
 
 ## Removal guards
 

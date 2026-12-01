@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Sync both report files and their directory before updating the work item.
+  Leave the previous report in place on staging failure and emit the current
+  run's diagnostics if publication fails or its durability is uncertain.
+
+- Preserve the command's result or original exception when releasing the run
+  lock fails, and report the release failure on stderr.
+
 - Skip unusable `python3.N` candidates during startup so an older working
   Python 3.11+ on the PATH can run the command.
 
