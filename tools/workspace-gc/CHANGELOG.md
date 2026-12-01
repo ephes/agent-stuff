@@ -9,6 +9,12 @@
 - Filter removed paths out of the remaining checkouts and prune targets in
   linear time, preserving their order.
 
+- Preserve both previous reports when either staging write falls short of
+  the expected UTF-8 byte count.
+
+- On report publication failure, show which files were replaced and the
+  status of the directory sync before skipping the work item update.
+
 - Sync both report files and their directory before updating the work item.
   Leave the previous report in place on staging failure and emit the current
   run's diagnostics if publication fails or its durability is uncertain.

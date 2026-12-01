@@ -330,14 +330,15 @@ hours. The job
 - sets the work item's next action to the one-line summary, and withdraws the
   approval requests that earlier, report-only versions of the job opened.
 
-The job syncs both staged files, replaces JSON first and the linked text
-second, then syncs the output directory before updating the work item.
-A failure before replacement preserves both previous files. After any
-replacement, a publication failure is reported as uncertain because the
-files can show different runs or the new names may be unsynced. On publication
-failure the command emits the current report to stdout, skips the work item
-update, and returns 1 for an otherwise successful run. A refused run still
-returns 2.
+The job checks the UTF-8 byte count and syncs each staged file before any
+replacement. It replaces JSON first and the linked text second, then syncs the
+output directory before updating the work item. A failure before replacement
+preserves both previous files. On publication failure, the diagnostic shows
+which files were replaced and whether directory sync failed or was never
+attempted. If text replacement fails after JSON replacement, the text stays
+as it was and the JSON shows the current run with unconfirmed durability.
+The command emits the current report to stdout, skips the work item update,
+and returns 1 for an otherwise successful run. A refused run still returns 2.
 
 To preview what the next run would do, run the same command without `--apply`
 and with another `--out-dir` and no `--work-item`, so the last real report
