@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tests: the Telegram-bot-token fixture is built at runtime instead of one literal (GitHub secret
+  scanning flagged the synthetic value on 2026-12-02; it was never a real token; the alert is closed as "used in tests"). The coordination test gate now scans
+  every tracked file: no secret-shaped literal or file name outside `tests/`, and no Telegram
+  bot token anywhere.
 - `import`: the cutover import of the old coordination directory (plan coord-state-work-app § 4
   Phase 3 steps 2-3): classification by the plan's precedence, clerks with parent, open Codex
   handoffs bundled from their clones after the secret check (optional local fetch proof), the old

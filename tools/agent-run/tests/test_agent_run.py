@@ -100,7 +100,7 @@ class SecretScanTests(unittest.TestCase):
 
     def test_kinds(self):
         self.assertEqual(["telegram-bot-token"],
-                         self.kinds("bot 123456789:AAH-abcdefghijklmnopqrstuvwxyz01234"))
+                         self.kinds("bot " + "123456789" + ":" + "AAH-abcdefghijklmnopqrstuvwxyz01234"))
         self.assertEqual(["sops-ciphertext"], self.kinds("pw: ENC[AES256_GCM,data:abc=,iv:x"))
         self.assertIn("age-key", self.kinds("AGE-SECRET-KEY-1" + "Q" * 58))
         self.assertIn("private-key", self.kinds("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n"))

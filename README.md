@@ -73,7 +73,8 @@ files; run it with the other suites before every push.
 
 `coordination/tests` (`cd coordination && python3 -m unittest discover -s tests -t .`) is part
 of the gate too: it runs the secret check (the same module as `agent-run check-secrets`) over
-every file in `coordination/` and fails on an expired campaign add-on. `tools/agent-run` runs its
+every file in `coordination/`, scans every tracked file of the repo (no finding outside a `tests/`
+directory, no Telegram bot token anywhere) and fails on an expired campaign add-on. `tools/agent-run` runs its
 suite (about 2 minutes, real processes and local git remotes) the same way as the other tools.
 
 The synthetic tmux sampler suite runs explicitly with
