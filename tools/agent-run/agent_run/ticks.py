@@ -127,7 +127,10 @@ def resync(client):
             # coordinator decides (its local data stay); nothing is redelivered.
             runner.log(f"resync {name}/{aid}: {exc}")
             continue
-        active = (answer.get("attempt") or {}).get("state") in ("starting", "running")
+        # {"run", "attempt"}: 201 recreated (active), 200 the attempt the app still has. Without
+        # an attempt state, deliver again: a repeated upload/finish is a replay on the server.
+        state = (answer.get("attempt") or {}).get("state")
+        active = state is None or state in ("starting", "running")
         if res is not None:
             if active:
                 # the restored app lost the result (and maybe the bundle): upload (a replay if

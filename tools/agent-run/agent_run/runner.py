@@ -37,7 +37,10 @@ def lock(name):
     longer at its path is dropped and taken again on the new file."""
     for _ in range(5):
         path = store.run_dir(name) / ".lock"
-        fh = open(path, "a")
+        try:
+            fh = open(path, "a")
+        except FileNotFoundError:  # gc removed the directory after run_dir created it
+            continue
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:

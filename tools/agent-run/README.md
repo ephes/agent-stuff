@@ -142,8 +142,9 @@ the brief tells the clerk what is already pushed.
   starts queued runs the scheduler assigned to this host.
 - `resync`: for each local attempt of the last 14 days that the server had started, sends the run
   (the run record of the start answer; the server compares only kind and item of a run it still
-  has) and the attempt (`running` or `starting`) to `/api/runs/resync`. When the answer shows
-  the attempt active (the restored app lost the result), an ended attempt is delivered again (a
+  has) and the attempt (`running` or `starting`) to `/api/runs/resync`. The answer is
+  `{"run", "attempt"}` (201 recreated, 200 the attempt the app already has). When it shows the
+  attempt active, or names no attempt state, the restored app lost the result: an ended attempt is delivered again (a
   bundle is uploaded and proven again: the restored app may predate the upload); an attempt the
   restored app has already ended keeps its delivery as it is. Live attempts are re-reported as
   `running`. A 409 (other kind/item, another active attempt) is logged
@@ -204,5 +205,7 @@ restart.
 
 ```sh
 TMPDIR=<scratch> python3 tests/e2e_local.py --work-ledger <work-ledger worktree> [--real-claude]
-``` LaunchAgent templates for
-`deliver` and `schedule` are in the chezmoi source, ignored (not installed) until the cutover.
+```
+
+LaunchAgent templates for `deliver` and `schedule` are in the chezmoi source, ignored (not
+installed) until the cutover.
