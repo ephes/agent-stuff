@@ -11,6 +11,10 @@ def canon(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+CREATE_FIELDS = {"name", "kind", "item", "parent", "campaign", "repo", "host_requirement", "account",
+                 "model", "effort", "task_hours", "implementer_pool", "integrates", "brief", "rules_ref"}
+
+
 class State:
     def __init__(self):
         self.lock = threading.Lock()
@@ -96,6 +100,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"runs": [dict(r, brief=None) for r in rows],
                                     "count": len(rows), "next_cursor": None})
         if path == "/api/runs" and method == "POST":
+            unknown = sorted(set(body) - CREATE_FIELDS)
+            if unknown:  # as the server: unknown fields are a validation error
+                return self._send(400, {"error": "validation failed",
+                                        "details": {"__all__": [f"Unknown fields: {', '.join(unknown)}."]}})
             name = body["name"]
             h = canon(body)
             if name in st.runs:
@@ -112,8 +120,8 @@ class Handler(BaseHTTPRequestHandler):
             if att["attempt_id"] not in st.attempts:
                 st.attempts[att["attempt_id"]] = dict(att, run=run["name"], result=None)
                 r["state"], r["current_attempt"] = "running", att["attempt_id"]
-                return self._send(201, {"run": r})
-            return self._send(200, {"run": r})
+                return self._send(201, {"run": r, "attempt": st.attempts[att["attempt_id"]]})
+            return self._send(200, {"run": r, "attempt": st.attempts[att["attempt_id"]]})
         m = re.fullmatch(r"/api/runs/attempts/([^/]+)/(\w+)", path)
         if m:
             return self._attempt(method, m.group(1), m.group(2), query, raw, body)
@@ -195,8 +203,12 @@ class Handler(BaseHTTPRequestHandler):
             if sha != query["sha256"]:
                 return self._send(400, {"error": "hash"})
             old = st.bundles.get(run["name"])
-            if old and old["attempt_id"] == aid and old["sha256"] != sha:
-                return self._send(409, {"error": "different bundle"})
+            if old and old["attempt_id"] == aid:  # as the server: replay check before the rest
+                if old["sha256"] != sha:
+                    return self._send(409, {"error": "different bundle"})
+                return self._send(200, {})
+            if ended:
+                return self._send(409, {"error": "attempt ended"})
             st.bundles[run["name"]] = {"attempt_id": aid, "data": data, "sha256": sha,
                                        "head": query["head"], "base": query["base"],
                                        "origin_pool": a.get("pool", "")}

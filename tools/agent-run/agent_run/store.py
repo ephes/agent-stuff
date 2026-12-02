@@ -29,6 +29,12 @@ def now():
     return dt.datetime.now(dt.timezone.utc)
 
 
+def age_s(text):
+    """Seconds since an ISO time stamp (infinite when missing or unreadable)."""
+    t = parse_iso(text)
+    return (now() - t).total_seconds() if t else float("inf")
+
+
 def iso(t=None):
     return (t or now()).isoformat(timespec="seconds")
 

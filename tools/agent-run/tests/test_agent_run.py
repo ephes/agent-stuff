@@ -161,7 +161,26 @@ class StoreAndProcTests(Base):
                  str(TOOL)], capture_output=True, text=True)
             self.assertEqual(0, out.returncode, out.stderr)
             base = os.getpriority(os.PRIO_PROCESS, 0)
-            self.assertEqual(str(max(5, min(20, base + outer))), out.stdout.strip())
+            cap = 20 if sys.platform == "darwin" else 19   # highest nice value
+            self.assertEqual(str(max(5, min(cap, base + outer))), out.stdout.strip())
+
+    def test_lock_on_a_removed_file_is_taken_again(self):
+        import fcntl
+        real = fcntl.flock
+        calls = []
+
+        def flock_then_gc(fh, op):  # gc removes the run directory between open and flock
+            real(fh, op)
+            if not calls:
+                calls.append(1)
+                shutil.rmtree(store.run_dir("lk"))
+        with mock.patch.object(runner.fcntl, "flock", flock_then_gc):
+            fh = runner.lock("lk")
+        self.assertIsNotNone(fh)
+        path = store.run_dir("lk") / ".lock"
+        self.assertEqual(os.stat(path).st_ino, os.fstat(fh.fileno()).st_ino)
+        self.assertIsNone(runner.lock("lk"))
+        fh.close()
 
     def test_stop_group_kills_grandchildren(self):
         p, w = proc.spawn_held(["sh", "-c", "sleep 60 & sleep 60"], env=os.environ.copy(),
@@ -504,6 +523,52 @@ class HandoffTests(Base):
         self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
         self.assertEqual("stored", self.st.runs["i7"]["handoff_state"])
 
+    def test_bundle_missing_after_restore_is_uploaded_again(self):
+        self.remote()
+        self.st.add_run(name="i9", kind="implement", repo="ephes/demo",
+                        brief="FAKE: mkdir -p \"$AGENT_RUN_WORKSPACES/ws-i9\" && cd "
+                              "\"$AGENT_RUN_WORKSPACES/ws-i9\" && git clone -q \"$U\" demo && cd demo"
+                              " && git switch -q -c impl/i9 && echo w > a && git add a && "
+                              "git commit -qm w\n")
+        r = self.agent_run("i9", U=str(self.tmp / "remotes/ephes/demo.git"),
+                           AGENT_RUN_GIT_URL=f"file://{self.tmp}/gone/{{repo}}.git")
+        self.assertEqual(1, r.returncode, r.stderr)
+        adir = self.only_attempt("i9")
+        self.st.bundles.clear()   # the app was restored from a backup older than the upload
+        self.assertEqual(1, ticks.deliver(self.client, start_assigned=False))  # 404: pending
+        ho = store.read_json(adir / "result.json")["handoff"]
+        self.assertEqual(("bundle", False), (ho["state"], ho["uploaded"]))
+        self.assertEqual([], self.st.finish_bodies)
+        self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+        self.assertEqual("stored", self.st.runs["i9"]["handoff_state"])
+
+    def test_pending_handoff_is_settled_after_the_give_up_time(self):
+        self.remote()
+        self.st.add_run(name="i10", kind="implement", repo="ephes/demo",
+                        brief="FAKE: mkdir -p \"$AGENT_RUN_WORKSPACES/ws-i10\" && cd "
+                              "\"$AGENT_RUN_WORKSPACES/ws-i10\" && git clone -q \"$U\" demo && cd demo"
+                              " && git switch -q -c impl/i10 && echo w > a && git add a && "
+                              "git commit -qm w\n")
+        r = self.agent_run("i10", U=str(self.tmp / "remotes/ephes/demo.git"),
+                           AGENT_RUN_GIT_URL=f"file://{self.tmp}/gone/{{repo}}.git",
+                           AGENT_RUN_PROOF_GIVE_UP="-1")
+        self.assertEqual(0, r.returncode, r.stderr)
+        ho = self.st.finish_bodies[-1]["handoff"]
+        self.assertEqual("blocked", ho["kind"])
+        self.assertIn("not proven", ho["reason"])
+        self.assertEqual("blocked", self.st.runs["i10"]["handoff_state"])
+
+    def test_resync_leaves_attempts_the_server_has_ended(self):
+        self.remote()
+        self.assertEqual(0, self.impl_run("i11", "echo w > a && git add a && git commit -qm w")
+                         .returncode)
+        puts = sum(1 for c in self.st.calls if c[0] == "PUT")
+        finishes = len(self.st.finish_bodies)
+        self.assertEqual(1, ticks.resync(self.client))  # the backup is newer than the finish
+        self.assertEqual(puts, sum(1 for c in self.st.calls if c[0] == "PUT"))
+        self.assertEqual(finishes, len(self.st.finish_bodies))
+        self.assertEqual("stored", self.st.runs["i11"]["handoff_state"])
+
     def test_resync_uploads_and_proves_again(self):
         self.remote()
         self.assertEqual(0, self.impl_run("i8", "echo w > a && git add a && git commit -qm w")
@@ -682,6 +747,7 @@ class ClerkTests(Base):
                          c({"deploy_target": "work-app"}, {"deploy": "none"}, True))
         self.assertEqual("deploy_unclear", c({"deploy_target": "x"}, {"deploy": "unclear"}, True))
         self.assertEqual("deploy_failed", c({"deploy_target": "x"}, {"deploy": "failed"}, True))
+        self.assertEqual("deploy_undeclared", c({"deploy_target": "none"}, {"deploy": "ok"}, True))
 
     def test_only_accepted_intents_count(self):
         bare = self.remote()

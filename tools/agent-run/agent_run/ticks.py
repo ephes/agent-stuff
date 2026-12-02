@@ -11,11 +11,6 @@ from . import api, proc, runner, store
 STARTING_GRACE_S = 600   # attempts younger than this in "starting" are left alone
 
 
-def _age_s(text):
-    t = store.parse_iso(text)
-    return (store.now() - t).total_seconds() if t else float("inf")
-
-
 def _runner_dead(att):
     return not proc.alive(att.get("runner_pid"), att.get("runner_start"))
 
@@ -68,7 +63,7 @@ def deliver(client, start_assigned=True):
         if not (adir / "result.json").exists():
             if att.get("pgid") and not proc.group_empty(att["pgid"]):
                 continue  # runner gone, worker still busy: not ours to judge yet
-            if phase == "starting" and _age_s(att.get("created_at")) < STARTING_GRACE_S:
+            if phase == "starting" and store.age_s(att.get("created_at")) < STARTING_GRACE_S:
                 continue
             # also a start that was never confirmed: the server may hold the attempt (lost
             # answer); finish(unknown) settles it, a 404 marks the spool as delivered
@@ -112,7 +107,7 @@ def resync(client):
     done = 0
     for name, aid, adir in store.attempts():
         att = store.read_json(adir / "attempt.json", {})
-        if _age_s(att.get("created_at")) > store.RETENTION_DAYS * 86400:
+        if store.age_s(att.get("created_at")) > store.RETENTION_DAYS * 86400:
             continue
         if "attempt" not in att:
             continue  # never started on the server
@@ -126,20 +121,25 @@ def resync(client):
                               "process_start_time": att.get("worker_start"),
                               "started_at": att.get("started_at")}}
         try:
-            client.resync(record)
+            answer = client.resync(record) or {}
         except api.ApiError as exc:
             # 409: the restored run has another kind/item, or another active attempt: the
             # coordinator decides (its local data stay); nothing is redelivered.
             runner.log(f"resync {name}/{aid}: {exc}")
             continue
+        active = (answer.get("attempt") or {}).get("state") in ("starting", "running")
         if res is not None:
-            ho = res.get("handoff")
-            if ho and ho.get("proof") == "ok":
-                # the restored app may predate the upload: upload (a replay if it is there)
-                # and prove again before the finish
-                ho.update(state="bundle", uploaded=False, proof=None)
-                runner.write_result(adir, res)
-            (adir / "delivered.json").unlink(missing_ok=True)
+            if active:
+                # the restored app lost the result (and maybe the bundle): upload (a replay if
+                # it is there), prove again and send the finish again
+                ho = res.get("handoff")
+                if ho and ho.get("state") == "bundle":
+                    for key in ("pending_since", "pending_tries", "pending_reason"):
+                        ho.pop(key, None)
+                    ho.update(uploaded=False, proof=None)
+                    runner.write_result(adir, res)
+                (adir / "delivered.json").unlink(missing_ok=True)
+            # an attempt the restored app has already ended keeps its delivery as it is
             runner.deliver_attempt(client, adir)
         elif live and att.get("pgid"):
             client.running(aid, att.get("worker_pid"), att["pgid"], att.get("worker_start"))
@@ -154,7 +154,7 @@ def gc(days=store.RETENTION_DAYS):
     limit = days * 86400
     for name, aid, adir in store.attempts():
         delivered = store.read_json(adir / "delivered.json")
-        if not (delivered and _age_s(delivered.get("at")) > limit):
+        if not (delivered and store.age_s(delivered.get("at")) > limit):
             continue
         shutil.rmtree(adir)
         removed.append(str(adir))
