@@ -1,0 +1,691 @@
+"""agent-run against a fake work app (tests/fake_server.py): runs, spool, deliver, handoff."""
+import datetime as dt
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOL = Path(__file__).resolve().parents[1]
+BIN = TOOL / "bin" / "agent-run"
+FAKE = TOOL / "tests" / "fake_agent.py"
+sys.path.insert(0, str(TOOL))
+
+from agent_run import api, handoff, launch, proc, rules, runner, schedule, secretscan, store, ticks  # noqa: E402
+from tests import fake_server  # noqa: E402
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True,
+                          env=dict(os.environ, **GIT_ENV)).stdout.strip()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="agent-run-test-")).resolve()
+        self.srv, self.st, self.url = fake_server.serve()
+        home = self.tmp / "home"
+        (home / ".claude-katharina").mkdir(parents=True)
+        guard = self.tmp / "guard"
+        guard.write_text("#!/bin/sh\nexit ${FAKE_GUARD_RC:-0}\n")
+        guard.chmod(0o755)
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("AGENT_RUN", "WORK_", "CLAUDE"))}
+        self.env.update(GIT_ENV)
+        self.env.update(
+            HOME=str(home), AGENT_RUN_STATE=str(self.tmp / "state"),
+            AGENT_RUN_WORKSPACES=str(self.tmp / "ws"), AGENT_RUN_HOST="studio",
+            WORK_API_URL=self.url, WORK_API_TOKEN="test-token", AGENT_RUN_ENV=os.devnull,
+            AGENT_RUN_CLAUDE=str(FAKE), AGENT_RUN_CODEX=str(FAKE), AGENT_RUN_QUOTA_GUARD=str(guard),
+            AGENT_RUN_HEARTBEAT="0.3", AGENT_RUN_RETRY_DELAY="0.2", AGENT_RUN_START_DEADLINE="2",
+            AGENT_RUN_DELIVER_DEADLINE="1", AGENT_RUN_GROUP_GRACE="3",
+            AGENT_RUN_GIT_URL=f"file://{self.tmp}/remotes/{{repo}}.git",
+            AGENT_RUN_PROJECTS=str(self.tmp / "projects"))
+        self.patch_env = mock.patch.dict(os.environ, self.env, clear=True)
+        self.patch_env.start()
+        self.patch_mod = [mock.patch.object(runner, "RETRY_DELAY_S", 0.2),
+                          mock.patch.object(runner, "DELIVER_DEADLINE_S", 1.0)]
+        for p in self.patch_mod:
+            p.start()
+        self.client = api.Client(self.url, "test-token")
+
+    def tearDown(self):
+        for p in self.patch_mod:
+            p.stop()
+        self.patch_env.stop()
+        self.srv.shutdown()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def agent_run(self, *args, timeout=60, **env):
+        return subprocess.run([sys.executable, str(BIN), *args], env=dict(self.env, **env),
+                              capture_output=True, text=True, timeout=timeout)
+
+    def attempt_dirs(self, name):
+        d = self.tmp / "state" / name
+        return sorted(p for p in d.iterdir() if p.is_dir()) if d.is_dir() else []
+
+    def only_attempt(self, name):
+        dirs = self.attempt_dirs(name)
+        self.assertEqual(1, len(dirs), dirs)
+        return dirs[0]
+
+    def remote(self, name="demo", files=None):
+        """A bare 'GitHub' repo ephes/<name> with one commit on main."""
+        bare = self.tmp / "remotes" / "ephes" / f"{name}.git"
+        bare.parent.mkdir(parents=True, exist_ok=True)
+        git("init", "-q", "--bare", "-b", "main", str(bare))
+        work = self.tmp / f"seed-{name}"
+        git("clone", "-q", str(bare), str(work))
+        for fname, text in (files or {"README": "hello\n"}).items():
+            (work / fname).write_text(text)
+        git("add", "-A", cwd=work)
+        git("commit", "-qm", "init", cwd=work)
+        git("push", "-q", "origin", "HEAD:main", cwd=work)
+        return bare
+
+
+class SecretScanTests(unittest.TestCase):
+    def kinds(self, text):
+        return [f.kind for f in secretscan.scan_text(text)]
+
+    def test_kinds(self):
+        self.assertEqual(["telegram-bot-token"],
+                         self.kinds("bot 123456789:AAH-abcdefghijklmnopqrstuvwxyz01234"))
+        self.assertEqual(["sops-ciphertext"], self.kinds("pw: ENC[AES256_GCM,data:abc=,iv:x"))
+        self.assertIn("age-key", self.kinds("AGE-SECRET-KEY-1" + "Q" * 58))
+        self.assertIn("private-key", self.kinds("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n"))
+        self.assertEqual(["token"], self.kinds("Authorization: Bearer abcdefghijklmnop0123"))
+        self.assertEqual([], self.kinds("SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt"))
+
+    def test_binary_and_long_lines(self):
+        data = b"\x00\x01PK\xff" + b"A" * 150_000 + b" ghp_abcdefghijklmnopqrstuvwxyz0123 "
+        self.assertEqual(["token"], [f.kind for f in secretscan.scan_bytes(data)])
+
+    def test_finding_never_contains_the_value(self):
+        f = secretscan.scan_text("token ghp_abcdefghijklmnopqrstuvwxyz0123", "x")[0]
+        self.assertNotIn("ghp_", str(f))
+
+    def test_cli_exit_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "ok.md").write_text("nothing here\n")
+            self.assertEqual(0, secretscan.main([d]))
+            Path(d, "bad.md").write_text("x = 'sk-ant-abcdefghijklmnopqrstuvwxyz'\n")
+            self.assertEqual(1, secretscan.main([d]))
+
+
+class StoreAndProcTests(Base):
+    def test_atomic_json_modes(self):
+        adir = store.attempt_dir("demo-run", "0" * 8 + "-0000-4000-8000-" + "0" * 12)
+        store.write_json(adir / "x.json", {"a": 1})
+        self.assertEqual({"a": 1}, store.read_json(adir / "x.json"))
+        self.assertEqual(0o600, (adir / "x.json").stat().st_mode & 0o777)
+        self.assertEqual(0o700, adir.stat().st_mode & 0o777)
+        self.assertEqual([], [p for p in adir.iterdir() if p.name.endswith(".tmp")])
+
+    def test_names_are_checked(self):
+        for bad in ("../x", "Upper", "", "a/b"):
+            with self.assertRaises(ValueError):
+                store.check_name(bad)
+        with self.assertRaises(ValueError):
+            store.attempt_dir("ok", "../../etc")
+
+    def test_held_start_runs_only_after_go(self):
+        marker = self.tmp / "ran"
+        p, w = proc.spawn_held(["sh", "-c", f"touch {marker}"], env=os.environ.copy(), cwd="/",
+                               stdin=subprocess.DEVNULL, stdout=None, stderr=None)
+        self.assertEqual(p.pid, os.getpgid(p.pid))  # own process group before any work
+        time.sleep(0.3)
+        self.assertFalse(marker.exists())
+        proc.abort(w)
+        self.assertEqual(70, p.wait())
+        self.assertFalse(marker.exists())
+
+    def test_stop_group_kills_grandchildren(self):
+        p, w = proc.spawn_held(["sh", "-c", "sleep 60 & sleep 60"], env=os.environ.copy(),
+                               cwd="/", stdin=subprocess.DEVNULL, stdout=None, stderr=None)
+        proc.go(w)
+        time.sleep(0.3)
+        self.assertFalse(proc.group_empty(p.pid))
+        proc.stop_group(p.pid, grace=5, reap=p.poll)
+        p.wait()
+        deadline = time.time() + 5
+        while not proc.group_empty(p.pid) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(proc.group_empty(p.pid))
+
+    def test_alive_checks_start_time(self):
+        me = os.getpid()
+        self.assertTrue(proc.alive(me, proc.start_time(me)))
+        self.assertFalse(proc.alive(me, "Thu Jan 1 00:00:00 1970"))
+
+
+class RunTests(Base):
+    def test_full_run_create_start_running_heartbeat_finish(self):
+        started = self.tmp / "started"
+        self.st.add_run(name="w1", brief="FAKE: sleep 1\n")
+        r = self.agent_run("w1", FAKE_STARTED=str(started))
+        self.assertEqual(0, r.returncode, r.stderr)
+        adir = self.only_attempt("w1")
+        att = store.read_json(adir / "attempt.json")
+        a = self.st.attempts[att["attempt_id"]]
+        self.assertEqual("done", a["state"])
+        self.assertEqual(att["pgid"], a["pgid"])
+        self.assertTrue(a.get("progress", "").startswith("cpu="))
+        calls = [c[1].rsplit("/", 1)[-1] for c in self.st.calls if c[0] == "POST"]
+        self.assertEqual("start", calls[0])
+        self.assertEqual("running", calls[1])
+        self.assertEqual("finish", calls[-1])
+        res = store.read_json(adir / "result.json")
+        self.assertEqual("finished", res["state"])
+        self.assertIn("final message", res["report"])
+        self.assertTrue((adir / "delivered.json").exists())
+        body = self.st.finish_bodies[-1]
+        self.assertEqual({"state", "report", "model_ran", "exit_code"}, set(body))
+        brief = (adir / "brief.md").read_text()
+        self.assertIn("Runner note: you run headless", brief)
+        argv = self.st.calls  # noqa: F841
+
+    def test_second_runner_same_name_stops_before_any_call(self):
+        lockf = runner.lock("w2")
+        self.assertIsNotNone(lockf)
+        self.st.add_run(name="w2")
+        r = self.agent_run("w2")
+        self.assertEqual(runner.EX_BUSY, r.returncode)
+        self.assertEqual([], self.st.calls)
+        lockf.close()
+
+    def test_blocked_start_creates_nothing(self):
+        self.st.block = "quota: no admissible pool"
+        self.st.add_run(name="w3", brief="FAKE: touch $HOME/ran\n")
+        r = self.agent_run("w3")
+        self.assertEqual(runner.EX_BUSY, r.returncode)
+        self.assertEqual({}, self.st.attempts)
+        self.assertFalse((self.tmp / "home" / "ran").exists())
+        att = store.read_json(self.only_attempt("w3") / "attempt.json")
+        self.assertEqual("blocked", att["phase"])
+
+    def test_late_start_answer_never_launches(self):
+        self.st.launch = False
+        self.st.add_run(name="w4", brief="FAKE: touch $HOME/ran\n")
+        r = self.agent_run("w4")
+        self.assertEqual(4, r.returncode, r.stderr)
+        self.assertFalse((self.tmp / "home" / "ran").exists())
+        self.assertEqual({"state": "failed", "report": mock.ANY, "model_ran": False,
+                          "exit_code": 4}, self.st.finish_bodies[-1])
+
+    def test_work_app_down_means_no_start(self):
+        self.st.down = True
+        self.st.add_run(name="w5")
+        r = self.agent_run("w5")
+        self.assertEqual(runner.EX_NOAPP, r.returncode)
+        self.assertEqual([], self.attempt_dirs("w5"))
+
+    def test_host_requirement_checked_locally(self):
+        self.st.add_run(name="w6", host_requirement="atlas")
+        r = self.agent_run("w6")
+        self.assertEqual(runner.EX_CONFIG, r.returncode)
+        self.assertNotIn("start", " ".join(c[1] for c in self.st.calls))
+
+    def test_rule_file_secret_refuses_start(self):
+        self.st.add_run(name="w7")
+        bad = secretscan.Finding("rules/x.md", 3, "token")
+        client = api.Client(self.url, "test-token")
+        with mock.patch.object(rules, "secret_findings", return_value=[bad]):
+            self.assertEqual(runner.EX_CONFIG, runner.run_attempt("w7", client))
+        self.assertEqual({}, self.st.attempts)
+
+    def test_cancel_stops_the_group(self):
+        self.st.add_run(name="w8", brief="FAKE: sleep 60 & sleep 60\n")
+        self.st.cancel.add("w8")
+        t = time.time()
+        r = self.agent_run("w8")
+        self.assertLess(time.time() - t, 30)
+        self.assertEqual(1, r.returncode, r.stderr)
+        self.assertEqual("cancelled", self.st.finish_bodies[-1]["state"])
+        att = store.read_json(self.only_attempt("w8") / "attempt.json")
+        self.assertTrue(proc.group_empty(att["pgid"]))
+
+    def test_waits_for_background_children_then_stops_them(self):
+        self.st.add_run(name="w9", brief="FAKE: (sleep 60 &) ; true\n")
+        r = self.agent_run("w9")
+        self.assertEqual(0, r.returncode, r.stderr)
+        att = store.read_json(self.only_attempt("w9") / "attempt.json")
+        self.assertTrue(proc.group_empty(att["pgid"]))
+
+    def test_not_logged_in_releases(self):
+        self.st.add_run(name="w10")
+        r = self.agent_run("w10", FAKE_LOGGED_IN="false")
+        self.assertEqual(3, r.returncode)
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+
+    def test_codex_quota_guard_and_sandbox_flags(self):
+        self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
+                            "effort": "medium"}
+        argv_file = self.tmp / "argv"
+        self.st.add_run(name="cx1", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("cx1", FAKE_GUARD_RC="3", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(3, r.returncode)
+        self.assertFalse(argv_file.exists())
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        self.st.add_run(name="cx2", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("cx2", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, r.returncode, r.stderr)
+        argv = argv_file.read_text().splitlines()
+        for flag in ("exec", "--skip-git-repo-check", "workspace-write", "approval_policy=never",
+                     "sandbox_workspace_write.network_access=true", "model_reasoning_effort=medium"):
+            self.assertIn(flag, argv)
+        self.assertEqual("gpt-6.2-sol", argv[argv.index("-m") + 1])
+        brief = (self.only_attempt("cx2") / "brief.md").read_text()
+        self.assertIn("## Rules (all slices)", brief)
+        self.assertNotIn("__W__", brief)
+        self.assertNotIn("Runner note", brief)
+
+    def test_codex_model_floor(self):
+        with self.assertRaises(launch.LaunchRefused):
+            launch.codex_model({"brief": "codex-model: other-model\n"}, {})
+        self.assertEqual(("gpt-6.2-astra", "high"), launch.codex_model(
+            {"brief": "codex-model: gpt-6.2-astra\ncodex-effort: high\n"}, {}))
+
+    def test_atlas_token_shim(self):
+        home = self.tmp / "home"
+        tokf = home / ".config/claude-katharina/oauth-token"
+        tokf.parent.mkdir(parents=True)
+        tokf.write_text("tok-value-123\n")
+        adir = store.attempt_dir("x", "0" * 8 + "-0000-4000-8000-" + "0" * 12)
+        env = launch.claude_env("claude-katharina", adir, dict(os.environ))
+        self.assertEqual("tok-value-123", env["CLAUDE_CODE_OAUTH_TOKEN"])
+        self.assertTrue(env["PATH"].startswith(str(adir / "shim")))
+        self.assertNotIn("tok-value-123", (adir / "shim" / "claude").read_text())
+        main = launch.claude_env("claude", adir, dict(env, CLAUDE_CONFIG_DIR="x"))
+        self.assertNotIn("CLAUDE_CONFIG_DIR", main)
+
+
+class DeliverTests(Base):
+    def test_outage_at_finish_spools_and_deliver_sends_once(self):
+        self.st.add_run(name="d1", brief="FAKE: sleep 1.5\n")
+        p = subprocess.Popen([sys.executable, str(BIN), "d1"], env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        deadline = time.time() + 20
+        while not any(a["state"] == "running" for a in self.st.attempts.values()):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        self.st.down = True          # the app goes away while the worker runs
+        out, err = p.communicate(timeout=60)
+        self.assertEqual(1, p.returncode, err)  # finished locally, delivery pending
+        adir = self.only_attempt("d1")
+        self.assertTrue((adir / "result.json").exists())
+        self.assertFalse((adir / "delivered.json").exists())
+        self.assertEqual(1, ticks.deliver(self.client, start_assigned=False))
+        self.st.down = False
+        self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+        self.assertTrue((adir / "delivered.json").exists())
+        aid = adir.name
+        self.assertEqual("done", self.st.attempts[aid]["state"])
+        n = len(self.st.finish_bodies)
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertEqual(n, len(self.st.finish_bodies))
+
+    def _fake_attempt(self, name, phase, created=None, pgid=None, runner_pid=None):
+        aid = "1" * 8 + "-0000-4000-8000-" + "1" * 12
+        self.st.add_run(name=name, state="running", current_attempt=aid)
+        self.st.attempts[aid] = {"attempt_id": aid, "run": name, "state": "running",
+                                 "pool": "claude", "result": None}
+        adir = store.attempt_dir(name, aid)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        store.write_json(adir / "attempt.json", {
+            "name": name, "attempt_id": aid, "host": "studio",
+            "runner_pid": runner_pid or dead.pid, "runner_start": "Thu Jan 1 00:00:00 1970",
+            "created_at": created or store.iso(), "phase": phase, "pgid": pgid,
+            "run": {"name": name, "kind": "worker"}})
+        (adir / "worker.log").write_text("line 1\nlast words\n")
+        return adir
+
+    def test_dead_runner_is_reported_unknown_with_log_tail(self):
+        adir = self._fake_attempt("d2", "running", pgid=dead_pgid())
+        ticks.deliver(self.client, start_assigned=False)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("unknown", body["state"])
+        self.assertIn("last words", body["report"])
+        self.assertTrue(body["model_ran"])
+        self.assertTrue((adir / "delivered.json").exists())
+
+    def test_young_starting_attempt_left_alone(self):
+        self._fake_attempt("d3", "starting")
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertEqual([], self.st.finish_bodies)
+
+    def test_old_starting_attempt_failed_without_model(self):
+        old = store.iso(store.now() - dt.timedelta(minutes=11))
+        self._fake_attempt("d4", "starting", created=old)
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertEqual("failed", self.st.finish_bodies[-1]["state"])
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+
+    def test_live_group_is_not_settled(self):
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            self._fake_attempt("d5", "running", pgid=p.pid)
+            ticks.deliver(self.client, start_assigned=False)
+            self.assertEqual([], self.st.finish_bodies)
+        finally:
+            p.kill()
+            p.wait()
+
+    def test_deliver_starts_runs_assigned_here(self):
+        self.st.add_run(name="d6", assigned_host="studio")
+        self.st.add_run(name="d7", assigned_host="atlas")
+        with mock.patch.object(ticks, "spawn") as spawn:
+            ticks.deliver(self.client)
+        spawn.assert_called_once_with("d6")
+
+    def test_resync_recreates_and_delivers(self):
+        self.st.add_run(name="r1", brief="FAKE: true\n", item="it")
+        self.assertEqual(0, self.agent_run("r1").returncode)
+        adir = self.only_attempt("r1")
+        # restore from an older backup: run and attempt are gone
+        self.st.runs.clear()
+        self.st.attempts.clear()
+        self.assertEqual(1, ticks.resync(self.client))
+        self.assertIn("r1", self.st.runs)
+        self.assertEqual("done", self.st.attempts[adir.name]["state"])
+        self.assertEqual("finished", self.st.runs["r1"]["state"])
+
+    def test_gc_keeps_14_days_after_confirmed_finish(self):
+        old = store.iso(store.now() - dt.timedelta(days=15))
+        a = self._fake_attempt("g1", "ended")
+        store.write_json(a / "delivered.json", {"at": old})
+        b = self._fake_attempt("g2", "ended")
+        store.write_json(b / "delivered.json", {"at": store.iso()})
+        c = self._fake_attempt("g3", "running", created=old)  # never delivered: stays
+        removed = ticks.gc()
+        self.assertEqual([str(a)], removed)
+        self.assertTrue(b.exists() and c.exists())
+
+
+def dead_pgid():
+    p = subprocess.Popen(["true"], start_new_session=True)
+    p.wait()
+    return p.pid
+
+
+class HandoffTests(Base):
+    def impl_run(self, name, commands, repo="ephes/demo"):
+        ws = f'"$AGENT_RUN_WORKSPACES/ws-{name}"'
+        brief = (f"FAKE: mkdir -p {ws} && cd {ws} && git clone -q \"$U\" demo && cd demo && "
+                 f"git switch -q -c impl/{name} && {commands}\n")
+        self.st.add_run(name=name, kind="implement", repo=repo, brief=brief)
+        return self.agent_run(name, U=str(self.tmp / "remotes" / "ephes" / "demo.git"))
+
+    def test_bundle_upload_proof_and_stored(self):
+        self.remote()
+        r = self.impl_run("i1", "echo work > a.txt && git add a.txt && git commit -qm work")
+        self.assertEqual(0, r.returncode, r.stderr)
+        body = self.st.finish_bodies[-1]
+        b = self.st.bundles["i1"]
+        self.assertEqual({"kind": "bundle", "fetched_head": b["head"]}, body["handoff"])
+        self.assertEqual("stored", self.st.runs["i1"]["handoff_state"])
+        self.assertIn("Runner: handoff bundle", body["report"])
+        brief = (self.only_attempt("i1") / "brief.md").read_text()
+        self.assertIn("ONE local branch `impl/i1`", brief)
+
+    def test_secret_in_intermediate_commit_blocks(self):
+        self.remote()
+        r = self.impl_run("i2", "echo 'ghp_abcdefghijklmnopqrstuvwxyz0123' > s.txt && git add s.txt"
+                                " && git commit -qm a && git rm -q s.txt && git commit -qm b")
+        self.assertEqual(0, r.returncode, r.stderr)
+        ho = self.st.finish_bodies[-1]["handoff"]
+        self.assertEqual("blocked", ho["kind"])
+        self.assertIn("secret check", ho["reason"])
+        self.assertNotIn("ghp_", json.dumps(self.st.finish_bodies[-1]))
+        self.assertNotIn("i2", self.st.bundles)
+
+    def test_secret_in_binary_blob_blocks(self):
+        self.remote()
+        r = self.impl_run("i3", "printf '\\000\\001AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+                                "QQQQQQQQQQQQQQQQQQQQQQQQQQQQ\\377' > b.bin && git add b.bin && "
+                                "git commit -qm bin")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("blocked", self.st.finish_bodies[-1]["handoff"]["kind"])
+
+    def test_no_commits_clean_is_none(self):
+        self.remote()
+        r = self.impl_run("i4", "true")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual({"kind": "none", "worktree_clean": True},
+                         self.st.finish_bodies[-1]["handoff"])
+
+    def test_dirty_without_commits_is_blocked(self):
+        self.remote()
+        r = self.impl_run("i5", "echo x > loose.txt")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("blocked", self.st.finish_bodies[-1]["handoff"]["kind"])
+
+    def test_failed_run_sends_no_handoff(self):
+        self.remote()
+        r = self.impl_run("i6", "echo w > a && git add a && git commit -qm w && false")
+        self.assertEqual(1, r.returncode, r.stderr)
+        body = self.st.finish_bodies[-1]
+        self.assertNotIn("handoff", body)
+        self.assertIn("commits stay in", body["report"])
+
+    def test_scan_objects_lists_paths(self):
+        self.remote()
+        clone = self.tmp / "c"
+        git("clone", "-q", str(self.tmp / "remotes/ephes/demo.git"), str(clone))
+        (clone / ".env").write_text("A=1\n")
+        git("add", "-A", cwd=clone)
+        git("commit", "-qm", "env", cwd=clone)
+        found = handoff.scan_objects(clone, "HEAD", "origin/main")
+        self.assertEqual(["secret-file-name"], [f.kind for f in found])
+
+    def test_pick_base_prefers_closest_branch(self):
+        bare = self.remote()
+        seed = self.tmp / "seed-demo"
+        git("switch", "-q", "-c", "develop", cwd=seed)
+        for i in range(3):
+            (seed / f"d{i}").write_text("d")
+            git("add", "-A", cwd=seed)
+            git("commit", "-qm", f"d{i}", cwd=seed)
+        git("push", "-q", "origin", "develop", cwd=seed)
+        clone = self.tmp / "c2"
+        git("clone", "-q", str(bare), str(clone))
+        git("switch", "-q", "-c", "impl/x", "origin/develop", cwd=clone)
+        (clone / "f").write_text("f")
+        git("add", "-A", cwd=clone)
+        git("commit", "-qm", "f", cwd=clone)
+        self.assertEqual("develop", handoff.pick_base(clone, "impl/x"))
+
+
+class ClerkTests(Base):
+    def stored_handoff(self):
+        """An implement run with a verified bundle on the fake server."""
+        self.remote()
+        self.st.add_run(name="job1", kind="implement", repo="ephes/demo",
+                        brief="FAKE: mkdir -p \"$AGENT_RUN_WORKSPACES/ws-job1\" && cd "
+                              "\"$AGENT_RUN_WORKSPACES/ws-job1\" && git clone -q \"$U\" demo && "
+                              "cd demo && git switch -q -c impl/job1 && echo w > w.txt && "
+                              "git add w.txt && git commit -qm work\n")
+        r = self.agent_run("job1", U=str(self.tmp / "remotes/ephes/demo.git"))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("stored", self.st.runs["job1"]["handoff_state"])
+
+    def clerk_brief(self, push=True, intent=True, deploy="none"):
+        steps = ["c=\"$AGENT_RUN_WORKSPACES/ws-merge-job1\" && git clone -q \"$U\" \"$c\"",
+                 "cd \"$c\" && git fetch -q \"$AGENT_RUN_DIR/handoff.bundle\" impl/job1",
+                 "git merge -q --ff-only FETCH_HEAD"]
+        if intent:
+            steps.append(f"{BIN} intent --sha $(git rev-parse HEAD) --branch main --deploy-target none")
+        if push:
+            steps.append("git push -q origin HEAD:main")
+            steps.append(f"{BIN} integrated --sha $(git rev-parse HEAD) --deploy {deploy}")
+        return "FAKE: " + " && ".join(steps) + "\n"
+
+    def test_clerk_merges_from_bundle(self):
+        self.stored_handoff()
+        self.st.add_run(name="merge-job1", kind="clerk", parent="job1", repo="ephes/demo",
+                        integrates=True, brief=self.clerk_brief())
+        r = self.agent_run("merge-job1", U=str(self.tmp / "remotes/ephes/demo.git"))
+        self.assertEqual(0, r.returncode, r.stderr)
+        body = self.st.finish_bodies[-1]
+        head = git("rev-parse", "main", cwd=self.tmp / "remotes/ephes/demo.git")
+        self.assertEqual(head, body["merge_sha"])
+        self.assertEqual("none", body["deploy_result"])
+        self.assertEqual("merged", self.st.runs["job1"]["handoff_state"])
+        adir = self.only_attempt("merge-job1")
+        journal = store.read_journal(adir / "journal.jsonl")
+        self.assertEqual(["intent", "integrated"], [j["type"] for j in journal])
+        brief = (adir / "brief.md").read_text()
+        self.assertIn("codex-review-loop", brief)  # Claude work: GPT-6.2 Sol reviews
+        self.assertIn(str(adir / "handoff.bundle"), brief)
+
+    def test_clerk_without_push_is_failed_and_keeps_handoff(self):
+        self.stored_handoff()
+        self.st.add_run(name="merge-job1", kind="clerk", parent="job1", repo="ephes/demo",
+                        integrates=True, brief=self.clerk_brief(push=False))
+        r = self.agent_run("merge-job1", U=str(self.tmp / "remotes/ephes/demo.git"))
+        self.assertEqual(1, r.returncode, r.stderr)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("failed", body["state"])
+        self.assertIn("not on the remote", body["report"])
+        self.assertEqual("integrating", self.st.runs["job1"]["handoff_state"])
+
+    def test_clerk_deploy_unclear_stays_locked(self):
+        self.stored_handoff()
+        self.st.add_run(name="merge-job1", kind="clerk", parent="job1", repo="ephes/demo",
+                        integrates=True, brief=self.clerk_brief(deploy="unclear"))
+        r = self.agent_run("merge-job1", U=str(self.tmp / "remotes/ephes/demo.git"))
+        self.assertEqual(1, r.returncode, r.stderr)
+        self.assertNotIn("merge_sha", self.st.finish_bodies[-1])
+        self.assertFalse(self.st.runs["merge-job1"]["intents"][0].get("resolved"))
+
+    def test_clerk_restart_with_pushed_intent_only_books(self):
+        self.stored_handoff()
+        bare = self.tmp / "remotes/ephes/demo.git"
+        head = git("rev-parse", "main", cwd=bare)
+        self.st.add_run(name="merge-job1", kind="clerk", parent="job1", repo="ephes/demo",
+                        integrates=True, brief="FAKE: touch $HOME/clerk-ran\n",
+                        intents=[{"sha": head, "deploy_target": ""}])
+        self.st.runs["job1"]["handoff_state"] = "integrating"
+        self.st.runs["job1"]["handoff_clerk"] = "merge-job1"
+        r = self.agent_run("merge-job1")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertFalse((self.tmp / "home/clerk-ran").exists())
+        body = self.st.finish_bodies[-1]
+        self.assertEqual(head, body["merge_sha"])
+        self.assertFalse(body["model_ran"])
+
+    def test_intent_fails_closed_without_app(self):
+        adir = store.attempt_dir("m", "2" * 8 + "-0000-4000-8000-" + "2" * 12)
+        self.st.down = True
+        r = self.agent_run("intent", "--sha", "a" * 40, "--branch", "main", "--deploy-target",
+                           "none", AGENT_RUN_DIR=str(adir), AGENT_RUN_ATTEMPT=adir.name)
+        self.assertEqual(1, r.returncode)
+        self.assertIn("Do not push", r.stderr)
+        self.assertEqual("intent", store.read_journal(adir / "journal.jsonl")[0]["type"])
+
+    def test_review_note_by_family(self):
+        self.assertIn("claude-review-loop", launch.reviewer_note(
+            {"provider": "claude", "model": "claude-opus-5-5"}, "codex"))
+        self.assertNotIn("exception", launch.reviewer_note(
+            {"provider": "claude", "model": "claude-opus-5-5"}, "codex"))
+        self.assertIn("exception", launch.reviewer_note(
+            {"provider": "claude", "model": "claude-opus-5-5"}, "claude-katharina"))
+        self.assertIn("codex-review-loop", launch.reviewer_note(
+            {"provider": "codex", "model": "gpt-6.2-sol"}, "claude"))
+        self.assertIn("do not integrate", launch.reviewer_note(None, "claude"))
+
+
+class ScheduleTests(Base):
+    def test_other_scheduler_host_does_nothing(self):
+        self.st.flags["scheduler_host"] = "atlas"
+        self.st.add_run(name="q1", kind="implement", repo="ephes/demo")
+        with mock.patch.object(ticks, "spawn") as spawn:
+            done = schedule.schedule(self.client, host="studio")
+        spawn.assert_not_called()
+        self.assertEqual("scheduler_host is atlas", done["skipped"])
+
+    def test_tick_creates_clerk_spawns_and_assigns(self):
+        self.st.add_run(name="job9", kind="implement", repo="ephes/demo", handoff_state="stored",
+                        state="finished", item="it9")
+        self.st.add_run(name="q-any", kind="implement", repo="ephes/a")
+        self.st.add_run(name="q-atlas", kind="implement", repo="ephes/b", host_requirement="atlas")
+        with mock.patch.object(ticks, "spawn") as spawn:
+            done = schedule.schedule(self.client, host="studio")
+            again = schedule.schedule(self.client, host="studio")
+        self.assertEqual(["merge-job9"], done["clerks"])
+        self.assertEqual([], again["clerks"])
+        clerk = self.st.runs["merge-job9"]
+        self.assertEqual(("clerk", "job9", True, "it9"),
+                         (clerk["kind"], clerk["parent"], clerk["integrates"], clerk["item"]))
+        self.assertIn("merge-job9", clerk["brief"])
+        self.assertIn("merge-job9", done["spawned"])
+        self.assertIn("q-any", done["spawned"])
+        self.assertEqual(["q-atlas"], done["assigned"])
+        self.assertEqual("atlas", self.st.runs["q-atlas"]["assigned_host"])
+        self.assertTrue(spawn.called)
+
+    def test_plan_round(self):
+        self.st.add_run(name="scout250", kind="scout", state="finished", item="scouting",
+                        report="done\n```bundles\ndemo\tB01 (Fix: a -> b)\nmatters\tB02 (x: y)\n"
+                               "podcast\tB03 (p: q)\nbusy\tB04 (z: z)\n```\n")
+        self.st.add_run(name="impl-r249-busy", kind="implement", repo="ephes/busy",
+                        handoff_state="stored", state="finished")
+        created, skipped = schedule.plan_round(self.client, "scout250")
+        self.assertEqual(["impl-r250-demo", "impl-r250-podcast"], created)
+        self.assertEqual(2, len(skipped))
+        run = self.st.runs["impl-r250-demo"]
+        self.assertEqual(("implement", "ephes/demo", False, "scouting", "any"),
+                         (run["kind"], run["repo"], run["integrates"], run["item"],
+                          run["host_requirement"]))
+        self.assertIn("B01 (Fix: a -> b)", run["brief"])
+        self.assertEqual("studio", self.st.runs["impl-r250-podcast"]["host_requirement"])
+        # a second plan of the same round creates nothing: the repos now have open runs
+        again, skipped2 = schedule.plan_round(self.client, "scout250")
+        self.assertEqual([], again)
+        self.assertEqual(4, len(skipped2))
+
+    def test_parse_markdown_table(self):
+        md = "| B01 — Title one | demo: slug-a → slug-b | 1 h |\n| 7 | other / Upload | s-c | 5 h |\n"
+        self.assertEqual({"demo": ["B01 (Title one: slug-a → slug-b)"],
+                          "other": ["B07 (Upload: s-c)"]}, schedule.parse_bundles(None, md))
+
+
+class ApiTests(unittest.TestCase):
+    def test_token_only_over_https_or_loopback(self):
+        with self.assertRaises(ValueError):
+            api.Client("http://example.org", "t")
+        api.Client("https://example.org", "t")
+        api.Client("http://127.0.0.1:1", "t")
+
+    def test_env_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "env")
+            f.write_text("export WORK_API_URL=https://w.example\nWORK_API_TOKEN='abc'\n")
+            self.assertEqual(("https://w.example", "abc"),
+                             api.config({"AGENT_RUN_ENV": str(f), "HOME": d}))
+
+    def test_retry_stops_at_deadline(self):
+        calls = []
+
+        def fail():
+            calls.append(1)
+            raise api.Unreachable("down")
+        t = [0.0]
+        with self.assertRaises(api.Unreachable):
+            api.retry(fail, 10, 3, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+        self.assertEqual(4, len(calls))
+
+
+if __name__ == "__main__":
+    unittest.main()

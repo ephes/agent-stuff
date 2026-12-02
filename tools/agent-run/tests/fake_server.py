@@ -1,0 +1,246 @@
+"""In-memory stand-in for the work app's runs API (docs/runs-api.md), for the runner tests."""
+import hashlib
+import json
+import re
+import threading
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def canon(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+class State:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.runs, self.attempts, self.bundles, self.flags = {}, {}, {}, {}
+        self.calls = []            # (method, path)
+        self.down = False          # answer 503 to everything
+        self.block = None          # reason: start answers blocked
+        self.launch = True         # start answer "launch"
+        self.cancel = set()        # run names with cancel_requested
+        self.dispatch = {"pool": "claude-katharina", "provider": "claude",
+                         "model": "claude-opus-5-5", "effort": "high"}
+        self.review = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
+                       "effort": "high"}
+        self.finish_bodies = []
+
+    def add_run(self, **fields):
+        run = {"state": "queued", "host_requirement": "any", "assigned_host": "", "integrates": False,
+               "kind": "worker", "item": "demo-item", "brief": "", "handoff_state": "",
+               "cleanup": "held", "intents": []}
+        run.update(fields)
+        self.runs[run["name"]] = run
+        return run
+
+
+class Handler(BaseHTTPRequestHandler):
+    state = None
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, status, obj=None, raw=None, headers=None):
+        body = raw if raw is not None else json.dumps(obj or {}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream" if raw is not None else "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def _handle(self, method):
+        st = self.state
+        parts = urllib.parse.urlsplit(self.path)
+        path, query = parts.path, dict(urllib.parse.parse_qsl(parts.query))
+        st.calls.append((method, path))
+        if self.headers.get("Authorization") != "Bearer test-token":
+            return self._send(401, {"error": "auth"})
+        if st.down:
+            return self._send(503, {"error": "down"})
+        raw = self._body()
+        with st.lock:
+            return self._route(method, path, query, raw)
+
+    def do_GET(self):
+        self._handle("GET")
+
+    def do_POST(self):
+        self._handle("POST")
+
+    def do_PUT(self):
+        self._handle("PUT")
+
+    def _route(self, method, path, query, raw):
+        st = self.state
+        body = {}
+        if raw and method != "PUT":
+            body = json.loads(raw)
+        if path == "/api/flags" and method == "GET":
+            return self._send(200, {"flags": [{"name": k, "value": v} for k, v in st.flags.items()]})
+        if path == "/api/runs" and method == "GET":
+            rows = list(st.runs.values())
+            for k, v in query.items():
+                if k == "active":
+                    rows = [r for r in rows if r.get("current_attempt")]
+                elif k == "host":
+                    rows = [r for r in rows if r.get("assigned_host") == v]
+                else:
+                    rows = [r for r in rows if str(r.get(k)) == v]
+            return self._send(200, {"runs": [dict(r, brief=None) for r in rows],
+                                    "count": len(rows), "next_cursor": None})
+        if path == "/api/runs" and method == "POST":
+            name = body["name"]
+            h = canon(body)
+            if name in st.runs:
+                if st.runs[name].get("request_hash") == h:
+                    return self._send(200, {"run": st.runs[name]})
+                return self._send(409, {"error": "different payload"})
+            st.add_run(request_hash=h, **body)
+            return self._send(201, {"run": st.runs[name]})
+        if path == "/api/runs/resync" and method == "POST":
+            run, att = body["run"], body["attempt"]
+            if run["name"] not in st.runs:
+                st.add_run(source="resync", **run)
+            r = st.runs[run["name"]]
+            if att["attempt_id"] not in st.attempts:
+                st.attempts[att["attempt_id"]] = dict(att, run=run["name"], result=None)
+                r["state"], r["current_attempt"] = "running", att["attempt_id"]
+                return self._send(201, {"run": r})
+            return self._send(200, {"run": r})
+        m = re.fullmatch(r"/api/runs/attempts/([^/]+)/(\w+)", path)
+        if m:
+            return self._attempt(method, m.group(1), m.group(2), query, raw, body)
+        m = re.fullmatch(r"/api/runs/([^/]+)(?:/(\w+))?", path)
+        if not m or m.group(1) not in st.runs:
+            return self._send(404, {"error": "unknown run"})
+        run, action = st.runs[m.group(1)], m.group(2)
+        if action is None and method == "GET":
+            return self._send(200, {"run": run})
+        if action == "assign":
+            run["assigned_host"] = body["host"]
+            return self._send(200, {"run": run})
+        if action == "start":
+            return self._start(run, body)
+        if action == "bundle" and method == "GET":
+            b = st.bundles.get(run["name"])
+            if not b:
+                return self._send(404, {"error": "no bundle"})
+            return self._send(200, raw=b["data"], headers={
+                "X-Bundle-Sha256": b["sha256"], "X-Bundle-Head": b["head"],
+                "X-Bundle-Base": b["base"], "X-Bundle-Origin-Pool": b["origin_pool"]})
+        return self._send(404, {"error": "no route"})
+
+    def _start(self, run, body):
+        st = self.state
+        aid = body["attempt_id"]
+        if aid in st.attempts:
+            a = st.attempts[aid]
+            return self._send(200, a["start_answer"])
+        if run["state"] != "queued" or run.get("current_attempt"):
+            return self._send(409, {"error": "not queued"})
+        if run.get("assigned_host") and run["assigned_host"] != body["host"]:
+            return self._send(409, {"error": "wrong host"})
+        if st.block:
+            run["blocked_reason"] = st.block
+            return self._send(200, {"status": "blocked", "reason": st.block})
+        if run["kind"] == "clerk":
+            parent = st.runs[run["parent"]]
+            if parent["handoff_state"] != "stored" and parent.get("handoff_clerk") != run["name"]:
+                return self._send(200, {"status": "blocked", "reason": f"handoff is {parent['handoff_state']}"})
+            parent["handoff_state"], parent["handoff_clerk"] = "integrating", run["name"]
+        run["state"], run["current_attempt"] = "running", aid
+        att = {"attempt_id": aid, "run": run["name"], "host": body["host"], "state": "starting",
+               "pool": st.dispatch["pool"], "provider": st.dispatch["provider"], "result": None}
+        answer = {"status": "started", "launch": st.launch, "run": dict(run), "attempt": dict(att),
+                  "dispatch": dict(st.dispatch),
+                  "review": dict(st.review) if run["kind"] == "clerk" else None,
+                  "open_intents": [i for i in run["intents"] if not i.get("resolved")]}
+        att["start_answer"] = answer
+        st.attempts[aid] = att
+        return self._send(200, answer)
+
+    def _attempt(self, method, aid, action, query, raw, body):
+        st = self.state
+        a = st.attempts.get(aid)
+        if a is None:
+            return self._send(404, {"error": "unknown attempt"})
+        run = st.runs[a["run"]]
+        ended = a["result"] is not None
+        if action == "running":
+            if ended:
+                return self._send(409, {"error": "ended"})
+            a.update(state="running", pid=body["pid"], pgid=body["pgid"],
+                     process_start_time=body["process_start_time"], running_at=len(st.calls))
+            return self._send(200, {"attempt": a["attempt_id"]})
+        if action == "heartbeat":
+            if ended:
+                return self._send(409, {"error": "ended"})
+            a["progress"] = body.get("progress")
+            return self._send(200, {"state": a["state"], "cancel_requested": run["name"] in st.cancel})
+        if action == "intent":
+            if not run.get("integrates"):
+                return self._send(409, {"error": "not integrating"})
+            run["intents"].append({"sha": body["sha"], "deploy_target": body["deploy_target"]})
+            return self._send(200, {})
+        if action == "bundle" and method == "PUT":
+            data = raw
+            sha = hashlib.sha256(data).hexdigest()
+            if sha != query["sha256"]:
+                return self._send(400, {"error": "hash"})
+            old = st.bundles.get(run["name"])
+            if old and old["attempt_id"] == aid and old["sha256"] != sha:
+                return self._send(409, {"error": "different bundle"})
+            st.bundles[run["name"]] = {"attempt_id": aid, "data": data, "sha256": sha,
+                                       "head": query["head"], "base": query["base"],
+                                       "origin_pool": a["pool"]}
+            run["handoff_state"] = "pending"
+            return self._send(201, {})
+        if action == "finish":
+            st.finish_bodies.append(body)
+            d = canon(body)
+            if ended:
+                return self._send(200 if a["digest"] == d else 409, a["result"])
+            state = body["state"]
+            if run["kind"] == "implement":
+                ho = body.get("handoff")
+                if state == "finished":
+                    if not ho:
+                        return self._send(400, {"error": "handoff required"})
+                    if ho["kind"] == "bundle":
+                        b = st.bundles.get(run["name"])
+                        if not b or b["head"] != ho["fetched_head"]:
+                            return self._send(400, {"error": "no proof"})
+                        run["handoff_state"] = "stored"
+                    elif ho["kind"] == "none":
+                        run["handoff_state"], run["cleanup"] = "none", "released"
+                    else:
+                        run["handoff_state"] = "blocked"
+                elif ho:
+                    return self._send(400, {"error": "handoff only when finished"})
+            if run["kind"] == "clerk" and state == "finished":
+                if body.get("merge_sha") not in [i["sha"] for i in run["intents"]] or "deploy_result" not in body:
+                    return self._send(400, {"error": "merge_sha must match an intent"})
+                for i in run["intents"]:
+                    i["resolved"] = True
+                parent = st.runs[run["parent"]]
+                parent["handoff_state"], parent["cleanup"] = "merged", "released"
+            a["result"], a["digest"] = {"state": state}, d
+            a["state"] = {"finished": "done"}.get(state, state)
+            run["state"], run["current_attempt"] = state, None
+            return self._send(200, {"state": state})
+        return self._send(404, {"error": "no route"})
+
+
+def serve():
+    st = State()
+    handler = type("H", (Handler,), {"state": st})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, st, f"http://127.0.0.1:{srv.server_address[1]}"

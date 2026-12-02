@@ -1,0 +1,135 @@
+"""Command line of agent-run (see README)."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+from . import api, runner, schedule, secretscan, store, ticks
+
+COMMANDS = {"run", "deliver", "resync", "gc", "schedule", "plan-round", "intent", "integrated",
+            "status", "check-secrets"}
+
+
+def _client():
+    return api.Client()
+
+
+def _attempt_env():
+    adir = os.environ.get("AGENT_RUN_DIR")
+    aid = os.environ.get("AGENT_RUN_ATTEMPT")
+    if not adir or not aid:
+        raise SystemExit("agent-run: AGENT_RUN_DIR/AGENT_RUN_ATTEMPT not set (only inside a run)")
+    return store.Path(adir), aid
+
+
+def cmd_intent(a):
+    adir, aid = _attempt_env()
+    store.journal_append(adir / "journal.jsonl", {"type": "intent", "sha": a.sha,
+                                                  "branch": a.branch,
+                                                  "deploy_target": a.deploy_target})
+    try:
+        api.retry(lambda: _client().intent(aid, a.sha, a.deploy_target),
+                  runner.START_DEADLINE_S, runner.RETRY_DELAY_S)
+    except (api.Unreachable, api.ApiError, ValueError) as exc:
+        print(f"agent-run intent: NOT recorded in the work app ({exc}). Do not push; retry.",
+              file=sys.stderr)
+        return 1
+    print(f"intent recorded: {a.sha} -> {a.branch} (deploy: {a.deploy_target})")
+    return 0
+
+
+def cmd_integrated(a):
+    adir, _ = _attempt_env()
+    if not any(r.get("type") == "intent" and r.get("sha") == a.sha
+               for r in store.read_journal(adir / "journal.jsonl")):
+        print("agent-run integrated: no intent for this sha in this attempt; run"
+              " `agent-run intent` first", file=sys.stderr)
+        return 1
+    store.journal_append(adir / "journal.jsonl", {"type": "integrated", "sha": a.sha,
+                                                  "deploy": a.deploy, "note": a.note})
+    print(f"recorded: {a.sha} deploy={a.deploy}")
+    return 0
+
+
+def cmd_status(a):
+    for name, aid, adir in store.attempts():
+        if a.name and name != a.name:
+            continue
+        att = store.read_json(adir / "attempt.json", {})
+        res = store.read_json(adir / "result.json") or {}
+        dl = store.read_json(adir / "delivered.json")
+        print(f"{name}\t{aid}\t{att.get('phase')}\t{res.get('state', '-')}\t"
+              f"{'delivered' if dl else 'pending' if res else '-'}\t{att.get('created_at')}")
+    return 0
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] not in COMMANDS and not argv[0].startswith("-"):
+        argv.insert(0, "run")
+    p = argparse.ArgumentParser(prog="agent-run", description=__doc__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("run", help="run one attempt of <name> (default command)")
+    s.add_argument("name")
+    s = sub.add_parser("deliver", help="deliver spooled results, settle dead attempts")
+    s.add_argument("--no-start", action="store_true", help="do not start runs assigned here")
+    sub.add_parser("resync", help="re-create runs/attempts after a work-app restore")
+    s = sub.add_parser("gc", help="remove attempt dirs 14 days after the confirmed finish")
+    s.add_argument("--days", type=int, default=store.RETENTION_DAYS)
+    sub.add_parser("schedule", help="planner tick (only on the scheduler_host)")
+    s = sub.add_parser("plan-round", help="implement runs from a finished scout run")
+    s.add_argument("scout")
+    s.add_argument("--dry-run", action="store_true")
+    s = sub.add_parser("intent", help="clerk: record the integration intent before the push")
+    s.add_argument("--sha", required=True)
+    s.add_argument("--branch", required=True)
+    s.add_argument("--deploy-target", required=True, help="service name or none")
+    s = sub.add_parser("integrated", help="clerk: record push and deploy result")
+    s.add_argument("--sha", required=True)
+    s.add_argument("--deploy", required=True, choices=["ok", "none", "failed", "unclear"])
+    s.add_argument("--note", default="")
+    s = sub.add_parser("status", help="local attempts")
+    s.add_argument("name", nargs="?")
+    s = sub.add_parser("check-secrets", help="secret check over files or directories")
+    s.add_argument("paths", nargs="+")
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "run":
+            return runner.run_attempt(a.name)
+        if a.cmd == "deliver":
+            return 1 if ticks.deliver(_client(), start_assigned=not a.no_start) else 0
+        if a.cmd == "resync":
+            print(f"resynced {ticks.resync(_client())} attempts")
+            return 0
+        if a.cmd == "gc":
+            for path in ticks.gc(a.days):
+                print(f"removed {path}")
+            return 0
+        if a.cmd == "schedule":
+            done = schedule.schedule(_client())
+            if any(done[k] for k in ("clerks", "spawned", "assigned")):
+                runner.log(f"schedule: {done}")
+            return 0
+        if a.cmd == "plan-round":
+            created, skipped = schedule.plan_round(_client(), a.scout, a.dry_run)
+            for n in created:
+                print(f"{'would create' if a.dry_run else 'created'} {n}")
+            for n in skipped:
+                print(f"skipped {n}")
+            return 0
+        if a.cmd == "intent":
+            return cmd_intent(a)
+        if a.cmd == "integrated":
+            return cmd_integrated(a)
+        if a.cmd == "status":
+            return cmd_status(a)
+        if a.cmd == "check-secrets":
+            return secretscan.main(a.paths)
+    except api.Unreachable as exc:
+        print(f"agent-run: work app unreachable: {exc}", file=sys.stderr)
+        return runner.EX_NOAPP
+    except (api.ApiError, ValueError) as exc:
+        print(f"agent-run: {exc}", file=sys.stderr)
+        return 2
+    return 2

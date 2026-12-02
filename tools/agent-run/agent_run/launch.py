@@ -1,0 +1,237 @@
+"""Worker launch, as coordination/katharina/run.sh (Claude) and coordination/codex/run.sh (Codex)
+did it: account per reservation, token shim on headless hosts, nice 5, codex sandbox flags,
+codex-quota-guard right before a Codex start. The brief is provider-neutral; this module adds
+the provider-specific parts (Codex rules, closing, headless note)."""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import rules
+
+CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra"}
+CODEX_EFFORTS = {"medium", "high", "xhigh"}
+CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
+NICE = 5
+RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends with your final "
+               "message, and background subagents or background shell jobs still running then are "
+               "lost. Do the work yourself in the foreground, or wait for every subagent you start "
+               "before you finish.\n")
+
+
+class LaunchRefused(Exception):
+    """The worker must not start (nothing ran); ``code`` is the runner's exit status."""
+
+    def __init__(self, message, code=3):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class Launch:
+    argv: list
+    env: dict
+    cwd: str
+    brief_path: Path      # stdin of the worker
+    report_path: Path     # final message
+    log_path: Path        # transcript / stderr
+    stdout_to_log: bool
+    nice: int = NICE
+    notes: list = field(default_factory=list)
+
+
+def provider_of(pool):
+    return "codex" if (pool or "").startswith("codex") else "claude"
+
+
+def brief_header(brief, key):
+    for line in brief.splitlines()[:15]:
+        m = re.match(rf"^{re.escape(key)}:\s*(\S+)\s*$", line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def codex_model(run, dispatch):
+    brief = run.get("brief", "")
+    model = dispatch.get("model") or brief_header(brief, "codex-model") or "gpt-6.2-sol"
+    effort = dispatch.get("effort") or brief_header(brief, "codex-effort") or "medium"
+    if model not in CODEX_MODELS:
+        raise LaunchRefused(f"refused codex model {model!r} (only gpt-6.2-sol or gpt-6.2-astra)", 2)
+    if effort not in CODEX_EFFORTS:
+        raise LaunchRefused(f"refused codex effort {effort!r} (medium, high or xhigh)", 2)
+    return model, effort
+
+
+def repo_short(repo):
+    return (repo or "").rstrip("/").split("/")[-1].removesuffix(".git")
+
+
+def workspace(run):
+    return Path(os.environ.get("AGENT_RUN_WORKSPACES") or "~/workspaces").expanduser() / f"ws-{run['name']}"
+
+
+def implement_closing(run, ws, logs):
+    repo = run.get("repo", "")
+    return f"""
+
+## Closing (runner; overrides every older delivery, push, park, HANDOFF and closeout rule above)
+- Work in ONE fresh clone: {ws}/{repo_short(repo)} (`git clone git@github.com:{repo}.git`).
+- Commit all work on ONE local branch `impl/{run['name']}` in that clone. Push nothing (no branch,
+  no tags), do not merge, do not run `git ls-remote` for your branch.
+- Leave the clone clean: no uncommitted or untracked files. Logs and scratch files go to {logs}/.
+- After you exit, the runner bundles the commits of `impl/{run['name']}`, checks every object for
+  secrets and hands the bundle to a clerk run through the work app; the clerk reviews, merges and
+  deploys. Never delete the clone.
+- With nothing to commit (every slice skipped), commit nothing and say why in your final message.
+"""
+
+
+def clerk_closing(run, bundle, meta, review, prior):
+    job = run.get("parent")
+    lines = [
+        "",
+        "## Closing (runner)",
+        f"- Bundle file: {bundle}",
+        f"- Bundle branch: impl/{job}  head {meta.get('head')}  base {meta.get('base')}",
+        f"- Implementer: run {job} on pool {meta.get('origin_pool') or 'unknown'}"
+        f" (its report: `work run show {job}`).",
+        f"- Reviewer: {reviewer_note(review, meta.get('origin_pool'))}",
+        "- `agent-run intent --sha <merge sha> --branch <integration branch> --deploy-target"
+        " <service|none>` BEFORE the push, `agent-run integrated --sha <merge sha> --deploy"
+        " ok|none|failed|unclear` after push and deploy. A failed `intent` means: do not push.",
+    ]
+    for p in prior or []:
+        lines.append(
+            f"- A previous clerk attempt recorded the intent {p.get('sha')} (deploy target"
+            f" {p.get('deploy_target') or 'none'}); it is {'ALREADY' if p.get('pushed') else 'NOT'}"
+            " on the remote. If it is there, do not integrate again: check the deploy state,"
+            " record `agent-run intent` with the same sha and then `agent-run integrated`.")
+    return "\n".join(lines) + "\n"
+
+
+def reviewer_note(review, origin_pool):
+    """The reviewer the work app reserved for this clerk (other family preferred)."""
+    review = review or {}
+    provider, model = review.get("provider"), review.get("model")
+    effort = review.get("effort") or "high"
+    if provider == "codex":
+        return (f"codex-review-loop ({model or 'gpt-6.2-sol'}, {effort}); run"
+                " ~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard first and stop"
+                " if it refuses (no fallback).")
+    if provider == "claude":
+        note = (f"~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop"
+                f" --model {model or 'claude-opus-5-5'} --effort {effort}")
+        if provider_of(origin_pool) == "claude":
+            note += (" — same-family review: the work app admitted no GPT-6.2 Sol review now;"
+                     " record it as the documented exception.")
+        return note
+    return "none reserved: do not integrate; report that the reviewer is missing."
+
+
+def compose_brief(run, provider, ws, logs, clerk=None):
+    parts = [run.get("brief", "").rstrip("\n") + "\n"]
+    if provider == "codex":
+        parts.append("\n" + rules.read("rules", "codex-common.md")
+                     .replace("__W__", str(ws)).replace("__L__", str(logs)))
+    kind = run.get("kind")
+    if kind == "implement":
+        parts.append(implement_closing(run, ws, logs))
+    elif kind == "clerk" and clerk:
+        parts.append(clerk_closing(run, **clerk))
+    if provider == "claude":
+        parts.append(RUNNER_NOTE)
+    return "".join(parts)
+
+
+def claude_env(pool, adir, env):
+    env = dict(env)
+    if pool == "claude":  # the owner's main account
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+        return env
+    home = Path(env.get("HOME", "~")).expanduser()
+    env["CLAUDE_CONFIG_DIR"] = str(home / ".claude-katharina")
+    tokf = home / ".config/claude-katharina/oauth-token"
+    if os.access(tokf, os.R_OK):
+        # Headless hosts (atlas over ssh) cannot read the login keychain: a long-lived token,
+        # stored by the owner (mode 600), stands in for it. Nested `claude` calls (reviews) get it
+        # through a PATH shim that reads the file at call time (the value is never written here).
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = tokf.read_text().strip()
+        real = shutil.which(env.get("AGENT_RUN_CLAUDE", "claude"), path=env.get("PATH"))
+        shim = Path(adir) / "shim"
+        shim.mkdir(mode=0o700, exist_ok=True)
+        (shim / "claude").write_text(
+            "#!/bin/bash\n"
+            'export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude-katharina}"\n'
+            f'export CLAUDE_CODE_OAUTH_TOKEN="$(tr -d "[:space:]" < "{tokf}")"\n'
+            f'exec "{real}" "$@"\n')
+        os.chmod(shim / "claude", 0o700)
+        env["PATH"] = f"{shim}:{env.get('PATH', '')}"
+    return env
+
+
+def prepare(run, attempt, dispatch, adir, clerk=None, env=None):
+    """Everything up to the process start: checks, brief file, argv. ``dispatch`` is the work
+    app's admission (pool, provider, model, effort): used exactly. Raises LaunchRefused."""
+    env = dict(os.environ if env is None else env)
+    adir = Path(adir)
+    pool = dispatch.get("pool") or ""
+    provider = dispatch.get("provider") or provider_of(pool)
+    ws, logs = workspace(run), adir / "logs"
+    logs.mkdir(mode=0o700, exist_ok=True)
+    brief_path, report, log = adir / "brief.md", adir / "report.out", adir / "worker.log"
+    for k in ("AGENT_RUN_DIR", "AGENT_RUN_ATTEMPT", "AGENT_RUN_NAME"):
+        env.pop(k, None)
+    env.update(AGENT_RUN_DIR=str(adir), AGENT_RUN_ATTEMPT=attempt["attempt_id"],
+               AGENT_RUN_NAME=run["name"])
+    if provider == "codex":
+        model, effort = codex_model(run, dispatch)
+        ws.mkdir(parents=True, exist_ok=True)
+        heavy = Path(env.get("HOME", "~")).expanduser() / ".cache/heavy-slot"
+        heavy.mkdir(parents=True, exist_ok=True)
+        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk))
+        os.chmod(brief_path, 0o600)
+        # Right before the process start: Codex would spend paid credits instead of refusing.
+        guard = env.get("AGENT_RUN_QUOTA_GUARD") or os.path.expanduser(
+            "~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard")
+        rc = subprocess.run([guard], env=env, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL).returncode
+        if rc != 0:
+            raise LaunchRefused(f"codex-quota-guard refused (exit {rc})", 3)
+        h = str(Path(env.get("HOME", "~")).expanduser())
+        argv = [env.get("AGENT_RUN_CODEX", "codex"), "exec", "--skip-git-repo-check",
+                "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "workspace-write",
+                "-c", "sandbox_workspace_write.network_access=true", "-c", "approval_policy=never",
+                "--add-dir", f"{h}/.cache/uv", "--add-dir", f"{h}/.claude", "--add-dir",
+                f"{h}/.cargo", "--add-dir", f"{h}/.npm", "--add-dir", str(heavy),
+                "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
+        return Launch(argv, env, str(ws), brief_path, report, log, stdout_to_log=True,
+                      notes=[f"codex model={model} effort={effort}"])
+    if provider == "claude":
+        env = claude_env(pool, adir, env)
+        claude = env.get("AGENT_RUN_CLAUDE", "claude")
+        try:
+            status = subprocess.run([claude, "auth", "status"], env=env, capture_output=True,
+                                    text=True, timeout=60).stdout
+        except (OSError, subprocess.SubprocessError):
+            status = ""
+        if '"loggedIn": true' not in status:
+            raise LaunchRefused(f"{pool} is not logged in", 3)
+        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk))
+        os.chmod(brief_path, 0o600)
+        model = dispatch.get("model") or CLAUDE_DEFAULT_MODEL
+        effort = dispatch.get("effort")
+        argv = [claude, "-p", "--permission-mode", "auto", "--model", model]
+        if effort:
+            argv += ["--effort", effort]
+        # Not $HOME: there ~/.claude/settings.json would be read as untrusted project settings.
+        cwd = Path(env.get("HOME", "~")).expanduser() / "workspaces"
+        cwd.mkdir(exist_ok=True)
+        return Launch(argv, env, str(cwd), brief_path, report, log, stdout_to_log=False,
+                      notes=[f"claude pool={pool} model={model} effort={effort or '-'}"])
+    raise LaunchRefused(f"unknown pool {pool!r}", 2)

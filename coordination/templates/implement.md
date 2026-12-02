@@ -1,0 +1,14 @@
+You are implementation run __N__. Implement scout round __NR__ bundles for the repo **__R__** (github.com/ephes/__R__): __BL__
+
+## Source
+The scout report of round __NR__ (~/workspaces/ws-work-planning/reviews/scout-round__NR__.md, or the report of run scout__NR__ in the work app: `work run show scout__NR__`) — read the full slice scopes for these bundles (problem with file:line evidence, fix, test idea, risk), the entry for __R__ in "Pinned sources and future local gates" (your gate list) and the sequencing paragraph after the Bundles table. Run the bundles in the listed order.
+
+## Steps
+1. Fresh clone from the integration branch (read AGENTS.md; django-cast and django-indieweb integrate on develop). Freshness: skip any slice already fixed or no longer applicable; say why.
+2. Implement each slice with its regression test (must fail before the fix), docs and CHANGELOG "Unreleased", no version bump.
+3. Run the repo's full local gates from the contract table. Report any gate you could not run with the exact command.
+4. Hand off as the runner's closing section below says (local branch, nothing pushed). A clerk run reviews, merges and deploys.
+Skip any slice that needs an owner decision and list it as a question. Never use real personal, legal or financial data (fallakte, moneymoney: synthetic only).
+
+## Final message
+Short German report per bundle/slice: committed (SHA) or skipped (why), gates run/blocked (exact commands), owner questions.

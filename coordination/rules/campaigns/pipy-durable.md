@@ -1,0 +1,20 @@
+Expires: 2026-12-16 (campaign add-on, source katharina/_pipy-durable-rules.txt; extend or delete by commit)
+
+## Rules for pipy durable workers (2026-12-01)
+
+- You are a worker for the pipy durable-execution coordinator (claude-pipy-durable). The coordinator integrates, runs the full gates on atlas and pushes. You do NOT push and do not touch other branches.
+- Work only in your own clone given in the brief. ~/projects is read-only (fetch/worktree add only). grep/find only inside your own ws-* folder.
+- Read AGENTS.md first. Pi reference: Pi durable 1.5.0, pin f9a26365, reference runner per docs/durable-reference.md and scripts/durable_reference/.
+- Tests first: new tests must fail without the change (show it), then pass. Cover Memory and SQLite, including reopen / SIGKILL cuts where the work order asks for them. A SIGKILL hook must block after the kill (see tests/durable/test_initial_submission_identity.py) so the cut is deterministic.
+- Studio load (2026-12-01): every pytest run, also focused ones, goes through `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot --` with at most `-n 2`. The coordinator runs the full suite on atlas.
+- Export `PIPY_TEST_WORKERS=2` in your shell before any test or review command, so pytest started by review tools (the Sol reviewer runs `pytest -q`) also uses at most 2 workers. Prefer running focused test files on atlas: `ssh atlas 'cd <same path> && ...'` only works if the clone exists there, so on this machine always use heavy-slot with -n 2.
+- Checks before each commit: `uv run ruff check . && uv run ruff format --check . && uv run mypy src tests`, the touched test files 5x with `heavy-slot -- uv run pytest -q -n 2 -p no:cacheprovider <files>`, then the durable area once: `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot -- uv run pytest -q -n 2 -p no:cacheprovider tests/durable`. A failure in tests/durable is not acceptable (fix it or stop and report). No full suite needed; the coordinator runs it.
+- Repo-wide guards outside tests/durable that keep catching durable changes — run them before you report: `tests/test_architecture_quality_gates.py`, `tests/test_god_file_decomposition_final_audit.py` (native modules strictly below 2452 lines; never raise pins), `tests/test_native_session_extension_generation.py` (exhaustive call inventory: a new call named freeze/deliver/dispose/reserve/validate/release/drain/abort needs an entry, at most one per function), and `tests/durable/test_details_comparison.py` (tool-details ABI inventory digests).
+- Fixture manifests under tests/fixtures/durable are hash-pinned: after changing a pinned file run `uv run python -I ~/workspaces/ws-pipy-durable-jobs/rehash.py .` and commit the result.
+- Docs in the same change: docs/durable-*.md for behaviour, the work-order spec status, docs/durable-plan.md (short), CHANGELOG.md "Unreleased". `just docs-build` must pass.
+- Review each finished slice before you report it (owner 2026-12-02: reviews run with Opus on this account until 03.12. 20:00, same-family accepted): `PIPY_TEST_WORKERS=2 ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop --model claude-opus-5-5 --effort high --baseline-ref <commit before your slice> --slice-id <slice> --run-dir <your ws folder>/review-<n>`. Fix Critical/Warning findings and re-review the delta, at most 3 rounds per slice; then stop and report residuals. Report the final verdict line.
+- Commits: plain messages, no mention of AI or tools. Never print secrets. No pkill/killall (only exact PIDs you started). No new dependencies.
+- Run everything in the FOREGROUND; do not end your turn while tests or reviews run.
+- Resource safety: anything that might loop or grow unbounded (e.g. running new tests against old code) gets `timeout`.
+- If a real owner decision is needed, stop that part, write the options with a recommendation into your final message, and continue with what does not depend on it.
+- Final message (German, max 12 lines): what landed (commit SHAs, oldest first), review verdicts, test counts, open points/owner questions.

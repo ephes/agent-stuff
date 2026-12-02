@@ -1,0 +1,209 @@
+"""End of an implementation run: bundle, object-level secret check, fetch proof.
+End of a clerk run: is the recorded integration on the remote?"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from . import secretscan
+
+MAX_BUNDLE = 50 * 1024 * 1024
+
+
+class HandoffError(Exception):
+    pass
+
+
+def git(*args, cwd=None, check=True, input=None, text=True, timeout=600):
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=20")
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, input=input, text=text,
+                       env=env, timeout=timeout)
+    if check and p.returncode != 0:
+        err = p.stderr if text else p.stderr.decode("utf-8", "replace")
+        raise HandoffError(f"git {' '.join(args[:3])} failed: {err.strip()[-300:]}")
+    return p
+
+
+def remote_url(repo):
+    """git@github.com:<owner>/<name>.git; AGENT_RUN_GIT_URL (with {repo}) for tests."""
+    tpl = os.environ.get("AGENT_RUN_GIT_URL") or "git@github.com:{repo}.git"
+    return tpl.format(repo=repo)
+
+
+def find_clone(ws, repo):
+    """The run's clone: <ws>/<name>, else the checkout in <ws> whose origin names the repo."""
+    name = repo.rstrip("/").split("/")[-1].removesuffix(".git").lower()
+    ws = Path(ws)
+    direct = ws / repo.rstrip("/").split("/")[-1].removesuffix(".git")
+    if (direct / ".git").exists():
+        return direct
+    if not ws.is_dir():
+        return None
+    for d in sorted(ws.iterdir()):
+        if (d / ".git").exists():
+            url = git("remote", "get-url", "origin", cwd=d, check=False).stdout.strip()
+            if url.removesuffix(".git").rstrip("/").split("/")[-1].split(":")[-1].lower() == name:
+                return d
+    return None
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def pick_base(clone, branch, preferred=None):
+    """The integration branch the work starts from: ``preferred`` if given, else the remote
+    branch (origin/HEAD, main, master, develop) with the fewest commits up to ``branch``."""
+    names = [preferred] if preferred else []
+    if not names:
+        head = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", cwd=clone,
+                   check=False).stdout.strip()
+        names = [n for n in (head.removeprefix("origin/"), "main", "master", "develop") if n]
+    best = None
+    for n in dict.fromkeys(names):
+        if git("rev-parse", "-q", "--verify", f"refs/remotes/origin/{n}", cwd=clone,
+               check=False).returncode != 0:
+            continue
+        count = int(git("rev-list", "--count", f"origin/{n}..{branch}", cwd=clone).stdout)
+        if best is None or count < best[1]:
+            best = (n, count)
+    if best is None:
+        raise HandoffError("no integration branch found on origin")
+    return best[0]
+
+
+def scan_objects(clone, head, base):
+    """Secret findings over every object the bundle carries: commits (messages), trees (file
+    names) and blobs (text and binary), from ``git rev-list --objects head ^base``."""
+    listing = git("rev-list", "--objects", head, f"^{base}", cwd=clone).stdout.splitlines()
+    ids, paths = [], {}
+    for line in listing:
+        oid, _, path = line.partition(" ")
+        ids.append(oid)
+        if path:
+            paths[oid] = path
+    findings = []
+    for oid, path in paths.items():
+        if secretscan.is_secret_path(path):
+            findings.append(secretscan.Finding(path, 0, "secret-file-name"))
+    if not ids:
+        return findings
+    out = git("cat-file", "--batch", cwd=clone, input=("\n".join(ids) + "\n").encode(),
+              text=False).stdout
+    pos = 0
+    while pos < len(out):
+        nl = out.index(b"\n", pos)
+        oid, typ, size = out[pos:nl].decode().split()
+        size = int(size)
+        body = out[nl + 1:nl + 1 + size]
+        pos = nl + 1 + size + 1
+        if typ in ("blob", "commit", "tag"):
+            where = f"{typ} {oid[:12]}" + (f" ({paths[oid]})" if oid in paths else "")
+            findings.extend(secretscan.scan_bytes(body, where))
+    return findings
+
+
+def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True):
+    """Create the bundle for ``branch``. Returns a dict for result.json:
+    {"state": "none"|"bundle"|"blocked", ...}."""
+    clean = not git("status", "--porcelain", "--untracked-files=all", cwd=clone).stdout.strip()
+    if git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=clone,
+           check=False).returncode != 0:
+        unsaved = git("log", "-1", "--format=%H", "--branches", "--not", "--remotes", cwd=clone,
+                      check=False).stdout.strip()
+        if clean and not unsaved:
+            return {"state": "none", "reason": f"no branch {branch}, nothing committed"}
+        return {"state": "blocked", "reason": f"no branch {branch}, but unsaved work in {clone}"
+                f" ({'uncommitted changes' if not clean else 'commits on another branch'})"}
+    if fetch:
+        git("fetch", "--quiet", "origin", cwd=clone)
+    base_branch = pick_base(clone, branch, base_branch)
+    head = git("rev-parse", f"refs/heads/{branch}", cwd=clone).stdout.strip()
+    base = git("merge-base", head, f"origin/{base_branch}", cwd=clone).stdout.strip()
+    count = int(git("rev-list", "--count", f"{base}..{head}", cwd=clone).stdout)
+    info = {"branch": branch, "base_branch": base_branch, "head": head, "base": base,
+            "commits": count, "clean": clean, "clone": str(clone)}
+    if count == 0:
+        if clean:
+            return dict(info, state="none", reason="no commits beyond the integration branch")
+        return dict(info, state="blocked", reason="uncommitted changes and no commits")
+    findings = scan_objects(clone, head, base)
+    if findings:
+        return dict(info, state="blocked", reason="secret check: " + "; ".join(
+            str(f) for f in findings[:20]))
+    git("bundle", "create", str(dest), branch, f"^{base}", cwd=clone)
+    os.chmod(dest, 0o600)
+    size = os.path.getsize(dest)
+    if size > MAX_BUNDLE:
+        os.unlink(dest)
+        return dict(info, state="blocked", reason=f"bundle {size} bytes over the 50 MB limit")
+    info.update(state="bundle", bundle=str(dest), size=size, sha256=sha256_file(dest))
+    if not clean:
+        info["note"] = "the clone had uncommitted changes; only committed work is in the bundle"
+    return info
+
+
+def fetch_proof(bundle, repo, head, branch):
+    """Fetch the bundle into a fresh clone of the remote; True when the head arrives intact."""
+    tmp = tempfile.mkdtemp(prefix="agent-run-proof-")
+    try:
+        target = os.path.join(tmp, "repo.git")
+        git("clone", "--quiet", "--bare", "--no-tags", remote_url(repo), target, timeout=1800)
+        git("bundle", "verify", "--quiet", str(bundle), cwd=target)
+        git("fetch", "--quiet", str(bundle), f"refs/heads/{branch}:refs/proof/head", cwd=target)
+        got = git("rev-parse", "refs/proof/head", cwd=target).stdout.strip()
+        return got == head
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def integration_on_remote(repo, sha, branch=None, projects=None):
+    """After a fresh fetch: is ``sha`` an ancestor of origin/<branch> (any remote branch when
+    ``branch`` is unknown)? Not only ls-remote. Uses ~/projects/<name> (fetch only) when present,
+    else a temporary bare clone."""
+    name = repo.rstrip("/").split("/")[-1].removesuffix(".git")
+    projects = Path(projects or os.environ.get("AGENT_RUN_PROJECTS") or "~/projects").expanduser()
+    checkout = projects / name
+    tmp = None
+    try:
+        if (checkout / ".git").exists() and os.environ.get("AGENT_RUN_GIT_URL") is None:
+            where, prefix = str(checkout), "refs/remotes/origin/"
+            git("fetch", "--quiet", "origin", cwd=where)
+        else:
+            tmp = tempfile.mkdtemp(prefix="agent-run-check-")
+            where, prefix = os.path.join(tmp, "repo.git"), "refs/heads/"
+            git("clone", "--quiet", "--bare", "--no-tags", remote_url(repo), where, timeout=1800)
+        if git("cat-file", "-e", f"{sha}^{{commit}}", cwd=where, check=False).returncode != 0:
+            return False
+        if branch:
+            return git("merge-base", "--is-ancestor", sha, prefix + branch, cwd=where,
+                       check=False).returncode == 0
+        return bool(git("for-each-ref", "--contains", sha, "--format=%(refname)", prefix,
+                        cwd=where).stdout.strip())
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def classify_integration(intent, integrated, pushed):
+    """The fixed paths of the plan (§ 7.1 item 5)."""
+    if not intent:
+        return "no_intent"
+    if not pushed:
+        return "not_pushed"
+    deploy = (integrated or {}).get("deploy")
+    target = intent.get("deploy_target") or "none"
+    if deploy in ("ok", "none") or (deploy is None and target == "none"):
+        return "merged"
+    if deploy is None:
+        return "pushed_deploy_missing"
+    return "deploy_unclear" if deploy == "unclear" else "deploy_failed"
