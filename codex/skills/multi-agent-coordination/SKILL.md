@@ -10,20 +10,74 @@ quota, or overloading the owner. The work app contract is in `work-ledger`;
 review gates are in `cross-agent-review-cycle` (driven by `codex-review-loop`,
 `claude-review-loop` or `pi-review-loop`). This skill does not repeat them.
 
+## Coordination state: until and from the cutover
+
+Plan `coord-state-work-app` (ops-meta `reviews/`) moves the coordination state
+from the directory `~/workspaces/ws-work-planning/coordination` (queue,
+started/parked/merged/dropped lists, `.out` reports, acks, heartbeat file) into
+the work app. The coordinator switches on one evening with agent-stuff
+`coordination/CUTOVER.md`; `cat ~/.config/coordination/source` says which flow
+applies on a host (`workapp` = from the cutover; missing or `file` = until the
+cutover, and again after a rollback within the two-week window). Text below
+that names the directory, `run.sh`, `feeder.sh`, `autoround.sh`,
+`automerge.sh`, `queue.txt`, `merged.txt`/`dropped.txt`, `acks/` or
+`coordinator.heartbeat` describes the file flow and is valid **until the
+cutover**. **From the cutover** the same roles work like this:
+
+- **Every run is a work-app record** (`work run create <name> --kind
+  worker|scout|implement|clerk|weekly --item <slug> --brief-file <file>
+  --integrates|--no-integrates [--repo owner/name]`), started by
+  `~/projects/agent-stuff/tools/agent-run/bin/agent-run <name>` on studio or
+  atlas; the work app chooses pool, account, model and effort in `start` from
+  the quota rules below (an `implement` run has no fixed account) and records
+  the attempt, its heartbeat, the report and the result. Briefs reference
+  `~/projects/agent-stuff/coordination/rules/common.md` and `rules/std.md`
+  (versioned; changed only by commit and review) instead of
+  `_rules-common.txt`.
+- **Implementers hand off a bundle, clerks merge it.** An implementation run
+  (Codex or Claude) commits on `impl/<job>` and pushes nothing; `agent-run`
+  checks every object for secrets, stores the bundle in the work app and
+  proves it by fetching it into a fresh clone (handoff `stored`). The clerk
+  `merge-<job>` (created and started by `agent-run schedule`) fetches the
+  bundle, reviews, merges, pushes only the integration branch, records
+  `agent-run intent` before and `agent-run integrated` after the push; the
+  work app then marks the handoff `merged` and `cleanup=released`, and only
+  then may `workspace-gc` remove the clone. `work run release <job> --reason
+  "dropped <why>"` replaces `dropped.txt`.
+- **Supply without feeder/autoround:** `agent-run schedule` (every minute on
+  the host of flag `scheduler_host`) starts queued implement and clerk runs;
+  limits (6 implement, 4 clerks, one integration per repo) and the quota
+  decision are the work app's. After a scout run, `agent-run plan-round
+  <scout>` creates one implement run per repo (skip list
+  `coordination/skip.txt`, repos with an open run skipped). Pause every start
+  with `work flag set dispatch_paused true --reason ...`; force a pool for all
+  kinds except `implement` with flag `account_override`.
+- **Heartbeat and acknowledgements:** `work heartbeat coordinator` at the start
+  of every periodic check; after handling a finished run `work run ack <name>
+  --attempt <attempt_id>` (attempt-exact: a restart needs its own ack); list
+  them with `work run list --unacknowledged --since <flag cutover_at>`, since
+  runs imported from the old directory keep their old acknowledgement state. The
+  watchdog runs on studio and atlas from the work app (flag
+  `watchdog_primary` decides which one reports).
+- `coordinator-start` holds both periodic check prompts (v1 file flow, v2
+  work app).
+
 ## Roles
 
 - **Coordinator** only coordinates: reads the work app, decides, writes briefs,
   dispatches and resumes workers, verifies their claims, relays to the owner.
   Implementation, builds, tests, reviews, merges, deploys, installs and
   investigations go to workers, even when they look quick.
-- **Codex workers implement and hand off locally** (owner 2026-11-16: no
+- *Until the cutover* (file flow; from the cutover see **Coordination state**
+  above): **Codex workers implement and hand off locally** (owner 2026-11-16: no
   branches on GitHub, no pull requests). A Codex implementation worker commits
   on exactly one local branch `codex-q/<job>` (for example
   `codex-q/r101-daybook`) in its clone `~/workspaces/ws-cx-<job>/<repo>`, pushes
   nothing and stops; its final message ends with `HANDOFF <clone path>
   <branch> <head sha>`, and the runner's closeout adds a `CLONE` line with the
   same facts. It never merges, never pushes and never deploys.
-- **Claude clerks review, merge and deliver.** A clerk (a Claude worker on the
+- *Until the cutover* (from it see **Coordination state** above): **Claude
+  clerks review, merge and deliver.** A clerk (a Claude worker on the
   coordinator's behalf, usually on the second account; normally started by
   `automerge.sh`, **Quota pacing**) handles one finished job without repo
   overlap with other clerks: `git fetch <clone> codex-q/<job>` into a fresh
@@ -225,7 +279,8 @@ session; `/plan/` gives him no overview yet. So:
   Scouts and workers never widen it; anything outside it waits for the owner's
   next chat turn. Without a mandate, the coordinator dispatches only what the
   owner assigned.
-- **Dispatch lists.** `coordination/codex/queue.txt` (in ws-work-planning) is
+- **Dispatch lists** (*until the cutover*; from it, queued work-app runs).
+  `coordination/codex/queue.txt` (in ws-work-planning) is
   the operational Codex dispatch list: one brief name per line, read by
   `feeder.sh` and refilled by `autoround.sh` (**Quota pacing**). It is not a
   generated copy of `/plan/`; the coordinator edits it directly to follow the
@@ -298,7 +353,8 @@ its items keep `--campaign codex-burn`, new items never get it.
   expires at the reset, so an empty `queue.txt` before a reset is a
   coordinator bug. The limit is merge capacity, not quota: a finished job
   is worth nothing until a clerk has reviewed, merged and deployed it.
-- **Codex supply runs without the coordinator** (ws-work-planning
+- *Until the cutover* (from it: `agent-run schedule` and `plan-round`, see
+  **Coordination state**): **Codex supply runs without the coordinator** (ws-work-planning
   `coordination/codex/`): `feeder.sh` keeps up to `MAX` (6) `run.sh` jobs
   running from `queue.txt`, runs `codex-quota-guard` first and moves a brief
   to `started.txt` only once `run.sh` has really started; `autoround.sh`,
@@ -341,8 +397,8 @@ its items keep `--campaign codex-burn`, new items never get it.
   `automerge.off` exists; `coordinator-start` has the check). To stop dispatch itself, use `stop.flag`.
 - Usage reporting is mandatory. Keep the weekly windows fresh in the work app
   (Claude "Weekly · all models" and per-model weekly windows, Codex weekly;
-  only those). On the Studio the LaunchAgent `de.wersdoerfer.usage-collect`
-  reports both Claude accounts (pools `claude`, `claude-katharina`, via
+  only those). On the Studio (from the cutover also on atlas) the LaunchAgent
+  `de.wersdoerfer.usage-collect` reports both Claude accounts (pools `claude`, `claude-katharina`, via
   `tools/claude-usage-read`) and Codex every 15 minutes. At session start and
   on every periodic check, run `work usage status --max-age 30m --provider
   claude`; when a window is stale, look at
@@ -393,7 +449,9 @@ its items keep `--campaign codex-burn`, new items never get it.
   a coordinator restart.
 - Scheduled checks only fire while the coordinator is idle, so run the same
   check whenever handling results. Remove the schedule when the campaign ends.
-- **Heartbeat and acknowledgements** (owner 2026-11-17): every periodic check
+- **Heartbeat and acknowledgements** (owner 2026-11-17; *until the cutover*,
+  from it `work heartbeat coordinator` and `work run ack`, see **Coordination
+  state**): every periodic check
   starts with `touch coordination/coordinator.heartbeat` (in
   `~/workspaces/ws-work-planning/coordination`), and after handling a
   finished Katharina report `katharina/<name>.out` (merge clerks' `merge-*.out`

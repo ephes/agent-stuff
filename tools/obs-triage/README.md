@@ -191,7 +191,17 @@ starts it with that folder's `run.sh` on the main account (`ACCOUNT=main`).
 The worker reviews the week's packs and triage results read-only, writes
 `ws-work-planning/reviews/observability-weekly-<date>.md` and files items
 only for new findings (campaign `obs-weekly`). Its report lands in
-`obs-weekly.out` like any Katharina worker's.
+`obs-weekly.out` like any Katharina worker's. This is the file flow, valid until the coordination
+cutover.
+
+**From the cutover** (plan `coord-state-work-app`; the host switch `~/.config/coordination/source`
+says `workapp`, `OBS_TRIAGE_COORD_SOURCE` overrides it, missing = file) `weekly` writes the brief to
+`~/.local/state/obs-triage/obs-weekly-<date>.md` (rules reference:
+`~/projects/agent-stuff/coordination/rules/common.md`), creates the run `obs-weekly-<date>`
+(`work run create … --kind weekly --item obs-weekly --account claude --campaign obs-weekly`, the
+owner's main account) and starts it with `agent-run obs-weekly-<date>` (6-hour limit). Its report
+is in the work app (`work run show obs-weekly-<date>`); the coordinator acknowledges it like any run.
+The item `obs-weekly` must exist (`OBS_TRIAGE_WEEKLY_ITEM` names another).
 
 ## Variables
 
@@ -200,7 +210,10 @@ only for new findings (campaign `obs-weekly`). Its report lands in
 | `OBS_TRIAGE_HOST` | `root@macmini.tailde2ec.ts.net` |
 | `OBS_TRIAGE_CTL` | `/usr/bin/python3 -I /usr/local/lib/obs-daily/obs_ctl.py --config /etc/obs-daily/config.json` |
 | `OBS_TRIAGE_STATE` | `~/.local/state/obs-triage` |
-| `OBS_TRIAGE_KATHARINA` | `~/workspaces/ws-work-planning/coordination/katharina` |
+| `OBS_TRIAGE_KATHARINA` | `~/workspaces/ws-work-planning/coordination/katharina` (file mode) |
+| `OBS_TRIAGE_COORD_SOURCE` | empty: `~/.config/coordination/source` (`COORD_SOURCE_FILE`), missing = `file`; else `file` or `workapp` |
+| `OBS_TRIAGE_WEEKLY_ITEM` | `obs-weekly` (work-app mode: item of the weekly run) |
+| `OBS_TRIAGE_AGENT_RUN` | `~/projects/agent-stuff/tools/agent-run/bin/agent-run` (work-app mode) |
 | `OBS_TRIAGE_CLAUDE_CONFIG_DIR` | `~/.claude-katharina` |
 | `OBS_TRIAGE_SSH_BIN`, `OBS_TRIAGE_WORK_BIN`, `OBS_TRIAGE_CLAUDE_BIN`, `OBS_TRIAGE_LAUNCHCTL` | `ssh`, `work`, `claude`, `launchctl` |
 

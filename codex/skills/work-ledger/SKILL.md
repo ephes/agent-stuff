@@ -71,7 +71,8 @@ max 40) or `--agent <name>` on any command, which overrides it.
   investigate or park, not ask.
 - **Pick up answers** (`work responses`) at the start of a coordination turn;
   act on each one, then `work consume <id>`.
-- **Report usage** for the weekly windows only. On the Studio the LaunchAgent
+- **Report usage** for the weekly windows only. On the Studio (from the
+  coordination cutover also on atlas) the LaunchAgent
   `de.wersdoerfer.usage-collect` does it every 15 minutes for both Claude
   accounts and Codex. By hand, when that is stale or off the Studio:
   `agent-stuff/tools/claude-usage-read/bin/claude-usage-read [config dir]
@@ -129,9 +130,11 @@ coordinator session. His chat instructions (assignments, priorities, stops,
 a delegated mandate) are authoritative; the coordinator records each one in
 the ledger (item fields or a `work note` "owner chat <date>: ...") and acts
 without re-confirmation in the web app (`multi-agent-coordination`,
-**Planning and dispatch order**). The Codex dispatch list is
-ws-work-planning `coordination/codex/queue.txt`, edited by the coordinator
-and refilled by the Codex autoround; it is not a generated copy of `/plan/`.
+**Planning and dispatch order**). Until the coordination cutover the Codex
+dispatch list is ws-work-planning `coordination/codex/queue.txt`, edited by the
+coordinator and refilled by the Codex autoround; from the cutover it is the
+queued runs in the work app (**Runs** below). Neither is a generated copy of
+`/plan/`.
 
 `/plan/`, `work next`, `work plan` and the `--horizon`/`--topics`/
 `--expedite` upsert flags are live since 2026-11-08 and are an optional
@@ -199,6 +202,38 @@ items with it, and never use it as a topic.
   or comparison; it never overwrites `coordination/codex/queue.txt`. The
   one-off `manage.py import_plan_queues` (2026-11-08) has run and is not
   rerun; see the work-ledger README if it is ever needed again.
+
+## Runs (coordination state, from the cutover)
+
+From the evening the coordinator runs agent-stuff `coordination/CUTOVER.md`
+(plan `coord-state-work-app`; `cat ~/.config/coordination/source` prints
+`workapp`), every worker, scout, implementation, clerk and weekly run is a
+record in the work app's `runs` app instead of files in
+`~/workspaces/ws-work-planning/coordination` (frozen, read only). Until then
+the file flow in `multi-agent-coordination` applies unchanged. Contract:
+work-ledger `docs/runs-api.md`. A run belongs to an item (`--item`); the
+ledger rules above (stages, notes, owner requests) stay on the item.
+
+```sh
+work run create NAME --kind worker|scout|implement|clerk|weekly --item SLUG --brief-file F \
+    --integrates|--no-integrates [--repo owner/name] [--parent RUN]
+work run list [--state S] [--kind K] [--item SLUG] [--unacknowledged] [--active] [--since ISO] [--json]
+work run show NAME [--json]            # report, attempts, handoff, cleanup
+work run ack NAME --attempt UUID       # after handling a finished attempt (attempt-exact)
+work run restart|cancel NAME           # coordinator; nothing restarts by itself
+work run release NAME --reason "dropped <why>"
+work run resolve-intent NAME --note TEXT
+work flag list | set NAME VALUE --reason R [--expires-at ISO] | clear NAME
+work heartbeat coordinator --note "periodic check"
+work heartbeats
+```
+
+Starting, reporting and handoffs are `agent-run`'s job
+(`~/projects/agent-stuff/tools/agent-run/bin/agent-run <name>`), not done by
+hand with `work run start|finish`. Flags: `dispatch_paused` (no start
+anywhere), `account_override` (pool for every kind except `implement`),
+`scheduler_host`, `watchdog_primary`. Every text written to a run is redacted
+by the server's secret check; still never put secrets in a brief.
 
 ## Stage ladder
 

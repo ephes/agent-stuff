@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 TOOL = Path(__file__).resolve().parents[1]
+os.environ["COORD_SOURCE_FILE"] = os.devnull  # the host's real cutover switch never leaks into tests
 sys.path.insert(0, str(TOOL))
 
 import coord_watchdog as cw  # noqa: E402
@@ -709,6 +710,174 @@ class UnitTest(unittest.TestCase):
     def test_default_load_threshold_scales_with_cpus(self):
         cfg = cw.Config.load(None, {})
         self.assertEqual(cfg.load_threshold, 2.5 * (os.cpu_count() or 1))
+
+
+
+
+class WorkAppMode(unittest.TestCase):
+    """SOURCE=workapp: runs, heartbeats and flags come from a stub `work` (JSON per subcommand)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cw-wa-"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.data = self.tmp / "data"
+        self.data.mkdir()
+        self.calls = self.tmp / "calls.log"
+        # `work flag list --json` -> data/flag.json, `work run list --active --json` -> data/run-active.json
+        write_exe(self.bin / "work",
+                  f'echo "work $*" >> {self.calls}\n'
+                  f'[ -e {self.data}/down ] && {{ echo "unreachable" >&2; exit 1; }}\n'
+                  'case "$1 $2" in\n'
+                  f'  "flag list") cat {self.data}/flag.json ;;\n'
+                  f'  "heartbeats --json") cat {self.data}/heartbeats.json ;;\n'
+                  '  "run list")\n'
+                  f'    case "$*" in *--active*) cat {self.data}/run-active.json ;;'
+                  f' *) cat {self.data}/run-unacked.json ;; esac ;;\n'
+                  '  "usage status") exit 0 ;;\n'
+                  'esac\nexit 0\n')
+        write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
+        self.flags([])
+        self.beats({"coordinator": 1, "watchdog-studio": 1})
+        self.runs("unacked", [])
+        self.runs("active", [])
+        self.env = {
+            "CW_SOURCE": "workapp", "CW_HOST": "studio", "CW_STATE_DIR": str(self.tmp / "state"),
+            "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOADAVG": "1.0", "CW_LOAD_THRESHOLD": "40",
+            "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
+            "CW_WORK_BIN": str(self.bin / "work"), "CW_HERDR_BIN": str(self.bin / "herdr"),
+            "CW_DIAG_ENABLED": "0", "CW_NOW": str(T0),
+        }
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def iso(ts):
+        return cw.iso_utc(ts)
+
+    def flags(self, rows):
+        (self.data / "flag.json").write_text(json.dumps({"flags": rows}))
+
+    def beats(self, ages_min, now=T0):
+        rows = [{"agent": a, "last_seen": self.iso(now - m * MIN), "note": ""} for a, m in ages_min.items()]
+        (self.data / "heartbeats.json").write_text(json.dumps({"heartbeats": rows}))
+
+    def runs(self, which, rows):
+        (self.data / f"run-{which}.json").write_text(json.dumps({"runs": rows}))
+
+    def run_check(self, now=T0, extra=None, args=("check",)):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, dict(self.env, CW_NOW=str(now), **(extra or {}))), redirect_stdout(out):
+            rc = cw.main(list(args))
+        return rc, out.getvalue()
+
+    def keys(self, output):
+        return [line.split("\t")[0] for line in output.splitlines() if "\t" in line]
+
+    def test_default_stays_file_mode_and_bad_source_is_refused(self):
+        cfg = cw.Config.load(None, env={})
+        self.assertFalse(cfg.workapp)
+        self.assertEqual(cfg.state_dir, cfg.coord_dir / "watchdog")
+        with self.assertRaises(cw.ConfigError):
+            cw.Config.load(None, env={"CW_SOURCE": "both"})
+        cfg = cw.Config.load(None, env={"CW_SOURCE": "workapp"})
+        self.assertEqual(cfg.state_dir, cw.HOME / ".local/state/coord-watchdog")
+
+    def test_clean_cycle_reads_no_files_and_reports_its_heartbeat(self):
+        rc, out = self.run_check(args=("check", "-v"))
+        self.assertEqual((rc, self.keys(out)), (0, []))
+        self.assertIn("primary", out)
+        calls = self.calls.read_text()
+        self.assertIn("work heartbeat watchdog-studio --note findings 0", calls)
+        self.assertFalse((self.tmp / "gone").exists())
+
+    def test_unacked_unknown_and_hung_runs_after_the_switch(self):
+        self.run_check(now=T0 - 600)  # first workapp cycle: since = T0 - 600
+        old = {"name": "imported-old", "state": "finished", "current_attempt": None,
+               "last_attempt": {"attempt_id": "a0", "finished_at": self.iso(T0 - 7200)}}
+        fresh = {"name": "w1", "state": "finished", "current_attempt": None,
+                 "last_attempt": {"attempt_id": "a1", "host": "atlas", "finished_at": self.iso(T0 - 400)}}
+        young = {"name": "w2", "state": "finished", "current_attempt": None,
+                 "last_attempt": {"attempt_id": "a2", "finished_at": self.iso(T0 - 60)}}
+        lost = {"name": "w3", "state": "unknown", "current_attempt": None,
+                "last_attempt": {"attempt_id": "a3", "host": "studio", "finished_at": self.iso(T0 - 60)}}
+        self.runs("unacked", [old, fresh, young, lost])
+        hung = {"name": "h1", "current_attempt": {"attempt_id": "b1", "host": "studio", "state": "running",
+                                                  "heartbeat_at": self.iso(T0 - 20 * MIN)}}
+        slow = {"name": "h2", "current_attempt": {"attempt_id": "b2", "host": "atlas", "state": "running",
+                                                  "heartbeat_at": self.iso(T0 - MIN),
+                                                  "progress_at": self.iso(T0 - 90 * MIN), "progress": "tests"}}
+        ok = {"name": "h3", "current_attempt": {"attempt_id": "b3", "host": "atlas", "state": "running",
+                                                "heartbeat_at": self.iso(T0 - MIN),
+                                                "progress_at": self.iso(T0 - 5 * MIN)}}
+        self.runs("active", [hung, slow, ok])
+        with mock.patch.dict(os.environ, {"CW_ACK_MIN": "5"}):
+            rc, out = self.run_check()
+        self.assertEqual(rc, 1)
+        # w1: 400 s > ACK_MIN 5 min; w2 too young; the imported run ended before the switch;
+        # an unknown run is reported at once; h3 is healthy.
+        self.assertEqual(sorted(self.keys(out)), ["stuck:h1", "stuck:h2", "unacked:w1", "unknown:w3"])
+
+    def test_unacked_after_ack_min(self):
+        self.run_check(now=T0 - 3600)
+        run = {"name": "w1", "state": "finished", "current_attempt": None,
+               "last_attempt": {"attempt_id": "a1", "finished_at": self.iso(T0 - 40 * MIN)}}
+        self.runs("unacked", [run])
+        rc, out = self.run_check()
+        self.assertEqual(self.keys(out), ["unacked:w1"])
+        self.assertIn("a1", out)
+
+    def test_coordinator_heartbeat_from_the_work_app(self):
+        self.beats({"coordinator": 50, "watchdog-studio": 1})
+        rc, out = self.run_check()
+        self.assertEqual(self.keys(out), ["heartbeat"])
+        self.beats({"watchdog-studio": 1})
+        rc, out = self.run_check()
+        self.assertEqual(self.keys(out), ["heartbeat"])
+
+    def test_secondary_reports_only_when_the_primary_is_stale(self):
+        self.env["CW_HOST"] = "atlas"
+        self.beats({"coordinator": 120, "watchdog-studio": 10})
+        rc, out = self.run_check(args=("check", "-v"))
+        self.assertEqual((rc, self.keys(out)), (0, []))
+        self.assertIn("reporting nothing", out)
+        self.beats({"coordinator": 120, "watchdog-studio": 40})
+        rc, out = self.run_check()
+        self.assertEqual(sorted(self.keys(out)), ["heartbeat", "primary"])
+        # watchdog_primary names atlas: atlas is primary and reports itself.
+        self.flags([{"name": "watchdog_primary", "value": "atlas"}])
+        rc, out = self.run_check()
+        self.assertEqual(self.keys(out), ["heartbeat"])
+        self.assertIn("work heartbeat watchdog-atlas", self.calls.read_text())
+
+    def test_unreachable_work_app_is_a_finding(self):
+        (self.data / "down").write_text("")
+        rc, out = self.run_check()
+        self.assertIn("workapp", self.keys(out))
+
+    def test_restart_feeder_refuses_and_brief_is_the_workapp_one(self):
+        rc, out = self.run_check(args=("restart-feeder",))
+        self.assertEqual(rc, 1)
+        cfg = cw.Config.load(None, env=self.env)
+        text = cw.render_brief(cfg, [cw.Finding("unknown:w3", "run-unknown", "x")], self.tmp)
+        self.assertIn("work run show", text)
+        self.assertNotIn("feeder", text.lower().replace("restart-feeder", ""))
+
+
+class SwitchFileTest(unittest.TestCase):
+    def test_the_host_switch_file_sets_the_default_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            switch = Path(tmp) / "source"
+            with mock.patch.dict(os.environ, {"COORD_SOURCE_FILE": str(switch)}):
+                self.assertFalse(cw.Config.load(None, env={}).workapp)
+                switch.write_text("workapp\n")
+                self.assertTrue(cw.Config.load(None, env={}).workapp)
+                self.assertFalse(cw.Config.load(None, env={"CW_SOURCE": "file"}).workapp)
+                switch.write_text("junk\n")
+                with self.assertRaises(cw.ConfigError):
+                    cw.Config.load(None, env={})
 
 
 if __name__ == "__main__":

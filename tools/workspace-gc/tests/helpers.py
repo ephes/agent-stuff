@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 from workspace_gc import git as git_mod
+os.environ["COORD_SOURCE_FILE"] = os.devnull  # the host's real cutover switch never leaks into tests
 from workspace_gc.signals import Signals, SourceStatus, WorkRef
 
 NET = "git@net.test:"

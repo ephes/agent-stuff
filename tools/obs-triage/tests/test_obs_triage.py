@@ -16,6 +16,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+os.environ["COORD_SOURCE_FILE"] = os.devnull  # the host's real cutover switch never leaks into tests
 import obs_triage as ot
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
@@ -583,6 +584,43 @@ class UnitTests(unittest.TestCase):
             self.assertIn(f"seven days up to {TODAY}", brief)
             self.assertNotIn("__DATE__", brief)
             self.assertEqual((root / "ran").read_text().strip(), "main obs-weekly")
+
+    def test_weekly_in_workapp_mode_creates_a_run_and_starts_agent_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script(root / "work", f'echo "work $*" >> {root}/calls\n')
+            script(root / "agent-run", f'echo "agent-run $*" >> {root}/calls\n')
+            old = root / "old-coordination"
+            environ = {"OBS_TRIAGE_COORD_SOURCE": "workapp", "OBS_TRIAGE_WORK_BIN": str(root / "work"),
+                       "OBS_TRIAGE_AGENT_RUN": str(root / "agent-run"), "OBS_TRIAGE_STATE": str(root / "state"),
+                       "OBS_TRIAGE_KATHARINA": str(old)}
+            with mock.patch.dict(os.environ, environ):
+                self.assertEqual(ot.main(["weekly"]), 0)
+            name = f"obs-weekly-{TODAY}"
+            calls = (root / "calls").read_text().splitlines()
+            self.assertEqual(len(calls), 2)
+            self.assertIn(f"work run create {name} --kind weekly --item obs-weekly --brief-file", calls[0])
+            self.assertIn("--no-integrates --account claude", calls[0])
+            self.assertEqual(calls[1], f"agent-run {name}")
+            brief = (root / "state" / f"{name}.md").read_text()
+            self.assertIn("coordination/rules/common.md", brief)
+            self.assertNotIn("_rules-common.txt", brief)
+            self.assertFalse(old.exists())
+            # A failed create starts nothing; a typo in the switch is refused.
+            script(root / "work", "exit 1\n")
+            with mock.patch.dict(os.environ, environ):
+                self.assertEqual(ot.main(["weekly"]), 1)
+            self.assertEqual(len((root / "calls").read_text().splitlines()), 2)
+            with mock.patch.dict(os.environ, {**environ, "OBS_TRIAGE_COORD_SOURCE": "work-app"}):
+                self.assertEqual(ot.main(["weekly"]), 2)
+            # Without the variable the host switch file decides.
+            switch = root / "source"
+            switch.write_text("workapp\n")
+            del environ["OBS_TRIAGE_COORD_SOURCE"]
+            script(root / "work", f'echo "work $*" >> {root}/calls\n')
+            with mock.patch.dict(os.environ, {**environ, "COORD_SOURCE_FILE": str(switch)}):
+                self.assertEqual(ot.main(["weekly"]), 0)
+            self.assertEqual(len((root / "calls").read_text().splitlines()), 4)
 
 
 

@@ -6,6 +6,10 @@ directory `~/workspaces/ws-work-planning/coordination` stays authoritative; thes
 copies taken on 2026-12-02 and are refreshed from it at the cutover. After that, changes go
 through a commit and a review here, and every run records the commit it used (`rules_ref`).
 
+The cutover itself (stop the old starters, import, flip the readers, rollback probe, freeze) is
+the runbook [`CUTOVER.md`](CUTOVER.md); its step 0.8 compares these copies with the live files
+first.
+
 | File | Source (live directory) | Used by |
 |---|---|---|
 | `rules/common.md` | `katharina/_rules-common.txt` | every Claude worker brief |
