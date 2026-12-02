@@ -297,12 +297,17 @@ def probe_atlas(cfg: Config, names: list[str]) -> AtlasProbe:
 
 
 def atlas_worker(probe: AtlasProbe, name: str) -> Proc | None:
-    """The `run.sh <name>` process on atlas (started by atlas-run.sh)."""
-    for p in probe.procs.values():
+    """The topmost `run.sh <name>` process on atlas (started by atlas-run.sh).
+
+    Bash subshells and `$(...)` keep the parent's argv, so several processes
+    can match; the one whose parent does not match is the worker itself."""
+    def matches(p: Proc) -> bool:
         m = RUN_SH.match(p.command)
-        if m and m.group(2) == name and Path(m.group(1)).name == "run.sh":
-            return p
-    return None
+        return bool(m) and m.group(2) == name and Path(m.group(1)).name == "run.sh"
+
+    found = [p for p in probe.procs.values() if matches(p)]
+    top = [p for p in found if not (p.ppid in probe.procs and matches(probe.procs[p.ppid]))]
+    return min(top or found, key=lambda p: p.pid, default=None)
 
 
 def size(path: Path) -> int:

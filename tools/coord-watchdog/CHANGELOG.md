@@ -10,6 +10,7 @@
   `.out`); an unreachable atlas keeps the last snapshot instead of counting as
   no progress, and a wrapper whose remote worker is gone is still reported.
   New settings `ATLAS_SSH`, `ATLAS_COORD_DIR`, `ATLAS_TIMEOUT_SEC`.
+  The diagnosis brief tells the run to read such workers on atlas.
 - New check `swap-high`: swap in use above `SWAP_THRESHOLD_GB` (16) for
   `SWAP_SUSTAIN_MIN` (15 minutes), read from `sysctl -n vm.swapusage`. The
   Studio swapped 71 GB on 2026-11-08 while load peaked at 897; the load check

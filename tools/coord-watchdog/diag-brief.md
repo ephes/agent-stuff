@@ -21,6 +21,11 @@ Coordination directory: `{{COORD_DIR}}` (subfolders `codex/` and
    lines of `katharina/<name>.out`), `ps -axo pid,ppid,etime,time,command`,
    `readlink codex/feeder.lock`, `uptime`, `work usage show`,
    `work usage status`.
+   A `worker-stuck` finding that says "on atlas" belongs to a
+   `katharina/atlas-run.sh <name>` wrapper: the worker itself runs on atlas,
+   and its local `logs/<name>.log` and `<name>.out` stay empty until the
+   wrapper copies them back at the end, so they are no evidence. Read the
+   same paths and `ps` there with read-only `ssh atlas '...'` commands.
 2. Safe fix, the ONLY change you may make: if `feeder-dead` is listed, no
    feeder runs (`readlink codex/feeder.lock`, `kill -0` that PID) and neither
    `codex/stop.flag` nor `codex/autoround.off` exists, restart it with exactly
