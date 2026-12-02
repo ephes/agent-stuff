@@ -275,6 +275,135 @@ class KatharinaTest(Fixture):
         self.assertNotIn("unacked:k1", self.keys(out))
 
 
+class AtlasWorkerTest(Fixture):
+    """atlas-run.sh <name> waits on ssh; progress is read on atlas through one ssh call."""
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.tmp / "atlas.txt"
+        self.remote_rc = self.tmp / "atlas.rc"
+        self.remote_rc.write_text("0")
+        self.remote_procs: list[str] = []
+        self.remote_sizes: dict[str, tuple[int, int]] = {}
+        write_exe(self.bin / "ssh",
+                  f'cat > {self.tmp}/atlas.stdin\n'
+                  f'echo "ssh $*" >> {self.calls}\n'
+                  f'rc=$(cat {self.remote_rc}); [ "$rc" = 0 ] || {{ echo "Connection refused" >&2; exit $rc; }}\n'
+                  f'cat {self.remote}\n')
+        self.env["CW_ATLAS_SSH"] = f"{self.bin / 'ssh'} atlas"
+
+    def atlas_worker(self, name: str, remote_cpu: str = "0:10.00", rpid: int = 900,
+                     log: int = 0, out: int = 0, remote: bool = True):
+        (self.kath / f"{name}.md").write_text("brief")
+        self.procs = [p for p in self.procs if not p.endswith(f"atlas-run.sh {name}")]
+        self.procs.append(f"510 1 0:00.05 /bin/bash ./atlas-run.sh {name}")
+        self.procs.append("511 510 0:00.01 sleep 60")
+        self.remote_procs = []
+        if remote:
+            self.remote_procs = [f"{rpid} 1 0:00.01 /bin/bash ./run.sh {name}",
+                                 f"{rpid + 1} {rpid} {remote_cpu} claude -p --permission-mode auto"]
+        self.remote_sizes[name] = (log, out)
+
+    def run_check(self, now: float = T0, extra: dict | None = None, args=("check",)):
+        sizes = "".join(f"{n} {lg} {o}\n" for n, (lg, o) in self.remote_sizes.items())
+        self.remote.write_text("\n".join(self.remote_procs) + "\n#coord-watchdog-sizes\n" + sizes)
+        return super().run_check(now, extra, args)
+
+    def test_remote_cpu_is_progress_and_idle_remote_is_stuck(self):
+        self.atlas_worker("a1", remote_cpu="0:10.00")
+        self.run_check(T0)
+        self.atlas_worker("a1", remote_cpu="3:10.00")
+        _, out = self.run_check(T0 + 61 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), [])
+        self.assertEqual(self.state()["workers"]["a1"]["progress_at"], T0 + 61 * MIN)
+        self.assertEqual(self.state()["workers"]["a1"]["rpid"], 900)
+        _, out = self.run_check(T0 + 122 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), ["stuck:a1"])
+        self.assertIn("on atlas (local pid 510, atlas pid 900)", out)
+
+    def test_remote_log_growth_is_progress(self):
+        self.atlas_worker("a1")
+        self.run_check(T0)
+        self.atlas_worker("a1", log=120)
+        _, out = self.run_check(T0 + 61 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), [])
+
+    def test_local_wrapper_without_cpu_is_not_stuck_while_atlas_works(self):
+        # The old false alarm: the wrapper itself never grows; only atlas does.
+        self.atlas_worker("a1", remote_cpu="0:10.00")
+        for i, cpu in enumerate(["0:40.00", "1:10.00", "1:40.00"], 1):
+            self.atlas_worker("a1", remote_cpu=cpu)
+            _, out = self.run_check(T0 + i * 40 * MIN, {"CW_ESCALATE_MIN": "999"})
+            self.assertEqual(self.keys(out), [], out)
+
+    def test_unreadable_atlas_keeps_snapshot_and_reports_after_stuck_min(self):
+        self.atlas_worker("a1")
+        self.run_check(T0)
+        self.remote_rc.write_text("255")
+        _, out = self.run_check(T0 + 30 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), [])
+        self.assertEqual(self.state()["workers"]["a1"]["progress_at"], T0)
+        _, out = self.run_check(T0 + 61 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), ["stuck:a1"])
+        self.assertIn("atlas unreadable: exit 255: Connection refused", out)
+        # Readable again with progress: resolved.
+        self.remote_rc.write_text("0")
+        self.atlas_worker("a1", remote_cpu="2:00.00")
+        _, out = self.run_check(T0 + 66 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), [])
+
+    def test_missing_marker_counts_as_unreadable(self):
+        self.atlas_worker("a1")
+        self.run_check(T0)
+        write_exe(self.bin / "ssh", "cat >/dev/null\necho half output\n")
+        _, out = self.run_check(T0 + 5 * MIN, args=("check", "--dry-run", "-v"))
+        self.assertIn("# atlas probe failed: exit 0", out)
+
+    def test_gone_remote_worker_is_stuck_after_stuck_min(self):
+        self.atlas_worker("a1")
+        self.run_check(T0)
+        self.atlas_worker("a1", remote=False)
+        _, out = self.run_check(T0 + 30 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), [])
+        _, out = self.run_check(T0 + 61 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), ["stuck:a1"])
+        self.assertIn("no run.sh process on atlas", out)
+
+    def test_new_remote_process_is_progress(self):
+        self.atlas_worker("a1", remote_cpu="5:00.00", rpid=900)
+        self.run_check(T0)
+        self.atlas_worker("a1", remote_cpu="0:01.00", rpid=950)
+        _, out = self.run_check(T0 + 61 * MIN, {"CW_ESCALATE_MIN": "999"})
+        self.assertEqual(self.keys(out), [])
+        self.assertEqual(self.state()["workers"]["a1"]["rpid"], 950)
+
+    def test_no_ssh_without_atlas_workers_and_one_call_for_several(self):
+        self.procs.append("500 1 0:00.01 /bin/bash ./run.sh k1")
+        (self.kath / "k1.md").write_text("b")
+        self.run_check(T0)
+        self.assertNotIn("ssh ", self.calls_text())
+        self.atlas_worker("a1")
+        (self.kath / "a2.md").write_text("b")
+        self.procs.append("520 1 0:00.05 /bin/bash ./atlas-run.sh a2")
+        self.remote_sizes["a2"] = (0, 0)
+        self.run_check(T0 + 5 * MIN)
+        self.assertEqual(self.calls_text().count("ssh "), 1)
+        self.assertIn("ssh atlas bash -s", self.calls_text())
+        stdin = (self.tmp / "atlas.stdin").read_text()
+        self.assertIn(f"cd {self.coord}/katharina", stdin)
+        self.assertIn("for n in a1 a2; do", stdin)
+
+    def test_probe_script_runs_under_bash(self):
+        # The real script, run locally instead of over ssh.
+        (self.kath / "logs" / "a1.log").write_text("12345")
+        (self.kath / "a1.out").write_text("ab")
+        cfg = cw.Config.load(None, dict(self.env, CW_ATLAS_SSH="env"))
+        probe = cw.probe_atlas(cfg, ["a1", "it's"])
+        self.assertEqual(probe.error, "")
+        self.assertEqual(probe.sizes, {"a1": (5, 2), "it's": (-1, -1)})
+        self.assertIn(os.getpid(), probe.procs)
+
+
 class UsageHeartbeatLoadTest(Fixture):
     def test_usage_stale_and_error(self):
         self.work_rc.write_text("2")

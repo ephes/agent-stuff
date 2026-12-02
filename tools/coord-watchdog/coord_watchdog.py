@@ -60,6 +60,10 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "WORK_BIN": ("work", "str"),
     "HERDR_BIN": ("herdr", "str"),
     "PYTHON_BIN": (sys.executable, "str"),
+    # Workers that katharina/atlas-run.sh hands to atlas: progress is read there.
+    "ATLAS_SSH": ("ssh -o BatchMode=yes -o ConnectTimeout=10 atlas", "str"),
+    "ATLAS_COORD_DIR": ("", "str"),  # default: COORD_DIR (atlas-run.sh uses the same path)
+    "ATLAS_TIMEOUT_SEC": ("60", "float"),
     # Test hooks.
     "PS_OUT": ("", "path"),
     "LOADAVG": ("", "str"),
@@ -214,7 +218,7 @@ RUN_SH = re.compile(r"^(?:\S*/)?bash\s+(\S*run\.sh)\s+(\S+)\s*$")
 
 
 def katharina_workers(cfg: Config, procs: dict[int, Proc]) -> dict[str, Proc]:
-    """Running `run.sh <name>` processes of coordination/katharina."""
+    """Running `run.sh <name>` and `atlas-run.sh <name>` processes of coordination/katharina."""
     kdir = cfg.coord_dir / "katharina"
     cdir = cfg.coord_dir / "codex"
     out: dict[str, Proc] = {}
@@ -230,6 +234,75 @@ def katharina_workers(cfg: Config, procs: dict[int, Proc]) -> dict[str, Proc]:
             continue
         out[name] = p
     return out
+
+
+def is_atlas_wrapper(p: Proc) -> bool:
+    """`atlas-run.sh <name>` only waits (ssh + sleep) while the worker runs on atlas."""
+    m = RUN_SH.match(p.command)
+    return bool(m) and Path(m.group(1)).name == "atlas-run.sh"
+
+
+ATLAS_SIZES = "#coord-watchdog-sizes"
+
+
+@dataclass
+class AtlasProbe:
+    procs: dict[int, Proc] = field(default_factory=dict)
+    sizes: dict[str, tuple[int, int]] = field(default_factory=dict)
+    error: str = ""
+
+
+def probe_atlas(cfg: Config, names: list[str]) -> AtlasProbe:
+    """One ssh call: the process table on atlas and log/.out sizes of the given workers."""
+    kdir = Path(cfg.s("ATLAS_COORD_DIR") or str(cfg.coord_dir)) / "katharina"
+    script = "\n".join([
+        "ps -axwwS -o pid=,ppid=,time=,command= || exit 3",
+        f"echo {shlex.quote(ATLAS_SIZES)}",
+        f"cd {shlex.quote(str(kdir))} || exit 4",
+        f"for n in {' '.join(shlex.quote(n) for n in names)}; do",
+        '  printf "%s %s %s\\n" "$n" "$(stat -f %z "logs/$n.log" 2>/dev/null || echo -1)"'
+        ' "$(stat -f %z "$n.out" 2>/dev/null || echo -1)"',
+        "done",
+        "",
+    ])
+    # bash -s reads the script from stdin, whatever the login shell on atlas is.
+    cmd = shlex.split(cfg.s("ATLAS_SSH")) + ["bash", "-s"]
+    try:
+        r = subprocess.run(cmd, input=script, capture_output=True, text=True,
+                           timeout=cfg.f("ATLAS_TIMEOUT_SEC"))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return AtlasProbe(error=str(exc)[:160])
+    ps_text, marker, size_text = r.stdout.partition(ATLAS_SIZES + "\n")
+    if r.returncode != 0 or not marker:
+        err = " ".join(r.stderr.split())[:160]
+        return AtlasProbe(error=f"exit {r.returncode}{': ' + err if err else ''}")
+    probe = AtlasProbe()
+    for line in ps_text.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            p = Proc(int(parts[0]), int(parts[1]), parse_cputime(parts[2]), parts[3])
+        except ValueError:
+            continue
+        probe.procs[p.pid] = p
+    for line in size_text.splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            try:
+                probe.sizes[parts[0]] = (int(parts[1]), int(parts[2]))
+            except ValueError:
+                continue
+    return probe
+
+
+def atlas_worker(probe: AtlasProbe, name: str) -> Proc | None:
+    """The `run.sh <name>` process on atlas (started by atlas-run.sh)."""
+    for p in probe.procs.values():
+        m = RUN_SH.match(p.command)
+        if m and m.group(2) == name and Path(m.group(1)).name == "run.sh":
+            return p
+    return None
 
 
 def size(path: Path) -> int:
@@ -335,18 +408,56 @@ def check_katharina(cfg: Config, procs: dict[int, Proc], now: float, state: dict
     workers = katharina_workers(cfg, procs)
     old = state.get("workers", {})
     new: dict[str, dict] = {}
+    remote = sorted(name for name, p in workers.items() if is_atlas_wrapper(p))
+    probe = probe_atlas(cfg, remote) if remote else None
+    if probe and probe.error:
+        res.info.append(f"atlas probe failed: {probe.error}")
     for name, p in sorted(workers.items()):
-        cpu = tree_cpu(procs, p.pid)
-        log_size = size(kdir / "logs" / f"{name}.log")
-        out_size = size(kdir / f"{name}.out")
         prev = old.get(name)
-        if not prev or prev.get("pid") != p.pid:
-            entry = {"pid": p.pid, "cpu": cpu, "cpu_acc": 0.0, "log": log_size, "out": out_size,
-                     "progress_at": now}
+        where, note = "", ""
+        if name in remote:
+            # The local wrapper only waits on ssh; the worker's progress is on atlas.
+            assert probe is not None
+            if probe.error:
+                # Unreadable is no evidence either way: keep the last snapshot.
+                if prev and prev.get("pid") == p.pid and prev.get("host") == "atlas":
+                    entry = dict(prev)
+                else:
+                    entry = {"pid": p.pid, "host": "atlas", "rpid": None, "cpu": 0.0,
+                             "cpu_acc": 0.0, "log": -1, "out": -1, "progress_at": now}
+                new[name] = entry
+                note = f"; atlas unreadable: {probe.error}"
+                quiet = now - entry["progress_at"]
+                if quiet > cfg.f("STUCK_MIN") * 60:
+                    res.add(f"stuck:{name}", "worker-stuck",
+                            f"katharina worker {name} on atlas (local pid {p.pid}): no progress "
+                            f"seen for {minutes(quiet)}{note}")
+                continue
+            rp = atlas_worker(probe, name)
+            rpid = rp.pid if rp else None
+            cpu = tree_cpu(probe.procs, rp.pid) if rp else (prev or {}).get("cpu", 0.0)
+            log_size, out_size = probe.sizes.get(name, (-1, -1))
+            ident = {"pid": p.pid, "host": "atlas", "rpid": rpid}
+            where = f" on atlas (local pid {p.pid}, atlas pid {rpid or 'none'})"
+            if not rp:
+                note = "; no run.sh process on atlas"
+        else:
+            cpu = tree_cpu(procs, p.pid)
+            log_size = size(kdir / "logs" / f"{name}.log")
+            out_size = size(kdir / f"{name}.out")
+            ident = {"pid": p.pid, "host": "", "rpid": None}
+            where = f" (pid {p.pid})"
+        same = (prev and prev.get("pid") == p.pid and prev.get("host", "") == ident["host"]
+                and (not ident["rpid"] or prev.get("rpid") == ident["rpid"]))
+        if not same:
+            # New worker, or a new process on atlas: a start is progress.
+            entry = dict(ident, cpu=cpu, cpu_acc=0.0, log=log_size, out=out_size,
+                         progress_at=now)
         else:
             # Add up only increases against the last cycle: the tree total drops
             # when a child that ps could not fold into its parent exits.
             entry = dict(prev)
+            entry.update(ident)
             entry["cpu_acc"] = prev.get("cpu_acc", 0.0) + max(0.0, cpu - prev.get("cpu", cpu))
             entry["cpu"] = cpu
             if (log_size != prev.get("log") or out_size != prev.get("out")
@@ -356,10 +467,11 @@ def check_katharina(cfg: Config, procs: dict[int, Proc], now: float, state: dict
         quiet = now - entry["progress_at"]
         if quiet > cfg.f("STUCK_MIN") * 60:
             res.add(f"stuck:{name}", "worker-stuck",
-                    f"katharina worker {name} (pid {p.pid}): no log/output growth and under "
-                    f"{cfg.f('CPU_PROGRESS_SEC'):.0f}s CPU for {minutes(quiet)}")
+                    f"katharina worker {name}{where}: no log/output growth and under "
+                    f"{cfg.f('CPU_PROGRESS_SEC'):.0f}s CPU for {minutes(quiet)}{note}")
     state["workers"] = new
-    res.info.append(f"katharina workers running {len(workers)}")
+    res.info.append(f"katharina workers running {len(workers)}"
+                    + (f" ({len(remote)} on atlas)" if remote else ""))
 
     since = state.get("since", now)
     acks = cfg.coord_dir / "acks"

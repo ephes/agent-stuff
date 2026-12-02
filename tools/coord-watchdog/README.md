@@ -29,7 +29,7 @@ configuration, 3 another check holds the lock.
 | `feeder-dead` | `feeder-dead` | `codex/feeder.lock` names no live `feeder.sh` process and neither `codex/stop.flag` nor `codex/autoround.off` exists (those mark a deliberate pause) |
 | `codex-queue-stalled` | `codex-queue-stalled` | `codex/queue.txt` has entries, the feeder runs, `codex/started.txt` has not changed for `QUEUE_STALL_MIN` and the last `feeder.log` line is not "quota guard refused" |
 | `automerge-off` | `automerge-off-old` | `katharina/automerge.off` is older than `AUTOMERGE_OFF_MAX_MIN` |
-| `stuck:<name>` | `worker-stuck` | a `katharina/run.sh <name>` process lives, and for `STUCK_MIN` neither `logs/<name>.log` nor `<name>.out` changed size nor did its process tree use `CPU_PROGRESS_SEC` of CPU |
+| `stuck:<name>` | `worker-stuck` | a `katharina/run.sh <name>` process lives, and for `STUCK_MIN` neither `logs/<name>.log` nor `<name>.out` changed size nor did its process tree use `CPU_PROGRESS_SEC` of CPU; for a `katharina/atlas-run.sh <name>` process the same signals are read on atlas (see below) |
 | `unacked:<name>` | `report-unacked` | `katharina/<name>.out` is finished (no `run.sh <name>` process) for more than `ACK_MIN` and `acks/<name>` is missing or older than the report |
 | `usage-stale` | `usage-stale` | `work usage status --max-age USAGE_MAX_AGE --provider P` exits 2 for a provider in `USAGE_PROVIDERS` |
 | `usage-check` | `usage-check-failed` | that command fails otherwise (API down, no token) |
@@ -51,6 +51,21 @@ Notes:
 - Katharina workers are `bash [.../]run.sh <name>` processes whose brief
   `katharina/<name>.md` exists (and no `codex/<name>.md`). Deferred starts
   (`bash -c 'until ...; ./run.sh x'`) do not count.
+- Workers on atlas: `katharina/atlas-run.sh <name>` starts `run.sh <name>`
+  on atlas and only waits on the Studio (`ssh atlas pgrep` every minute, no
+  CPU, local log and `.out` copied back at the end), so the local signals
+  would flag every atlas worker after an hour (two false alarms on
+  2026-12-02). For these wrappers the check makes one ssh call per cycle
+  (`ATLAS_SSH bash -s`, the script on stdin, so atlas' login shell does not
+  matter): the process table on atlas and the sizes of
+  `<ATLAS_COORD_DIR>/katharina/logs/<name>.log` and `<name>.out`. Progress is
+  then the CPU of the `run.sh <name>` tree on atlas and the growth of those
+  files; a new `run.sh` process on atlas counts as progress. When the call
+  fails (atlas down, timeout) the last snapshot is kept, so an unreadable
+  atlas reports a worker only after `STUCK_MIN` without seen progress, with
+  "atlas unreadable" in the detail. A wrapper whose `run.sh` is gone on atlas
+  gets no new progress and is reported after `STUCK_MIN` ("no run.sh process
+  on atlas"). No ssh call is made when no atlas wrapper runs.
 - Acknowledgement: the coordinator touches `coordination/acks/<name>` after it
   has handled `katharina/<name>.out` (merge clerk reports `merge-*.out`
   included). Reports finished before the watchdog's first cycle (`since` in
@@ -139,6 +154,9 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `FEEDER_ENV` | `BACKLOG_MAX=20 BACKLOG_HOURS=48` | environment for `restart-feeder` |
 | `NOTIFY_HERDR` | 1 | `herdr notification show` in stage (c) |
 | `NOTIFY_WORK_ITEM` | `coord-watchdog` | work-app item for the stage (c) note; empty disables |
+| `ATLAS_SSH` | `ssh -o BatchMode=yes -o ConnectTimeout=10 atlas` | command that reaches atlas for `atlas-run.sh` workers (`bash -s` is appended) |
+| `ATLAS_COORD_DIR` | `COORD_DIR` | coordination directory on atlas (`atlas-run.sh` uses the same path on both hosts) |
+| `ATLAS_TIMEOUT_SEC` | 60 | limit of that ssh call |
 | `CLAUDE_BIN`, `WORK_BIN`, `HERDR_BIN`, `PYTHON_BIN` | `claude`, `work`, `herdr`, this Python | commands |
 | `PS_OUT`, `LOADAVG`, `SWAPUSAGE`, `NOW` | empty | test hooks: `ps -axwwS -o pid=,ppid=,time=,command=` output file, load value, `vm.swapusage` text, epoch |
 
@@ -171,5 +189,6 @@ cd tools/coord-watchdog && python3.14 -m unittest discover -s tests -t .
 ```
 
 Hermetic: a throwaway coordination directory, a `ps` snapshot file, and stub
-`work`, `herdr`, `claude` and `feeder.sh` scripts; the diagnosis-run tests
+`work`, `herdr`, `claude`, `ssh` and `feeder.sh` scripts (the atlas probe
+script itself also runs once under local `bash`); the diagnosis-run tests
 run the real supervisor against the stub and its timeout kill.
