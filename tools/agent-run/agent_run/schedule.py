@@ -5,11 +5,12 @@ import fcntl
 import os
 import re
 
-from . import api, rules, store, ticks
+from . import api, rules, runner, store, ticks
 from .runner import log
 
 DEFAULT_SCHEDULER_HOST = "studio"
 SPAWN_MAX = int(os.environ.get("AGENT_RUN_SPAWN_MAX", "3"))
+COOLDOWN_S = 600  # a run whose start was blocked here is offered again after 10 min
 # Repos that need the Mac with Xcode/simulators (from coordination/katharina/atlas-run.sh)
 STUDIO_ONLY = re.compile(r"^(fitness20|podcast|emerge.*|djdesk)$", re.I)
 OTHER_HOST = {"studio": "atlas", "atlas": "studio"}
@@ -66,7 +67,8 @@ def schedule(client, host=None):
                     continue
                 if (assigned and assigned != host) or need not in ("any", host):
                     continue
-                if spawned >= SPAWN_MAX or ticks.lock_busy(run["name"]):
+                if spawned >= SPAWN_MAX or ticks.lock_busy(run["name"]) or \
+                        runner.recently_blocked(run["name"], COOLDOWN_S):
                     continue
                 ticks.spawn(run["name"])
                 done["spawned"].append(run["name"])

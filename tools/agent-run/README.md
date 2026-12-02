@@ -38,7 +38,8 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
 3. New `attempt_id` (UUID), `attempt.json` written atomically (temp + fsync + rename + fsync of
    the directory; dirs 0700, files 0600), then `start` (retried with the same `attempt_id` for
    up to 120 s). `blocked` (quota, pause, limits, repository lock) or 409: exit 75, nothing ran,
-   no attempt on the server. The start answer (run, attempt, `dispatch`, `review`,
+   no attempt on the server; the local attempt directory is removed again and
+   `<name>/blocked.json` (time, reason) is left for the scheduler's cool-down. The start answer (run, attempt, `dispatch`, `review`,
    `open_intents`) is stored in `attempt.json` (the record `resync` needs).
 4. The answer must say `launch: true` and arrive within 150 s; otherwise nothing starts and the
    attempt ends as `finish(failed, model_ran=false)` (reservation released).
@@ -96,7 +97,9 @@ pushed, the clone left clean. After the worker exits:
   kind and place in the reason, never the value). Then `git bundle create`, size limit 50 MB,
   upload (`handoff_state=pending`), download from the work app into a fresh bare clone of the
   remote, `git bundle verify` + fetch, and only when the head arrives intact
-  `finish(handoff={"kind":"bundle","fetched_head":...})` (→ `stored`). A failed or cancelled run
+  `finish(handoff={"kind":"bundle","fetched_head":...})` (→ `stored`). A proof that could not run
+  (the fresh clone failed: network, timeout) is no verdict: the spool stays pending for
+  `deliver`; only a proof that ran and did not give the head blocks the handoff. A failed or cancelled run
   sends no handoff; its report names where the commits stay.
 
 ### Clerks (`kind=clerk`)
@@ -107,15 +110,17 @@ runner downloads the parent's bundle with the clerk's own attempt (hash checked 
 head/base, the implementer's pool and the reserved reviewer (other family; Claude reviewing
 Claude work is labelled as the documented exception). The clerk calls `agent-run intent` before
 the push (journal line with fsync, then the work app; if the app does not take it, exit 1: do not
-push) and `agent-run integrated` after push and deploy. At the end the runner checks the intent
+push) and `agent-run integrated` after push and deploy. Only intents the work app accepted count
+(the journal gets an `intent_accepted` line after its answer); `integrated` must name one of them,
+and that one is checked. At the end the runner checks the intent
 after a fresh `git fetch` with `git merge-base --is-ancestor` (in `~/projects/<repo>`, fetch only,
 or a temporary bare clone) and maps the fixed paths:
 
 | Path | finish |
 |---|---|
-| pushed, deploy `ok`/`none` | `finished` + `merge_sha` + `deploy_result` (parent → `merged`) |
+| pushed; deploy `ok` for a declared target, or no target and nothing deployed | `finished` + `merge_sha` + `deploy_result` (parent → `merged`) |
 | no intent / not pushed | `failed`; handoff stays with the clerk (coordinator: restart or release) |
-| pushed, deploy missing / `failed` / `unclear` | `failed`, intent open → repository stays locked, coordinator decides |
+| pushed, deploy missing (also `--deploy none` for a declared target) / `failed` / `unclear` | `failed`, intent open → repository stays locked, coordinator decides |
 
 A restarted clerk sees `open_intents` (plus the branch from local journals): an intent already on
 the remote without a deploy target is only booked (`finish` without starting a model); otherwise
@@ -124,17 +129,21 @@ the brief tells the clerk what is already pushed.
 ## deliver, resync, gc
 
 - `deliver` (LaunchAgent every 5 min, both hosts): sends every `result.json` without
-  `delivered.json` (bundle upload and fetch proof first, resumable), exactly once (a repeat
+  `delivered.json` whose runner is gone (a live runner delivers itself; one deliverer per
+  attempt via `<attempt>/.deliver.lock`; bundle upload and fetch proof first, resumable), exactly once (a repeat
   `finish` is a server replay; a refusal is recorded in `delivered.json` and logged). An attempt
   without result whose runner (pid **and** start time) is gone **and** whose process group is
   empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
   starts queued runs the scheduler assigned to this host.
 - `resync`: for each local attempt of the last 14 days that the server had started, sends the run
-  (create fields) and the attempt (`running` or `starting`) to `/api/runs/resync`, then delivers
-  ended attempts and re-reports live ones as `running`.
+  (the run record of the start answer; the server compares only kind and item of a run it still
+  has) and the attempt (`running` or `starting`) to `/api/runs/resync`, then delivers ended
+  attempts (a bundle is uploaded and proven again: the restored app may predate the upload) and
+  re-reports live ones as `running`. A 409 (other kind/item, another active attempt) is logged
+  and that attempt is left for the coordinator.
 - `gc`: removes attempt directories 14 days after the confirmed finish (never before; never one
-  without `delivered.json`), and refused/blocked attempts after 14 days.
+  without `delivered.json`), and run directories without attempts while holding their lock.
 
 ## schedule and plan-round
 
@@ -142,7 +151,8 @@ the brief tells the clerk what is already pushed.
 `studio`) names this host. Under a local lock it creates `merge-<job>` clerk runs for stored
 handoffs without a clerk (brief from `coordination/templates/clerk.md`), assigns queued
 implement/clerk runs that need the other host (`assign`), and spawns `agent-run <name>` detached
-for at most 3 queued runs per tick that fit here. Admission, limits (6 implement, 4 clerks, one
+for at most 3 queued runs per tick that fit here, skipping runs whose start was blocked here in
+the last 10 minutes (blocked runs must not starve the others). Admission, limits (6 implement, 4 clerks, one
 integration per repo) and the quota decision are the server's, in `start`.
 
 `plan-round <scout>` reads the bundle list of a finished scout run (a ```` ```bundles ```` block in

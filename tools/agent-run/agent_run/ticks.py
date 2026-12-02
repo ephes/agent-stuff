@@ -63,11 +63,9 @@ def deliver(client, start_assigned=True):
             continue
         att = store.read_json(adir / "attempt.json", {})
         phase = att.get("phase")
-        if phase in ("refused", "blocked"):
-            continue
+        if not _runner_dead(att):
+            continue  # its runner still runs (and delivers itself)
         if not (adir / "result.json").exists():
-            if not _runner_dead(att):
-                continue
             if att.get("pgid") and not proc.group_empty(att["pgid"]):
                 continue  # runner gone, worker still busy: not ours to judge yet
             if phase == "starting" and _age_s(att.get("created_at")) < STARTING_GRACE_S:
@@ -76,7 +74,8 @@ def deliver(client, start_assigned=True):
             # answer); finish(unknown) settles it, a 404 marks the spool as delivered
             dead_attempt_result(adir, att)
         try:
-            runner.deliver_attempt(client, adir)
+            if not runner.deliver_attempt(client, adir):
+                pending += 1
         except api.Unreachable as exc:
             runner.log(f"deliver {name}/{aid}: work app unreachable ({exc})")
             return pending + 1  # the app is away: the rest waits for the next tick
@@ -129,10 +128,17 @@ def resync(client):
         try:
             client.resync(record)
         except api.ApiError as exc:
+            # 409: the restored run has another kind/item, or another active attempt: the
+            # coordinator decides (its local data stay); nothing is redelivered.
             runner.log(f"resync {name}/{aid}: {exc}")
-            if exc.status != 409:
-                continue
+            continue
         if res is not None:
+            ho = res.get("handoff")
+            if ho and ho.get("proof") == "ok":
+                # the restored app may predate the upload: upload (a replay if it is there)
+                # and prove again before the finish
+                ho.update(state="bundle", uploaded=False, proof=None)
+                runner.write_result(adir, res)
             (adir / "delivered.json").unlink(missing_ok=True)
             runner.deliver_attempt(client, adir)
         elif live and att.get("pgid"):
@@ -148,20 +154,21 @@ def gc(days=store.RETENTION_DAYS):
     limit = days * 86400
     for name, aid, adir in store.attempts():
         delivered = store.read_json(adir / "delivered.json")
-        att = store.read_json(adir / "attempt.json", {})
-        never = att.get("phase") in ("refused", "blocked")
-        if delivered and _age_s(delivered.get("at")) > limit:
-            pass
-        elif never and _age_s(att.get("created_at")) > limit:
-            pass
-        else:
+        if not (delivered and _age_s(delivered.get("at")) > limit):
             continue
         shutil.rmtree(adir)
         removed.append(str(adir))
     base = store.state_dir()
     for rd in (base.iterdir() if base.is_dir() else []):
         if rd.is_dir() and store.NAME_RE.match(rd.name):
-            rest = [p for p in rd.iterdir() if p.name not in (".lock", "spawn.log")]
-            if not rest and not lock_busy(rd.name):
-                shutil.rmtree(rd)
+            held = runner.lock(rd.name)  # held across the check and the removal
+            if held is None:
+                continue
+            try:
+                rest = [p for p in rd.iterdir()
+                        if p.name not in (".lock", "spawn.log", "blocked.json")]
+                if not rest:
+                    shutil.rmtree(rd)
+            finally:
+                held.close()
     return removed

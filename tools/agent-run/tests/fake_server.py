@@ -199,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(409, {"error": "different bundle"})
             st.bundles[run["name"]] = {"attempt_id": aid, "data": data, "sha256": sha,
                                        "head": query["head"], "base": query["base"],
-                                       "origin_pool": a["pool"]}
+                                       "origin_pool": a.get("pool", "")}
             run["handoff_state"] = "pending"
             return self._send(201, {})
         if action == "finish":

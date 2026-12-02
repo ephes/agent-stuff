@@ -20,9 +20,10 @@ def main():
     os.close(fd)
     if data != b"go\n" or not argv:
         os._exit(70)
-    inc = nice - os.nice(0)
-    if inc > 0:
-        os.nice(inc)  # absolute level, also when the runner itself was started niced
+    # absolute level (as `nice -n $((5 - current))` in the old run.sh): only ever lowered in
+    # priority; os.nice(0) fails on macOS once the process is already niced
+    if os.getpriority(os.PRIO_PROCESS, 0) < nice:
+        os.setpriority(os.PRIO_PROCESS, 0, nice)
     os.execvp(argv[0], argv)
 
 
