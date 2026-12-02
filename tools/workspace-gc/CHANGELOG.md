@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Work-app mode for the coordination cutover (plan coord-state-work-app § 3.5): with
+  `~/.config/coordination/source` = `workapp` (`WORKSPACE_GC_COORD_SOURCE` overrides) a Codex job
+  clone counts as closed only when its work-app run is `cleanup=released`, a scout clone as finished
+  when its run ended, and `ws-impl-<job>` workspaces of agent-run are handled like `ws-cx-<job>`. An
+  unknown run or an unreadable work app releases nothing. File mode (the coordination directory)
+  stays the default until the switch is flipped and for the rollback window.
+
 - Docs: the scheduled job also runs on atlas (2026-12-02, dotfiles
   LaunchAgent), reporting to the work item `workspace-gc-report-atlas`.
 

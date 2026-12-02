@@ -185,6 +185,13 @@ class Client:
     def resync(self, record):
         return self.call("POST", "/api/runs/resync", record)
 
+    def import_run(self, record):
+        """Cutover import (coordinator token): one ended run of the old directory; same body → replay."""
+        return self.call("POST", "/api/runs/import", record)
+
+    def import_proof(self, name, fetched_head):
+        return self.call("POST", f"/api/runs/{self._q(name)}/import-proof", {"fetched_head": fetched_head})
+
     def flag(self, name):
         """The flag's value, or None when it is not set (expired flags count as absent)."""
         resp = self.call("GET", "/api/flags")

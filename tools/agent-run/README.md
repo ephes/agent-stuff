@@ -20,6 +20,8 @@ $A resync                 # after a work-app restore, while dispatch is paused (
 $A gc                     # attempt dirs 14 days after the confirmed finish
 $A status [name]          # local attempts
 $A check-secrets <paths>  # the secret check (exit 1 on a finding; kind and line, never the value)
+$A import --coord-dir <dir> --item <slug> [--list] [--proof] [--check-processes] [--apply]   # cutover (Phase 3)
+$A rollback-handoff <job>... --coord-dir <dir> [--apply]   # rollback window: stored handoff → old file pipeline
 # inside a clerk run (environment from the runner):
 $A intent --sha <merge sha> --branch main --deploy-target <service|none>   # BEFORE the push
 $A integrated --sha <merge sha> --deploy ok|none|failed|unclear           # after push + deploy
@@ -171,6 +173,69 @@ its report, else `bundles-round<N>.tsv`/`scout-round<N>.md` in its workspace) an
 and repos with an open implement run or handoff. Native repos (fitness20, podcast, emerge*,
 djdesk) get `host_requirement=studio`.
 
+## import (cutover, Phase 3)
+
+`agent-run import --coord-dir <old directory> --item <fallback item>` reads the old coordination
+directory **read-only** and prints a JSON summary (counts per class, kind, state, cleanup, handoff,
+ack, unresolved, old processes) plus one `UNRESOLVED <job>: …` line per unresolved case; `--list`
+adds the per-job reconciliation list (tab-separated: name, source, class, kind, state, cleanup,
+release, handoff, ack, findings). Dry run by default. Rules (plan § 4 Phase 3 step 2):
+
+- evidence in this order: `codex/merged.txt` (→ `finished`, `cleanup=released`, `merged <sha>`,
+  handoff `merged`; a short SHA is expanded from `~/projects/<repo>` without fetching) >
+  `codex/dropped.txt` (→ `finished`, `released`, `dropped <reason>`) > a non-empty report
+  (`.out`; `--apply` guarantees no live process) (→ `finished`, Codex `held`; a report without
+  `## Runner closeout` resp. without the end line `exit N` / `atlas run N finished` gets a note) >
+  started only (`started.txt`, log, runner file → `unknown`) > never started (not imported, only
+  counted);
+- `katharina/merge-<job>` of an imported Codex implementation job → clerk run with
+  `parent=<job>`, the parent's repository and release; the old clerk of a handoff that stays open
+  (bundled, to be stored) becomes worker run `merge-<job>-old` without parent instead (the work app
+  allows one clerk per job, and `agent-run schedule` creates the new `merge-<job>` from the stored
+  bundle);
+- repository from the merged/dropped/parked row, else from the name `cx-r<N>-<repo>` when
+  `~/projects/<repo>` exists; owner/name from the clone's origin, else `ephes/<repo>`; such a job
+  is `implement`, otherwise `scout` (`scout*`) or `worker`;
+- an open Codex handoff (report, parked, neither merged nor dropped) is settled from its clone,
+  read-only (`GIT_OPTIONAL_LOCKS=0`): no own commits → handoff `none` (released); a dirty clone, a
+  missing branch with commits, a head other than the HANDOFF line or a missing clone → UNRESOLVED;
+  otherwise a bundle after the object-level secret check (`blocked` on a finding), rebuilt with the
+  one ref `impl/<job>` (the branch the new clerk brief names) in a scratch repository that borrows
+  the clone's objects, so the clone itself is not written to. `--proof` also fetches each bundle
+  into a fresh clone of the remote (dry run);
+- ack only when `acks/<name>` is at least as new as report and log (the old watchdog's rule);
+- pool and host from `katharina/logs/accounts.log` and the `atlas run … finished` line; times from
+  the files (brief mtime = created, report/log = finished);
+- names: an upper-case old name is imported in lower case when that is free; the same name in
+  `codex/` and `katharina/` is UNRESOLVED.
+
+`--apply` (coordinator token from `~/.config/work/env`, `--env-file`) refuses while any case is
+UNRESOLVED or an old run process (`run.sh`, `atlas-run.sh`, `feeder/autoround/automerge.sh`,
+`codex exec`) is alive on any of `--hosts` (default `studio,atlas`; an unreadable host counts as
+busy). It reads the fallback item, sets the flag `cutover_at` (kept on a second run; a token
+without coordinator scope stops here), imports through `POST /api/runs/import` (work-ledger
+`docs/runs-api.md`; parents before clerks; the attempt id is `uuid5(name)`, so the import is
+idempotent by name), uploads every open handoff's bundle, downloads it again, proves it by a fetch
+into a fresh clone of the remote and marks it `stored` (`/api/runs/<job>/import-proof`), and sets
+`account_override=claude` until `katharina/account.main` when that epoch is in the future (plan
+step 3). Exit 1 when a proof failed (handoff stays `pending`; run it again) or a run conflicted.
+
+Reference run (copy of the live directory, 2026-12-02 17:39): 4578 jobs, 4501 importable, 0
+unresolved; numbers per class in `coordination/CUTOVER.md`. `tests/e2e_import.py` imports a copy
+into a local dev work app twice (second run only replays) and probes the rollback.
+
+## rollback-handoff (rollback window)
+
+`agent-run rollback-handoff <job>... --coord-dir <old directory> [--ws-base ~/workspaces]
+[--apply]` hands an implementation run whose handoff is `stored` back to the old automerge:
+download the bundle (hash and head checked), a fresh clone of the remote at
+`<ws-base>/ws-cx-<job>/<repo>` with the bundle's head on `codex-q/<job>`, `codex/<job>.md` (the
+run's brief), `codex/<job>.out` (its report plus `## Runner closeout` with HANDOFF/CLONE lines) and,
+last, the `codex/parked.txt` line. It refuses when the job is already parked, merged or dropped,
+or the clone or `.out` exists (a restore that failed half-way leaves its fresh clone: delete it by
+hand, `rm -rf`, before trying again; workspace-gc keeps it, its branch is on no remote). Nothing in
+the work app changes. Dry run by default.
+
 ## Local state
 
 `~/.local/state/agent-run/<name>/<attempt_id>/`: `attempt.json`, `brief.md`, `worker.log`,
@@ -186,6 +251,13 @@ djdesk) get `host_requirement=studio`.
   (otherwise a forgotten background server would keep the attempt open for ever).
 - `plan-round` reads the bundle list from the scout report or its workspace; the old scout
   template stays unchanged until the cutover.
+- The import of the old directory is a server endpoint (`POST /api/runs/import`, coordinator
+  only), not a series of `create`/`start`/`finish` calls: those cannot record ended runs with
+  their original times, releases and acknowledgements. An imported open handoff gets its bundle
+  through the normal upload (the coordinator may upload to the ended imported attempt) and the
+  fetch proof through `import-proof`.
+- The import's fallback item is explicit (`--item`), so imported runs without an item do not land
+  on a working item; the runbook creates `coord-import-2026-12`.
 
 ## Tests
 

@@ -124,6 +124,29 @@ resolved and its state dropped (a recurrence is a new episode).
      the owner sees in the work app (best effort; `work` loads its token from
      `~/.config/work/env`).
 
+## Work-app mode (from the coordination cutover)
+
+The host switch `~/.config/coordination/source` (plan `coord-state-work-app`; `COORD_SOURCE_FILE`
+overrides the path, setting `SOURCE` overrides the file) decides what a cycle reads. Missing or
+`file`: the checks above on the directory (until the cutover, and again after a rollback). `workapp`:
+
+- everything about runs comes from the work app (`work flag list`, `work heartbeats`,
+  `work run list --unacknowledged --since …`, `work run list --active`): a finished attempt not
+  acknowledged after `ACK_MIN` (`report-unacked`, attempt-exact), a run that ended `unknown`
+  (`run-unknown`), an active attempt without heartbeat for `HUNG_HEARTBEAT_MIN` or with unchanged
+  progress for `HUNG_PROGRESS_MIN` (`worker-stuck`), the coordinator's work-app heartbeat
+  (`COORDINATOR_AGENT`, older than `HEARTBEAT_MIN` → `heartbeat-stale`). Only runs that ended after
+  the first work-app cycle on this host count (imported runs are history); an unreadable work app
+  is `workapp-unreachable`;
+- usage, load and swap as in file mode; no feeder, queue or automerge checks;
+- it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle. Only the
+  host named by flag `watchdog_primary` (default `studio`) reports; the other one reports nothing
+  while that heartbeat is younger than `PRIMARY_STALE_MIN`, else `primary-stale` plus its own
+  findings;
+- state in `~/.local/state/coord-watchdog/` (not in the frozen directory); the diagnosis run reads
+  `diag-brief-workapp.md` (read-only diagnosis through `work run show` and `agent-run status`) and
+  may not restart anything; `restart-feeder` refuses.
+
 ## Settings
 
 Defaults below; override with `CW_<NAME>` environment variables or a
@@ -131,8 +154,14 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 
 | Name | Default | Meaning |
 |------|---------|---------|
-| `COORD_DIR` | `~/workspaces/ws-work-planning/coordination` | coordination directory |
-| `STATE_DIR` | `<COORD_DIR>/watchdog` | state, logs, diagnosis runs |
+| `SOURCE` | empty | `file` or `workapp`; empty reads `~/.config/coordination/source` (`COORD_SOURCE_FILE`), missing = `file` |
+| `COORD_DIR` | `~/workspaces/ws-work-planning/coordination` | coordination directory (file mode) |
+| `STATE_DIR` | `<COORD_DIR>/watchdog`; work-app mode `~/.local/state/coord-watchdog` | state, logs, diagnosis runs |
+| `HOST` | short hostname | name in the `watchdog-<host>` heartbeat and the primary rule |
+| `COORDINATOR_AGENT` | `coordinator` | heartbeat agent of the coordinator (work-app mode) |
+| `HUNG_HEARTBEAT_MIN` | 15 | work-app mode: minutes without attempt heartbeat before `worker-stuck` |
+| `HUNG_PROGRESS_MIN` | 60 | work-app mode: minutes of unchanged progress before `worker-stuck` |
+| `PRIMARY_STALE_MIN` | 30 | work-app mode: age of the primary's heartbeat before the secondary reports |
 | `STUCK_MIN` | 60 | minutes without progress before `worker-stuck` |
 | `CPU_PROGRESS_SEC` | 20 | CPU seconds of a worker's process tree that count as progress |
 | `ACK_MIN` | 30 | minutes a finished report may stay unacknowledged |
@@ -174,7 +203,8 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 ## Studio install
 
 chezmoi (`~/.local/share/chezmoi`) manages the LaunchAgent
-`de.wersdoerfer.coord-watchdog` (Studio only, `StartInterval` 300, log
+`de.wersdoerfer.coord-watchdog` (Studio; atlas too once the switch says `workapp`, see the
+dotfiles README "Coordination switch"; `StartInterval` 300, log
 `~/Library/Logs/coord-watchdog.log`) and its reload script
 `run_onchange_after_reload-coord-watchdog.sh.tmpl`. After a change:
 `chezmoi apply ~/Library/LaunchAgents/de.wersdoerfer.coord-watchdog.plist`

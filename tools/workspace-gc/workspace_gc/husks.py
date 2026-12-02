@@ -45,6 +45,7 @@ from dataclasses import asdict, dataclass, field
 from .empties import PROTECTED_NAMES, _keep_listed
 from . import signals as sig_mod
 from . import budget
+from . import coordsource
 from . import readonly
 from .inventory import (CODEX_MIN_IDLE_HOURS, DEFAULT_CODEX_DIR, SCOUT_RE, Inventory, _du_kb,
                         scout_unarchived,
@@ -291,6 +292,16 @@ def codex_finished(path: str, codex_dir: str | None = None) -> str:
     codex_dir = codex_dir or os.environ.get("WORKSPACE_GC_CODEX_DIR") or DEFAULT_CODEX_DIR
     name = os.path.basename(path)
     m = SCOUT_RE.fullmatch(name)
+    if coordsource.workapp():
+        if m:
+            return (f"scout round {m.group(1)} finished (work app)"
+                    if coordsource.scout_finished(int(m.group(1))) else "")
+        for prefix in ("ws-merge-", "ws-cx-", "ws-"):
+            if name.startswith(prefix) and (prefix != "ws-" or name.startswith("ws-impl-")):
+                entry, _ = coordsource.closed_entry(name[len(prefix):])
+                if entry:
+                    return f"job {name[len(prefix):]} is {entry[1]} (work app)"
+        return ""
     if m:
         n = m.group(1)
         return (f"scout round {n} expanded and archived" if os.path.exists(

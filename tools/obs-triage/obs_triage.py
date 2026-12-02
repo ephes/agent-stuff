@@ -26,7 +26,9 @@ Python 3 stdlib only. Three subcommands:
 ``weekly``
     Monday (LaunchAgent): write the weekly review brief into the Katharina
     coordination folder and start it there with ``run.sh`` on the main
-    account (``ACCOUNT=main``).
+    account (``ACCOUNT=main``). With ``OBS_TRIAGE_COORD_SOURCE=workapp`` (from
+    the cutover): ``work run create obs-weekly-<date>`` (kind weekly, pool
+    ``claude``) and ``agent-run obs-weekly-<date>`` instead.
 
 Exit status: 0 done, 1 delivery or a step failed, 2 bad usage.
 """
@@ -1033,9 +1035,48 @@ def cmd_launchd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+RULES_FILE = "~/projects/agent-stuff/coordination/rules/common.md"
+
+
+def cmd_weekly_workapp(args: argparse.Namespace, today: str) -> int:
+    """Work-app mode (plan coord-state-work-app § 3.5): one run ``obs-weekly-<date>`` (kind weekly, pool
+    ``claude`` = the owner's main account) through ``work run create`` and ``agent-run``."""
+    name = f"obs-weekly-{today}"
+    brief = WEEKLY_BRIEF.read_text().replace("__DATE__", today)
+    brief = brief.replace("_rules-common.txt in this folder", RULES_FILE).replace("worker obs-weekly", f"worker {name}")
+    path = state_dir() / f"{name}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, brief)
+    if args.dry_run:
+        print(path)
+        return 0
+    item = env("OBS_TRIAGE_WEEKLY_ITEM", "obs-weekly")
+    create = [env("OBS_TRIAGE_WORK_BIN", "work"), "run", "create", name, "--kind", "weekly", "--item", item,
+              "--brief-file", str(path), "--no-integrates", "--account", "claude", "--campaign", "obs-weekly"]
+    done = subprocess.run(create, capture_output=True, text=True, check=False, timeout=120)
+    if done.returncode != 0:
+        log(f"weekly review {today}: work run create failed (exit {done.returncode}): {done.stderr.strip()[-300:]}")
+        return 1
+    agent_run = env("OBS_TRIAGE_AGENT_RUN", str(Path.home() / "projects/agent-stuff/tools/agent-run/bin/agent-run"))
+    log(f"weekly review {today} starts as run {name} (agent-run, pool claude)")
+    done = subprocess.run([agent_run, name], check=False, timeout=6 * 3600)
+    log(f"weekly review {today} ended with exit {done.returncode}")
+    return 0 if done.returncode == 0 else 1
+
+
 def cmd_weekly(args: argparse.Namespace) -> int:
-    coordination = Path(env("OBS_TRIAGE_KATHARINA", str(Path.home() / "workspaces/ws-work-planning/coordination/katharina")))
     today = datetime.now().strftime("%Y-%m-%d")
+    source = env("OBS_TRIAGE_COORD_SOURCE", "")
+    if not source:  # the host switch file of the cutover, missing = file
+        switch = Path(env("COORD_SOURCE_FILE", str(Path.home() / ".config/coordination/source")))
+        source = switch.read_text().strip() if switch.is_file() else ""
+    source = source or "file"
+    if source not in ("file", "workapp"):
+        log(f"OBS_TRIAGE_COORD_SOURCE must be file or workapp, not {source!r}")
+        return 2
+    if source == "workapp":
+        return cmd_weekly_workapp(args, today)
+    coordination = Path(env("OBS_TRIAGE_KATHARINA", str(Path.home() / "workspaces/ws-work-planning/coordination/katharina")))
     name = "obs-weekly"
     (coordination / f"{name}.md").write_text(WEEKLY_BRIEF.read_text().replace("__DATE__", today))
     if args.dry_run:

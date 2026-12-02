@@ -5,14 +5,22 @@ import argparse
 import os
 import sys
 
-from . import api, runner, schedule, secretscan, store, ticks
+from . import api, importer, rollback, runner, schedule, secretscan, store, ticks
 
 COMMANDS = {"run", "deliver", "resync", "gc", "schedule", "plan-round", "intent", "integrated",
-            "status", "check-secrets"}
+            "status", "check-secrets", "import", "rollback-handoff"}
 
 
 def _client():
     return api.Client()
+
+
+def _coordinator_config(env_file):
+    """URL and token for the import: the environment, else the coordinator's work CLI env file."""
+    values = api._env_file_values(env_file)
+    url = os.environ.get("WORK_API_URL") or values.get("WORK_API_URL", "")
+    token = os.environ.get("WORK_API_TOKEN") or values.get("WORK_API_TOKEN", "")
+    return url, token
 
 
 def _attempt_env():
@@ -94,6 +102,29 @@ def main(argv=None):
     s.add_argument("name", nargs="?")
     s = sub.add_parser("check-secrets", help="secret check over files or directories")
     s.add_argument("paths", nargs="+")
+    s = sub.add_parser("import", help="cutover: import the old coordination directory (dry run by default)")
+    s.add_argument("--coord-dir", required=True, help="the old coordination directory (read only)")
+    s.add_argument("--ws-base", default=None, help="where the Codex clones ws-cx-<job> live (~/workspaces)")
+    s.add_argument("--item", required=True,
+                   help="existing item for runs whose brief names no existing item (e.g. coord-import-2026-12)")
+    s.add_argument("--workdir", default=None, help="directory for the handoff bundles (default: temporary)")
+    s.add_argument("--list", action="store_true", help="print the per-job reconciliation list")
+    s.add_argument("--proof", action="store_true", help="dry run: fetch each bundle into a fresh clone")
+    s.add_argument("--check-processes", action="store_true", help="dry run: also look for old runners")
+    s.add_argument("--hosts", default="studio,atlas", help="hosts checked for old run processes")
+    s.add_argument("--no-process-check", action="store_true",
+                   help="tests against a copy only: do not look for old run processes")
+    s.add_argument("--env-file", default="~/.config/work/env",
+                   help="WORK_API_URL/WORK_API_TOKEN of a coordinator token (only for --apply)")
+    s.add_argument("--apply", action="store_true", help="write to the work app")
+    s = sub.add_parser("rollback-handoff",
+                       help="rollback window: hand stored handoffs back to the old file pipeline")
+    s.add_argument("names", nargs="+", help="implementation runs with a stored handoff")
+    s.add_argument("--coord-dir", required=True, help="the old coordination directory (renamed back)")
+    s.add_argument("--ws-base", default=None, help="where the clones ws-cx-<job> go (~/workspaces)")
+    s.add_argument("--env-file", default="~/.config/work/env",
+                   help="WORK_API_URL/WORK_API_TOKEN of a coordinator token")
+    s.add_argument("--apply", action="store_true", help="clone and write (default: dry run)")
     a = p.parse_args(argv)
     try:
         if a.cmd == "run":
@@ -125,6 +156,10 @@ def main(argv=None):
             return cmd_integrated(a)
         if a.cmd == "status":
             return cmd_status(a)
+        if a.cmd == "import":
+            return importer.main(a, lambda: api.Client(*_coordinator_config(a.env_file)))
+        if a.cmd == "rollback-handoff":
+            return rollback.main(a, api.Client(*_coordinator_config(a.env_file)))
         if a.cmd == "check-secrets":
             return secretscan.main(a.paths)
     except api.Unreachable as exc:

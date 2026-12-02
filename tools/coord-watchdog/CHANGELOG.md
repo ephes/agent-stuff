@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Work-app mode for the coordination cutover (plan coord-state-work-app § 3.5): with
+  `~/.config/coordination/source` = `workapp` (or setting `SOURCE`) a cycle reads runs, flags and
+  heartbeats from the work app (unacknowledged attempts, `unknown` runs, hung runs by heartbeat and
+  progress, the coordinator's work-app heartbeat), writes its own `watchdog-<host>` heartbeat and
+  follows flag `watchdog_primary` (the secondary reports only when the primary is stale). File mode
+  stays the default until the switch is flipped and stays for the two-week rollback window. New
+  settings `SOURCE`, `HOST`, `COORDINATOR_AGENT`, `HUNG_HEARTBEAT_MIN`, `HUNG_PROGRESS_MIN`,
+  `PRIMARY_STALE_MIN`; diagnosis brief `diag-brief-workapp.md`.
+
 - `stuck` check: workers started through `katharina/atlas-run.sh` run on
   atlas while the Studio process only waits on ssh, so every one of them was
   reported as stuck after an hour (two false alarms with Opus diagnosis runs

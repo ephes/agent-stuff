@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 
 from . import budget
+from . import coordsource
 from . import git
 from . import readonly
 from .git import GitError
@@ -88,6 +89,7 @@ MAX_JOBS = 32   # inspections in parallel, whatever --jobs says
 # enough, and the runner or clerk that closed it passes 0.
 CODEX_WS_PREFIX = "ws-cx-"
 CODEX_JOB_PREFIX = "cx-"
+IMPL_JOB_PREFIX = "impl-"  # agent-run implementation runs (work-app mode, ws-impl-<...>)
 CODEX_BRANCH_PREFIX = "codex-q/"
 CODEX_MIN_IDLE_HOURS = 6.0
 CODEX_CLOSEOUT = "## Runner closeout"
@@ -258,6 +260,11 @@ def scout_unarchived(path: str, codex_dir: str | None = None) -> str:
     versions wrote it without archiving an empty round); else ""."""
     codex_dir = codex_dir or os.environ.get("WORKSPACE_GC_CODEX_DIR") or DEFAULT_CODEX_DIR
     m = SCOUT_RE.fullmatch(os.path.basename(path))
+    if m and coordsource.workapp():
+        # No autoround archive step any more: the round's report is the run's report in the work app.
+        if not coordsource.scout_finished(int(m.group(1))):
+            return f"scout round {m.group(1)}: run scout{m.group(1)} is not finished in the work app"
+        return ""
     if m and not os.path.exists(os.path.join(codex_dir, f"round{m.group(1)}.archived")):
         return f"scout round {m.group(1)} not archived (no round{m.group(1)}.archived)"
     return ""
@@ -559,6 +566,11 @@ class Inspector:
         directory lists the job for the repository the clone's network remotes
         name; else blocker says why not. The files are read once per Inspector
         (every time without the cache)."""
+        if coordsource.workapp():
+            entry, blocker = coordsource.closed_entry(job, cached=self.use_cache)
+            if entry is None:
+                return "", blocker
+            return self._closed_for(job, entry, urls)
         with self._lock:
             table = self._codex_closed if self.use_cache else None
         if table is None:
@@ -569,6 +581,10 @@ class Inspector:
         if entry is None:
             return "", (f"job {job} is in neither merged.txt nor dropped.txt of "
                         f"{self.codex_dir}")
+        return self._closed_for(job, entry, urls)
+
+    @staticmethod
+    def _closed_for(job: str, entry: tuple[str, str], urls: list[str]) -> tuple[str, str]:
         repo, closed = entry
         names = {_repo_name(u) for u in urls}
         if repo.lower() not in names:
@@ -577,7 +593,10 @@ class Inspector:
         return closed, ""
 
     def scout_done(self, n: int) -> bool:
-        """Scout round `n` has finished: scoutN.out has a runner closeout."""
+        """Scout round `n` has finished: scoutN.out has a runner closeout (work-app mode: run
+        scoutN is finished)."""
+        if coordsource.workapp():
+            return coordsource.scout_finished(n, cached=self.use_cache)
         try:
             with open(os.path.join(self.codex_dir, f"scout{n}.out"), encoding="utf-8",
                       errors="replace") as fh:
@@ -1339,14 +1358,18 @@ def read_codex_closed(codex_dir: str) -> dict[str, tuple[str, str]]:
 
 def codex_job(co: Checkout) -> str:
     """<job> when `co` is a Codex job clone: a clone directly in a workspace
-    directory ws-cx-<job> whose <job> starts with "cx-". Else ""."""
+    directory ws-cx-<job> whose <job> starts with "cx-" (work-app mode also
+    ws-impl-<...>: the implementation runs of agent-run, job = impl-<...>).
+    Else ""."""
     name = os.path.basename(co.workspace)
-    job = name[len(CODEX_WS_PREFIX):]
-    if (co.kind != "clone" or not name.startswith(CODEX_WS_PREFIX)
-            or not job.startswith(CODEX_JOB_PREFIX)
-            or os.path.dirname(co.path) != co.workspace):
+    if co.kind != "clone" or os.path.dirname(co.path) != co.workspace:
         return ""
-    return job
+    job = name[len(CODEX_WS_PREFIX):]
+    if name.startswith(CODEX_WS_PREFIX) and job.startswith(CODEX_JOB_PREFIX):
+        return job
+    if coordsource.workapp() and name.startswith("ws-" + IMPL_JOB_PREFIX):
+        return name[len("ws-"):]
+    return ""
 
 
 def scout_round(co: Checkout) -> int:

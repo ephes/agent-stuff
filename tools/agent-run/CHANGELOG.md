@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `import`: the cutover import of the old coordination directory (plan coord-state-work-app § 4
+  Phase 3 steps 2-3): classification by the plan's precedence, clerks with parent, open Codex
+  handoffs bundled from their clones after the secret check (optional local fetch proof), the old
+  ack rule, a per-job reconciliation list and the unresolved count; dry run by default, `--apply`
+  refuses while a case is unresolved or an old run process is alive on studio or atlas, sets the
+  flag `cutover_at`, imports idempotently by name, proves every open handoff through the work app
+  and takes `account.main` over as `account_override` only when it is in the future.
+- `rollback-handoff`: the rollback window's way back for a stored handoff (clone, `codex-q/<job>`,
+  `.md`, `.out` with closeout, parked line).
+- `coordination/CUTOVER.md`: the cutover runbook with checks and the rollback steps.
+
 - New tool: one runner for coordination runs against the work app's runs API
   (work-ledger `docs/runs-api.md`): `agent-run <name>`, `deliver`, `resync`, `gc`,
   `schedule`, `plan-round`, `intent`, `integrated`, `status`, `check-secrets`. Per-name

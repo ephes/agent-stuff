@@ -189,6 +189,18 @@ clone: <job> is merged <sha>`, `merged legacy Codex job clone: ...`,
 `finished scout round N clone`) is in `latest.txt`; a job clone kept in class
 B gets a note saying why.
 
+**From the coordination cutover** (plan `coord-state-work-app`; the host switch
+`~/.config/coordination/source` says `workapp`, `WORKSPACE_GC_COORD_SOURCE` overrides it, missing
+= file mode as above, kept for the two-week rollback window) the closed/finished facts come from the
+work app instead of the directory (`workspace_gc/coordsource.py`, `work run show <name> --json`): a
+job counts as closed only when its run has `cleanup=released` (`merged <sha>` or `dropped …`; the
+repository is the run's), a scout clone `ws-cx-scoutN` counts as finished when run `scoutN` has
+ended, and implementation runs of the new runner (`ws-impl-<job>`) are handled like `ws-cx-<job>`.
+A run the work app does not know, or a work app that cannot be read, closes nothing (the clone stays
+class B, the directory is kept): nothing is released without the work app saying so.
+`WORKSPACE_GC_WORK_ENV` and `WORKSPACE_GC_WORK_LEDGER` name the work CLI's env file and ledger as
+for the work-item report.
+
 Keep-list: nothing is built in. Paths or globs can be added with `--keep` or in
 `~/.config/workspace-gc/keep` (one per line, `#` comments). Keep-listed
 checkouts are class C and are **not inspected at all**. No git command or `du`
@@ -278,7 +290,8 @@ it (not even in `.cache/uv`) gets `--codex-stale-hours` (default 6;
 0: `--min-stale-hours` applies) instead, shorter or longer:
 `ws-cx-<job>` and `ws-merge-<job>` when `merged.txt` or `dropped.txt`
 lists the job, and `ws-cx-scoutN` when `roundN.archived` exists in the
-coordination directory (the report says which, `codex_finished` in
+coordination directory (in work-app mode: the run is `cleanup=released`,
+also for `ws-impl-<job>`, resp. run `scoutN` has ended) (the report says which, `codex_finished` in
 `latest.json`); `--min-stale-hours 0` turns this off as well. A
 `ws-cx-scoutN` without `roundN.archived` is kept whatever its age (`scout
 round N not archived`): `autoround.sh` writes that marker only after it has

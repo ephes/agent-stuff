@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `weekly` has a work-app mode for the coordination cutover (plan coord-state-work-app § 3.5):
+  with `~/.config/coordination/source` = `workapp` (`OBS_TRIAGE_COORD_SOURCE` overrides) it creates
+  the run `obs-weekly-<date>` (kind weekly, pool claude, item `obs-weekly`) with `work run create`
+  and starts it with `agent-run` instead of `katharina/run.sh`. File mode stays the default until
+  the switch is flipped and for the rollback window. New variables `OBS_TRIAGE_COORD_SOURCE`,
+  `OBS_TRIAGE_WEEKLY_ITEM`, `OBS_TRIAGE_AGENT_RUN`.
+
 - A finding whose slug holds a word that mixes letters and digits, such as
   `heis-fail2ban-own-hostname`, is no longer dropped as "bad slug". The slug
   check used the general token rule, which reads any hyphenated run of 24 or

@@ -20,6 +20,7 @@ import os
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -29,12 +30,21 @@ from pathlib import Path
 HOME = Path.home()
 TOOL_DIR = Path(__file__).resolve().parent
 BRIEF_TEMPLATE = TOOL_DIR / "diag-brief.md"
+BRIEF_TEMPLATE_WORKAPP = TOOL_DIR / "diag-brief-workapp.md"
 
 # Every setting: name -> (default, kind). Read from CW_<NAME> in the
 # environment, after an optional --config file of NAME=VALUE lines.
 DEFAULTS: dict[str, tuple[str, str]] = {
+    # file: the old coordination directory (until the cutover); workapp: runs, flags and heartbeats
+    # of the work app (plan coord-state-work-app § 3.5). Two weeks after the cutover file mode goes.
+    "SOURCE": ("", "str"),  # empty: the host switch file (see coord_source_default), else file
     "COORD_DIR": (str(HOME / "workspaces/ws-work-planning/coordination"), "path"),
-    "STATE_DIR": ("", "path"),  # default: <COORD_DIR>/watchdog
+    "STATE_DIR": ("", "path"),  # default: <COORD_DIR>/watchdog (file), ~/.local/state/coord-watchdog (workapp)
+    "HOST": ("", "str"),  # default: short host name (workapp: own heartbeat watchdog-<host>, primary check)
+    "COORDINATOR_AGENT": ("coordinator", "str"),
+    "HUNG_HEARTBEAT_MIN": ("15", "float"),
+    "HUNG_PROGRESS_MIN": ("60", "float"),
+    "PRIMARY_STALE_MIN": ("30", "float"),
     "STUCK_MIN": ("60", "float"),
     "CPU_PROGRESS_SEC": ("20", "float"),
     "ACK_MIN": ("30", "float"),
@@ -74,6 +84,16 @@ DEFAULTS: dict[str, tuple[str, str]] = {
 
 class ConfigError(Exception):
     pass
+
+
+def coord_source_default() -> str:
+    """The host's switch file ~/.config/coordination/source (COORD_SOURCE_FILE overrides the path):
+    "workapp" from the cutover on, "file" when it is missing. One file for every reader."""
+    path = Path(os.environ.get("COORD_SOURCE_FILE") or HOME / ".config/coordination/source")
+    try:
+        return path.read_text().strip() or "file"
+    except OSError:
+        return "file"
 
 
 def read_config_file(path: Path) -> dict[str, str]:
@@ -123,6 +143,9 @@ class Config:
                     raise ConfigError(f"{key}: not a number: {value!r}") from None
         if raw["USAGE_MAX_AGE"]:
             parse_duration_minutes(raw["USAGE_MAX_AGE"])
+        raw["SOURCE"] = raw["SOURCE"] or coord_source_default()
+        if raw["SOURCE"] not in ("file", "workapp"):
+            raise ConfigError(f"SOURCE: file or workapp, not {raw['SOURCE']!r}")
         return cfg
 
     def s(self, key: str) -> str:
@@ -142,8 +165,20 @@ class Config:
         return self.path("COORD_DIR")
 
     @property
+    def workapp(self) -> bool:
+        return self.raw["SOURCE"] == "workapp"
+
+    @property
+    def host(self) -> str:
+        return (self.raw["HOST"] or socket.gethostname().split(".")[0]).lower()
+
+    @property
     def state_dir(self) -> Path:
-        return self.path("STATE_DIR") if self.raw["STATE_DIR"] else self.coord_dir / "watchdog"
+        if self.raw["STATE_DIR"]:
+            return self.path("STATE_DIR")
+        if self.workapp:
+            return HOME / ".local/state/coord-watchdog"
+        return self.coord_dir / "watchdog"
 
     @property
     def load_threshold(self) -> float:
@@ -597,8 +632,122 @@ def check_swap(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
                 f"swap in use {gb:.1f} GB above {threshold:.0f} GB for {minutes(now - since)}")
 
 
+# ---------------------------------------------------------------- work-app mode
+
+
+class WorkAppError(Exception):
+    pass
+
+
+def work_json(cfg: Config, *args: str) -> dict:
+    """``work <args> --json`` (the work CLI holds URL and token); WorkAppError when it fails."""
+    cmd = [cfg.s("WORK_BIN"), *args, "--json"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise WorkAppError(f"{' '.join(args[:3])}: {exc}") from None
+    if r.returncode != 0:
+        detail = " ".join((r.stderr or r.stdout).split())[:200]
+        raise WorkAppError(f"{' '.join(args[:3])} exit {r.returncode}: {detail}")
+    try:
+        return json.loads(r.stdout or "{}")
+    except ValueError:
+        raise WorkAppError(f"{' '.join(args[:3])}: no JSON") from None
+
+
+def parse_iso(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def iso_utc(ts: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(ts))
+
+
+def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> bool:
+    """Runs, coordinator heartbeat and the primary rule from the work app. Returns False when this
+    instance is the secondary and the primary watchdog is fresh: then it reports nothing."""
+    since = state.setdefault("workapp_since", now)
+    try:
+        flags = work_json(cfg, "flag", "list").get("flags", [])
+        beats = {b["agent"]: parse_iso(b.get("last_seen"))
+                 for b in work_json(cfg, "heartbeats").get("heartbeats", [])}
+        # Imported runs ended before the switch; the 2-day margin only bounds the list size.
+        recent = iso_utc(since - 2 * 86400)
+        unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs", [])
+        active = work_json(cfg, "run", "list", "--active").get("runs", [])
+    except WorkAppError as exc:
+        res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
+        return True
+    primary = next((f.get("value") for f in flags if f.get("name") == "watchdog_primary"), "") or "studio"
+    res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
+    if primary != cfg.host:
+        seen = beats.get(f"watchdog-{primary}")
+        if seen is not None and now - seen <= cfg.f("PRIMARY_STALE_MIN") * 60:
+            res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting nothing")
+            return False
+        res.add("primary", "primary-stale",
+                f"primary watchdog-{primary} " + (f"last seen {minutes(now - seen)} ago" if seen else "never seen"))
+    coord = beats.get(cfg.s("COORDINATOR_AGENT"))
+    if coord is None:
+        res.add("heartbeat", "heartbeat-stale", f"no work-app heartbeat {cfg.s('COORDINATOR_AGENT')}")
+    elif now - coord > cfg.f("HEARTBEAT_MIN") * 60:
+        res.add("heartbeat", "heartbeat-stale",
+                f"coordinator heartbeat (work app) last seen {minutes(now - coord)} ago")
+    else:
+        res.info.append(f"heartbeat {minutes(now - coord)} old")
+    for run in unacked:
+        att = run.get("last_attempt") or {}
+        finished = parse_iso(att.get("finished_at"))
+        if finished is None or finished < since or run.get("current_attempt"):
+            continue
+        age = now - finished
+        if run.get("state") == "unknown":
+            res.add(f"unknown:{run['name']}", "run-unknown",
+                    f"run {run['name']} ended unknown {minutes(age)} ago (attempt {att.get('attempt_id')},"
+                    f" host {att.get('host')}): the runner died; read `work run show {run['name']}`")
+        elif age > cfg.f("ACK_MIN") * 60:
+            res.add(f"unacked:{run['name']}", "report-unacked",
+                    f"run {run['name']} {run.get('state')} {minutes(age)} ago, attempt {att.get('attempt_id')}"
+                    " not acknowledged")
+    for run in active:
+        att = run.get("current_attempt") or {}
+        beat = parse_iso(att.get("heartbeat_at")) or parse_iso(att.get("started_at"))
+        moved = parse_iso(att.get("progress_at")) or parse_iso(att.get("running_at")) or beat
+        where = f"run {run['name']} on {att.get('host')} (attempt {att.get('attempt_id')}, {att.get('state')})"
+        if beat is not None and now - beat > cfg.f("HUNG_HEARTBEAT_MIN") * 60:
+            res.add(f"stuck:{run['name']}", "worker-stuck", f"{where}: no heartbeat for {minutes(now - beat)}")
+        elif moved is not None and now - moved > cfg.f("HUNG_PROGRESS_MIN") * 60:
+            res.add(f"stuck:{run['name']}", "worker-stuck",
+                    f"{where}: progress unchanged for {minutes(now - moved)} ({att.get('progress') or '-'})")
+    res.info.append(f"runs active {len(active)}, unacknowledged since switch "
+                    f"{sum(1 for k in res.findings if k.kind in ('report-unacked', 'run-unknown'))}")
+    return True
+
+
+def report_alive(cfg: Config, res: CheckResult, now: float) -> None:
+    """Workapp mode: this watchdog's own heartbeat (best effort; a failure is logged)."""
+    note = f"findings {len(res.findings)}"
+    rc, out = run_quiet([cfg.s("WORK_BIN"), "heartbeat", f"watchdog-{cfg.host}", "--note", note], 60)
+    if rc != 0:
+        log_line(cfg, "watchdog.log", f"own heartbeat failed rc={rc} {out}", now)
+
+
 def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
     res = CheckResult()
+    if cfg.workapp:
+        report = check_workapp(cfg, now, state, res)
+        check_usage(cfg, res)
+        check_load(cfg, now, state, res)
+        check_swap(cfg, now, state, res)
+        if not report:
+            res.findings = []
+        return res
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)
     check_katharina(cfg, procs, now, state, res)
@@ -658,7 +807,7 @@ def notify(cfg: Config, title: str, body: str, now: float) -> None:
 
 
 def render_brief(cfg: Config, findings: list[Finding], run_dir: Path) -> str:
-    template = BRIEF_TEMPLATE.read_text()
+    template = (BRIEF_TEMPLATE_WORKAPP if cfg.workapp else BRIEF_TEMPLATE).read_text()
     listing = "\n".join(f"- `{f.key}` ({f.kind}): {f.detail}" for f in findings)
     values = {
         "COORD_DIR": str(cfg.coord_dir),
@@ -807,10 +956,11 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
 
 
 def claude_env(cfg: Config) -> dict[str, str]:
-    """Same account choice as katharina/run.sh."""
+    """Same account choice as katharina/run.sh (workapp mode: always claude-katharina)."""
     env = dict(os.environ)
     try:
-        until = int((cfg.coord_dir / "katharina" / "account.main").read_text().strip() or 0)
+        until = 0 if cfg.workapp else int(
+            (cfg.coord_dir / "katharina" / "account.main").read_text().strip() or 0)
     except (OSError, ValueError):
         until = 0
     if time.time() < until:
@@ -864,6 +1014,9 @@ def diag_run(cfg: Config, run_dir: Path) -> int:
 
 def restart_feeder(cfg: Config) -> int:
     """The diagnosis run's only fix: start a dead feeder, detached, with FEEDER_ENV."""
+    if cfg.workapp:
+        print("workapp mode: there is no feeder (agent-run schedule replaces it); nothing to do")
+        return 1
     cdir = cfg.coord_dir / "codex"
     procs = read_procs(cfg)
     try:
@@ -941,6 +1094,8 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
         state_after = state
     else:
         escalate(cfg, state, res, now)
+        if cfg.workapp:
+            report_alive(cfg, res, now)
         state["last_check"] = now
         save_state(state_path, state)
         state_after = state

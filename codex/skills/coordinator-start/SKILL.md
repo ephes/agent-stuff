@@ -10,6 +10,15 @@ owner steers by talking into this session (owner decision 2026-11-16); this
 skill rebuilds the session's working state from durable sources, never from
 old session transcripts.
 
+**Cutover (plan `coord-state-work-app`).** The coordination state moves from
+the directory `~/workspaces/ws-work-planning/coordination` into the work app on
+the evening the coordinator runs agent-stuff `coordination/CUTOVER.md`. Which
+flow applies is one file per host: `cat ~/.config/coordination/source` prints
+`workapp` from the cutover on; missing (or `file`) means the old flow. Sections
+marked *until the cutover* describe the file flow and stay valid as long as the
+switch says file (two weeks of rollback window after the cutover); sections
+marked *from the cutover* apply once it says `workapp`.
+
 ## 1. Load the rules
 
 Load `multi-agent-coordination` and `work-ledger` (they reference
@@ -17,8 +26,10 @@ Load `multi-agent-coordination` and `work-ledger` (they reference
 particular the owner's chat instructions are authoritative and get recorded in
 the ledger (`multi-agent-coordination`, **Planning and dispatch order**).
 Standing safety rules for every worker brief are in
-`~/workspaces/ws-work-planning/coordination/katharina/_rules-common.txt`; a
-brief references that file as binding instead of copying it.
+`~/workspaces/ws-work-planning/coordination/katharina/_rules-common.txt`
+(*until the cutover*) or `~/projects/agent-stuff/coordination/rules/common.md`
+and `rules/std.md` (*from the cutover*: versioned, changed only by commit and
+review); a brief references that file as binding instead of copying it.
 
 ## 2. Reconstruct the mandate
 
@@ -52,7 +63,10 @@ autoround pause, blocked items) and the next steps you will take.
 Claude Code: start with `CronList` on every load, including when resuming a
 session. Identify this skill's jobs by their prompt prefix
 `Periodic coordinator check (coordinator-start)`, including the old unversioned
-prompt. Compare the stored prompt's first line with the first line below.
+prompt. Pick the prompt for the current flow (`~/.config/coordination/source`):
+v1 below *until the cutover*, v2 (work app) *from the cutover*. Compare the
+stored prompt's first line with the first line of that prompt; a job with the
+other flow's prompt counts as stale.
 
 - Keep one job whose first line matches exactly and whose schedule is
   `7,37 * * * *` and recurring.
@@ -66,7 +80,7 @@ Increment the version in the first line whenever the scheduled prompt changes,
 so a resumed session replaces stale instructions. Run the same check whenever
 you handle worker results. Scheduled checks fire between turns.
 
-## Periodic check prompt
+## Periodic check prompt (until the cutover: file flow)
 
 ```text
 Periodic coordinator check (coordinator-start) v1.
@@ -117,7 +131,69 @@ Periodic coordinator check (coordinator-start) v1.
    owner questions). Record owner instructions and outcomes in the ledger. Never read old session transcripts.
 ```
 
-## Runner reference
+## Periodic check prompt (from the cutover: work app)
+
+```text
+Periodic coordinator check (coordinator-start) v2 (work app).
+Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1 prompt.
+The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only); never write there.
+0. Heartbeat: work heartbeat coordinator --note "periodic check" (coord-watchdog reports it after 45 minutes
+   without one; never send it without running this check).
+1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas; otherwise
+   read ~/.local/state/usage-collect/latest.txt on the host and report by hand as in v1 step 1.
+2. work responses: act on each response that belongs to this coordinator, record the outcome, then work consume <id>.
+   Leave responses that belong to other coordinators unconsumed.
+3. herdr --machine claascraft workspace list (look only; never type into panes from this check).
+4. Runs: work flag list (dispatch_paused, account_override, scheduler_host, watchdog_primary, cutover_at);
+   work run list --active (running attempts; a heartbeat older than 15 minutes or progress unchanged for 60
+   is a hung run, coord-watchdog reports it too); work run list --unacknowledged --since <value of flag
+   cutover_at> (runs imported from the old directory keep their old acknowledgement state and are not
+   handled again): for each run, work run show
+   <name> (report, handoff, cleanup, attempts), act on it (a worker's result into the ledger; a failed or
+   unknown run: read the report/log tail, then work run restart <name> or leave it with a note), then
+   work run ack <name> --attempt <attempt_id> (the attempt shown; a restart is a new attempt with its own ack).
+   Watchdog: new notes on work item coord-watchdog and ~/.local/state/coord-watchdog/latest.json on the
+   primary host (flag watchdog_primary, default studio). Repos: work show repos-sync-studio and
+   work show repos-sync-atlas, as in v1.
+5. Merging runs by itself: agent-run schedule (LaunchAgent, acts only on the host of flag scheduler_host, every
+   minute) creates a clerk run merge-<job> for every implement run whose handoff is stored and starts queued clerk
+   and implement runs; the work app decides limits (6 implement, 4 clerks, one integration per repo) and quota in
+   start. Verify: work run list --kind clerk --active, and that implement runs with handoff_state stored do not
+   pile up (work run list --kind implement --json). A clerk with an unresolved intent: work run show
+   merge-<job>, check the remote, work run resolve-intent merge-<job> --note "<evidence>". A handoff that will
+   not be merged: work run release <job> --reason "dropped <why>". Supply (replaces feeder/autoround): when a
+   scout run finished, ~/projects/agent-stuff/tools/agent-run/bin/agent-run plan-round <scout> --dry-run, then
+   without --dry-run (one implement run per repo, skip list and open repos excluded); new scouts and workers:
+   work run create <name> --kind scout|worker --item <slug> --brief-file <file> --no-integrates, then start it
+   detached on its host: nohup ~/projects/agent-stuff/tools/agent-run/bin/agent-run <name> >/dev/null 2>&1 &
+   Keep implement runs queued before the Codex reset, within the owner's mandate. Stop all starts:
+   work flag set dispatch_paused true --reason "<why>" (work flag clear dispatch_paused to resume).
+6. Report briefly in German in chat only when something changed (finished runs, merges, pauses, failures,
+   owner questions). Record owner instructions and outcomes in the ledger. Never read old session transcripts.
+```
+
+## Runner reference (from the cutover: work app)
+
+- `agent-run` (agent-stuff `tools/agent-run`, README there) runs every kind of
+  run (worker, scout, implement, clerk, weekly) on studio and atlas from the
+  run record in the work app; the brief comes from the record, the report goes
+  back with `finish`, a Codex or Claude implementation ends with a checked
+  bundle in the work app (no clone handoff), and clerks merge from that bundle.
+  LaunchAgents `de.wersdoerfer.agent-run-deliver` (both hosts, every 5
+  minutes: spool delivery, dead attempts, runs assigned to the host) and
+  `de.wersdoerfer.agent-run-schedule` (every minute, acts only on the
+  `scheduler_host`). Local state `~/.local/state/agent-run/`;
+  `agent-run status [name]` shows the local attempts.
+- Run records: `work run list|show|create|ack|restart|cancel|release|resolve-intent`,
+  flags `work flag list|set|clear`, heartbeats `work heartbeat <agent>` and
+  `work heartbeats` (work-ledger `docs/runs-api.md`).
+- Watchdog: the same `coord-watchdog` LaunchAgent on studio and atlas reads
+  the work app (coordinator heartbeat, unacknowledged attempts, hung and
+  unknown runs, usage freshness, load); only the host named by flag
+  `watchdog_primary` reports while its own heartbeat is fresh. State in
+  `~/.local/state/coord-watchdog/`.
+
+## Runner reference (until the cutover: file flow)
 
 - Watchdog (`agent-stuff/tools/coord-watchdog`, README there): the Studio
   LaunchAgent `de.wersdoerfer.coord-watchdog` checks the pipeline every 5
