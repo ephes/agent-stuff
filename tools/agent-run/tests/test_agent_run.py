@@ -182,6 +182,21 @@ class StoreAndProcTests(Base):
         self.assertIsNone(runner.lock("lk"))
         fh.close()
 
+    def test_lock_retries_when_the_directory_vanishes_before_open(self):
+        real = store.run_dir
+        calls = []
+
+        def run_dir_then_gc(name):
+            d = real(name)
+            if not calls:
+                calls.append(1)
+                shutil.rmtree(d)
+            return d
+        with mock.patch.object(runner.store, "run_dir", run_dir_then_gc):
+            fh = runner.lock("lk2")
+        self.assertIsNotNone(fh)
+        fh.close()
+
     def test_stop_group_kills_grandchildren(self):
         p, w = proc.spawn_held(["sh", "-c", "sleep 60 & sleep 60"], env=os.environ.copy(),
                                cwd="/", stdin=subprocess.DEVNULL, stdout=None, stderr=None)
@@ -568,6 +583,15 @@ class HandoffTests(Base):
         self.assertEqual(puts, sum(1 for c in self.st.calls if c[0] == "PUT"))
         self.assertEqual(finishes, len(self.st.finish_bodies))
         self.assertEqual("stored", self.st.runs["i11"]["handoff_state"])
+
+    def test_resync_answer_without_attempt_state_delivers_again(self):
+        self.st.add_run(name="r2", brief="FAKE: true\n", item="it")
+        self.assertEqual(0, self.agent_run("r2").returncode)
+        n = len(self.st.finish_bodies)
+        with mock.patch.object(self.client, "resync", return_value={"run": {}}):
+            self.assertEqual(1, ticks.resync(self.client))
+        self.assertEqual(n + 1, len(self.st.finish_bodies))   # sent again: a replay
+        self.assertEqual(self.st.finish_bodies[-1], self.st.finish_bodies[n - 1])
 
     def test_resync_uploads_and_proves_again(self):
         self.remote()
