@@ -1,0 +1,445 @@
+"""``agent-run <name>``: one attempt of a run, from the local lock to the delivered result."""
+from __future__ import annotations
+
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+from . import api, handoff, launch, proc, rules, store
+
+HEARTBEAT_S = float(os.environ.get("AGENT_RUN_HEARTBEAT", "60"))
+START_DEADLINE_S = float(os.environ.get("AGENT_RUN_START_DEADLINE", "120"))
+START_LATE_S = float(os.environ.get("AGENT_RUN_START_LATE", "150"))
+GROUP_GRACE_S = float(os.environ.get("AGENT_RUN_GROUP_GRACE", "300"))
+RETRY_DELAY_S = float(os.environ.get("AGENT_RUN_RETRY_DELAY", "5"))
+DELIVER_DEADLINE_S = float(os.environ.get("AGENT_RUN_DELIVER_DEADLINE", "60"))
+
+EX_BUSY = 75       # lock held, or the work app refused/deferred the start: nothing ran
+EX_NOAPP = 69      # work app unreachable before the start: nothing ran
+EX_CONFIG = 78     # local precheck failed: nothing ran
+
+
+def log(msg):
+    print(f"{store.iso()} agent-run: {msg}", file=sys.stderr, flush=True)
+
+
+def lock(name):
+    """flock on <state>/<name>/.lock; None when another runner holds it."""
+    fh = open(store.run_dir(name) / ".lock", "a")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+def cpu_seconds(pgid):
+    """Summed CPU time of the group (progress signal; also for workers that print only at the end)."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pgid=,time="], capture_output=True, text=True,
+                             timeout=20, env=dict(os.environ, LC_ALL="C")).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    total = 0.0
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2 or parts[0] != str(pgid):
+            continue
+        days, _, clock = parts[1].rpartition("-")
+        secs = 0.0
+        for piece in clock.split(":"):
+            secs = secs * 60 + float(piece)
+        total += secs + (int(days) * 86400 if days else 0)
+    return int(total)
+
+
+def progress(pgid, adir):
+    sizes = []
+    for f in ("worker.log", "report.out"):
+        try:
+            sizes.append(os.path.getsize(adir / f))
+        except OSError:
+            sizes.append(0)
+    return f"cpu={cpu_seconds(pgid)} log={sizes[0]} out={sizes[1]}"
+
+
+def make_result(state, exit_code, report, model_ran, **extra):
+    report = report or ""
+    return dict(state=state, exit_code=exit_code, report=report, model_ran=model_ran,
+                written_at=store.iso(), **extra)
+
+
+def write_result(adir, result):
+    store.write_json(Path(adir) / "result.json", result)
+    return result
+
+
+# delivery ------------------------------------------------------------------------------------
+def finish_payload(att, res):
+    """The finish body by kind (docs/runs-api.md). Built only from result.json, so a retry sends
+    the identical body (the server's result_digest is over the canonical body)."""
+    body = {"state": res["state"], "report": res.get("report") or "",
+            "model_ran": bool(res.get("model_ran"))}
+    if res.get("exit_code") is not None:
+        body["exit_code"] = res["exit_code"]
+    kind = (att.get("run") or {}).get("kind")
+    ho = res.get("handoff")
+    if kind == "implement" and res["state"] == "finished" and ho:
+        if ho.get("state") == "bundle" and ho.get("proof") == "ok":
+            body["handoff"] = {"kind": "bundle", "fetched_head": ho["head"]}
+        elif ho.get("state") == "none":
+            body["handoff"] = {"kind": "none", "worktree_clean": True}
+        else:
+            body["handoff"] = {"kind": "blocked", "reason": ho.get("reason") or "unusable bundle"}
+    integ = res.get("integration") or {}
+    if kind == "clerk" and res["state"] == "finished" and integ.get("outcome") == "merged":
+        body["merge_sha"] = integ["sha"]
+        body["deploy_result"] = integ.get("deploy_result") or "none"
+    return body
+
+
+def deliver_attempt(client, adir, deadline=None):
+    """Upload a pending bundle, prove it from the work app in a fresh clone, then ``finish``.
+    Idempotent and resumable (progress in result.json). Returns True when settled.
+    Raises api.Unreachable while the app is away (the spool stays)."""
+    adir = Path(adir)
+    deadline = DELIVER_DEADLINE_S if deadline is None else deadline
+    if (adir / "delivered.json").exists():
+        return True
+    att = store.read_json(adir / "attempt.json", {})
+    res = store.read_json(adir / "result.json")
+    if res is None:
+        return False
+    aid, name = att["attempt_id"], att["name"]
+    ho = res.get("handoff")
+    if ho and ho.get("state") == "bundle" and not ho.get("uploaded"):
+        try:
+            api.retry(lambda: client.upload_bundle(aid, ho["bundle"], ho["head"], ho["base"],
+                                                   ho["sha256"]), deadline, RETRY_DELAY_S)
+            ho["uploaded"] = True
+        except api.ApiError as exc:
+            ho.update(state="blocked", reason=f"bundle upload refused: {exc}")
+        except (OSError, ValueError) as exc:
+            ho.update(state="blocked", reason=f"bundle upload failed: {exc}")
+        write_result(adir, res)
+    if ho and ho.get("state") == "bundle" and not ho.get("proof"):
+        proof_file = adir / "proof.bundle"
+        try:
+            got, _meta = api.retry(lambda: client.download_bundle(name, aid, proof_file),
+                                   deadline, RETRY_DELAY_S)
+            ok = got == ho["sha256"] and handoff.fetch_proof(
+                proof_file, att["run"]["repo"], ho["head"], ho["branch"])
+            ho["proof"] = "ok" if ok else "failed"
+            if not ok:
+                ho.update(state="blocked", reason="fetch proof failed: the bundle from the work"
+                          " app does not give the reported head in a fresh clone")
+        except api.ApiError as exc:
+            ho.update(proof="failed", state="blocked", reason=f"bundle download refused: {exc}")
+        except (handoff.HandoffError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            ho.update(proof="failed", state="blocked", reason=f"fetch proof failed: {exc}")
+        finally:
+            proof_file.unlink(missing_ok=True)
+        write_result(adir, res)
+    body = finish_payload(att, res)
+    try:
+        resp = api.retry(lambda: client.finish(aid, body), deadline, RETRY_DELAY_S)
+        store.write_json(adir / "delivered.json", {"at": store.iso(), "state": res["state"],
+                                                   "response_state": resp.get("state")})
+    except api.ApiError as exc:
+        # 409: another result is stored for this attempt; 404: the server never created the
+        # attempt (start answer lost before it was stored); 400: refused body. Final for this
+        # spool; the result stays on disk for the 14 days and the reason is logged.
+        store.write_json(adir / "delivered.json", {"at": store.iso(), "state": res["state"],
+                                                   "refused": str(exc), "status": exc.status})
+        log(f"{name}/{aid}: finish refused: {exc}")
+    return True
+
+
+def _try_deliver(client, adir):
+    try:
+        return deliver_attempt(client, adir)
+    except api.Unreachable as exc:
+        log(f"work app unreachable ({exc}); result stays in {adir} for `agent-run deliver`")
+        return False
+
+
+def _abort_before_model(client, adir, code, reason):
+    """End an attempt that never started a model: finish(failed, model_ran=false) releases
+    the reservation."""
+    write_result(adir, make_result("failed", code, reason, False))
+    _try_deliver(client, adir)
+    log(reason)
+    return code
+
+
+# the attempt ---------------------------------------------------------------------------------
+def _prior_intents(name, current_aid, open_intents):
+    """Unresolved intents of earlier attempts: the work app's ``open_intents`` plus the local
+    journals of earlier attempts on this host (they also know the branch)."""
+    out = {i["sha"]: dict(i) for i in open_intents or [] if i.get("sha")}
+    rdir = store.state_dir() / name
+    for ad in sorted(rdir.iterdir()) if rdir.is_dir() else []:
+        if ad.name == current_aid or not ad.is_dir():
+            continue
+        for rec in store.read_journal(ad / "journal.jsonl"):
+            if rec.get("type") == "intent" and rec.get("sha") in out:
+                out[rec["sha"]].setdefault("branch", rec.get("branch"))
+    return list(out.values())
+
+
+def _clerk_setup(client, run, aid, adir, open_intents):
+    """Fetch the parent's bundle with this clerk attempt (hash checked) and look at earlier
+    intents. Returns (clerk context for the brief, early result or None)."""
+    bundle = adir / "handoff.bundle"
+    try:
+        got, meta = api.retry(lambda: client.download_bundle(run["parent"], aid, bundle),
+                              START_DEADLINE_S, RETRY_DELAY_S)
+    except (api.ApiError, api.Unreachable, OSError, ValueError) as exc:
+        return None, make_result("failed", 4, f"could not fetch the handoff bundle: {exc}", False)
+    if got != meta.get("sha256"):
+        return None, make_result("failed", 4, "handoff bundle hash differs from the stored one",
+                                 False)
+    prior = _prior_intents(run["name"], aid, open_intents)
+    for p in prior:
+        try:
+            p["pushed"] = handoff.integration_on_remote(run["repo"], p["sha"], p.get("branch"))
+        except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
+            return None, make_result("failed", 4, f"cannot check the earlier intent: {exc}", False)
+    done = [p for p in prior if p["pushed"] and not p.get("deploy_target")]
+    if done:
+        # pushed and nothing to deploy: only the completion is left (plan § 3.7 clerk restart)
+        p = done[0]
+        store.journal_append(adir / "journal.jsonl", {"type": "intent", "sha": p["sha"],
+                                                      "branch": p.get("branch"),
+                                                      "deploy_target": "none", "prior": True})
+        integ = dict(sha=p["sha"], branch=p.get("branch"), pushed=True, deploy="none",
+                     outcome="merged", deploy_result="none (integrated by an earlier attempt)")
+        return None, make_result("finished", 0, f"integration {p['sha']} was already on the"
+                                 " remote (earlier attempt); completion recorded", False,
+                                 integration=integ)
+    return {"bundle": bundle, "meta": meta, "prior": prior}, None
+
+
+def _finish_implement(run, adir, state):
+    """Handoff for a finished implementation run; for other states a note for the report."""
+    clone = handoff.find_clone(launch.workspace(run), run.get("repo", ""))
+    branch = f"impl/{run['name']}"
+    if state != "finished":
+        if clone is not None and handoff.git("rev-parse", "-q", "--verify", f"refs/heads/{branch}",
+                                             cwd=clone, check=False).returncode == 0:
+            return None, (f"\n\nRunner: run {state}; its commits stay in {clone} on {branch}"
+                          " (not handed off).\n")
+        return None, ""
+    if clone is None:
+        return {"state": "none", "reason": "no clone in the workspace, nothing committed"}, ""
+    try:
+        ho = handoff.prepare_bundle(clone, branch, adir / "handoff.bundle", run.get("base_branch"))
+    except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
+        ho = {"state": "blocked", "clone": str(clone), "branch": branch,
+              "reason": f"bundle could not be made: {exc}"}
+    note = f"\n\nRunner: handoff {ho['state']}" + (f": {ho['reason']}" if ho.get("reason") else "")
+    if ho.get("note"):
+        note += f" ({ho['note']})"
+    return ho, note + "\n"
+
+
+def _finish_clerk(run, adir):
+    journal = store.read_journal(adir / "journal.jsonl")
+    intent = next((r for r in reversed(journal) if r.get("type") == "intent"), None)
+    integrated = next((r for r in reversed(journal) if r.get("type") == "integrated"
+                       and r.get("sha") == (intent or {}).get("sha")), None)
+    if intent is None:
+        return {"outcome": "no_intent"}
+    try:
+        pushed = handoff.integration_on_remote(run["repo"], intent["sha"], intent.get("branch"))
+    except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
+        return dict(sha=intent["sha"], branch=intent.get("branch"), outcome="deploy_unclear",
+                    pushed=None, error=f"remote check failed: {exc}")
+    out = dict(sha=intent["sha"], branch=intent.get("branch"),
+               deploy_target=intent.get("deploy_target"), pushed=pushed,
+               deploy=(integrated or {}).get("deploy"),
+               outcome=handoff.classify_integration(intent, integrated, pushed))
+    if out["outcome"] == "merged":
+        target = intent.get("deploy_target") or "none"
+        out["deploy_result"] = "none" if target == "none" else f"ok: {target}"
+        if integrated and integrated.get("note"):
+            out["deploy_result"] += f" ({integrated['note']})"
+    return out
+
+
+CLERK_OUTCOME_NOTE = {
+    "no_intent": "no integration intent recorded: nothing was pushed (handoff stays with this clerk;"
+                 " coordinator: restart or release)",
+    "not_pushed": "intent recorded but the commit is not on the remote: not pushed",
+    "pushed_deploy_missing": "pushed, but the deploy result is missing (coordinator decides)",
+    "deploy_unclear": "pushed, deploy state unclear (repository stays locked; coordinator decides)",
+    "deploy_failed": "pushed, deploy failed (repository stays locked; coordinator decides)",
+}
+
+
+def run_attempt(name, client=None):
+    store.check_name(name)
+    held = lock(name)
+    if held is None:
+        log(f"{name}: another runner holds the lock on this host")
+        return EX_BUSY
+    host = store.host()
+    try:
+        client = client or api.Client()
+        run = client.get_run(name)
+    except api.Unreachable as exc:
+        log(f"{name}: work app unreachable ({exc}): no start")
+        return EX_NOAPP
+    except (api.ApiError, ValueError) as exc:
+        log(f"{name}: {exc}")
+        return EX_CONFIG
+    need = run.get("host_requirement") or "any"
+    assigned = run.get("assigned_host")
+    if need not in ("any", host) or (assigned and assigned != host):
+        log(f"{name}: runs on {assigned or need}, this is {host}")
+        return EX_CONFIG
+    findings = rules.secret_findings()
+    if findings:
+        log(f"{name}: the rule files have secret-check findings, no start: "
+            + "; ".join(str(f) for f in findings[:5]))
+        return EX_CONFIG
+
+    aid = str(uuid.uuid4())
+    adir = store.attempt_dir(name, aid)
+    store.write_json(adir / "attempt.json", {
+        "name": name, "attempt_id": aid, "host": host, "runner_pid": os.getpid(),
+        "runner_start": proc.start_time(os.getpid()), "created_at": store.iso(),
+        "phase": "starting"})
+    t0 = time.monotonic()
+    try:
+        resp = api.retry(lambda: client.start(name, aid, host, os.getpid()),
+                         START_DEADLINE_S, RETRY_DELAY_S)
+    except api.Unreachable as exc:
+        # The server may have stored the attempt from a lost answer: `deliver` settles it later
+        # (it waits 10 min, then reports it as not launched).
+        store.update_json(adir / "attempt.json", phase="starting", start_error=str(exc))
+        log(f"{name}: no answer to start ({exc}): nothing started")
+        return EX_NOAPP
+    except api.ApiError as exc:
+        store.update_json(adir / "attempt.json", phase="refused", reason=str(exc))
+        log(f"{name}: start refused: {exc}")
+        return EX_BUSY
+    if resp.get("status") != "started":
+        store.update_json(adir / "attempt.json", phase="blocked",
+                          reason=resp.get("reason") or str(resp.get("status")))
+        log(f"{name}: blocked: {resp.get('reason')}")
+        return EX_BUSY
+    run = dict(resp.get("run") or run, name=name)
+    dispatch = resp.get("dispatch") or {}
+    store.update_json(adir / "attempt.json", phase="started", run=run,
+                      attempt=resp.get("attempt"), dispatch=dispatch, review=resp.get("review"),
+                      started_at=store.iso())
+    if not resp.get("launch") or time.monotonic() - t0 > START_LATE_S:
+        # A late start answer never leads to a launch (the reservation may have lapsed).
+        return _abort_before_model(client, adir, 4, "start answer came too late or said"
+                                   f" launch=false ({resp.get('reason') or 'timeout'});"
+                                   " nothing started")
+
+    clerk = None
+    if run.get("kind") == "clerk":
+        clerk, early = _clerk_setup(client, run, aid, adir, resp.get("open_intents"))
+        if early:
+            write_result(adir, early)
+            _try_deliver(client, adir)
+            return early["exit_code"]
+        clerk["review"] = resp.get("review")
+    try:
+        spec = launch.prepare(run, resp.get("attempt") or {}, dispatch, adir, clerk)
+    except launch.LaunchRefused as exc:
+        return _abort_before_model(client, adir, exc.code, f"not started: {exc}")
+    except (OSError, ValueError) as exc:
+        return _abort_before_model(client, adir, 2, f"not started: {exc}")
+    log(f"{name}/{aid}: " + "; ".join(spec.notes))
+
+    with open(spec.brief_path, "rb") as stdin, open(spec.log_path, "ab") as logf, \
+            open(spec.report_path, "wb") as outf:
+        os.chmod(spec.log_path, 0o600)
+        os.chmod(spec.report_path, 0o600)
+        child, gate = proc.spawn_held(spec.argv, env=spec.env, cwd=spec.cwd, stdin=stdin,
+                                      stdout=logf if spec.stdout_to_log else outf, stderr=logf,
+                                      nice=spec.nice)
+    pgid, wstart = child.pid, proc.start_time(child.pid)
+    store.update_json(adir / "attempt.json", phase="spawned", worker_pid=child.pid, pgid=pgid,
+                      worker_start=wstart)
+    try:
+        api.retry(lambda: client.running(aid, child.pid, pgid, wstart), START_DEADLINE_S,
+                  RETRY_DELAY_S)
+    except (api.Unreachable, api.ApiError) as exc:
+        proc.abort(gate)
+        child.wait()
+        return _abort_before_model(client, adir, 4,
+                                   f"process group not registered ({exc}); worker not started")
+    proc.go(gate)
+    store.update_json(adir / "attempt.json", phase="running")
+    rc, cancelled = _wait(name, aid, client, child, pgid, adir)
+
+    exit_code = rc if rc >= 0 else 128 - rc
+    state = "cancelled" if cancelled else ("finished" if rc == 0 else "failed")
+    report = spec.report_path.read_text(errors="replace") if spec.report_path.exists() else ""
+    if not report.strip():
+        report = "(no final message)\n--- log tail ---\n" + store.tail(spec.log_path)
+    extra = {}
+    if run.get("kind") == "implement":
+        extra["handoff"], note = _finish_implement(run, adir, state)
+        report += note
+    elif run.get("kind") == "clerk":
+        integ = _finish_clerk(run, adir)
+        extra["integration"] = integ
+        if integ["outcome"] != "merged":
+            report += f"\n\nRunner: {CLERK_OUTCOME_NOTE[integ['outcome']]}\n"
+            if state == "finished":
+                state = "failed"  # a clerk is finished only with a proven integration
+    write_result(adir, make_result(state, exit_code, report, True, **extra))
+    store.update_json(adir / "attempt.json", phase="ended")
+    delivered = _try_deliver(client, adir)
+    log(f"{name}/{aid}: {state} (exit {exit_code}){'' if delivered else ', delivery pending'}")
+    return 0 if state == "finished" and delivered else 1
+
+
+def _wait(name, aid, client, child, pgid, adir):
+    """Wait for the worker and then for its whole process group, with heartbeats; a cancel
+    (work app or a signal to the runner) stops the group. Returns (exit status, cancelled)."""
+    cancel = {"requested": False}
+
+    def on_signal(signum, _frame):
+        cancel["requested"] = True
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+    stopped, rc, grace_end = False, None, None
+    next_beat = time.monotonic() + HEARTBEAT_S
+    while True:
+        if rc is None:
+            rc = child.poll()
+            if rc is not None:
+                grace_end = time.monotonic() + GROUP_GRACE_S
+        if rc is not None and proc.group_empty(pgid):
+            return rc, cancel["requested"]
+        if not stopped and cancel["requested"]:
+            log(f"{name}/{aid}: cancel: stopping process group {pgid}")
+            proc.stop_group(pgid, reap=child.poll)
+            stopped = True
+        if not stopped and grace_end and time.monotonic() > grace_end:
+            log(f"{name}/{aid}: worker exited, group {pgid} still busy after"
+                f" {GROUP_GRACE_S:.0f}s: stopping it")
+            proc.stop_group(pgid, reap=child.poll)
+            stopped = True
+        if time.monotonic() >= next_beat:
+            try:
+                if client.heartbeat(aid, progress(pgid, adir)).get("cancel_requested"):
+                    cancel["requested"] = True
+            except (api.Unreachable, api.ApiError) as exc:
+                log(f"{name}/{aid}: heartbeat failed ({exc}); the worker keeps running")
+            next_beat = time.monotonic() + HEARTBEAT_S
+        time.sleep(min(0.5, HEARTBEAT_S))

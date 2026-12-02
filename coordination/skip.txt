@@ -1,0 +1,13 @@
+# Repositories that never get automatic implementation runs (plan-round) or scout bundles.
+# Source: the Skip list of coordination/codex/autoround-gen.py (state 2026-12-02).
+# One GitHub repo name per line (case-insensitive); text after "#" is the reason.
+opendaw                   # owner 2026-11-18: no more work on openDAW
+opendaw-native-audio-poc  # owner 2026-11-18: no more work on openDAW
+opsgate                   # decommissioned 2026-11-10
+matters                   # private decisions repo with real personal data
+konektom                  # owner 2026-11-25: no work on it
+cast-studio               # owner 2026-11-25: no work on it
+beadsflow                 # owner 2026-11-26: no work on it
+llm-node-bare             # finished (owner 2026-11-26)
+llm-benchpacks            # finished (owner 2026-11-30)
+infrastructure            # owner 2026-12-02: archived

@@ -1,0 +1,34 @@
+## Rules (common to all Katharina workers)
+- Decision classes: A/B/C per ~/projects/agent-stuff/codex/skills/multi-agent-coordination/SKILL.md ("Decision classes"). Root SSH and deploys are authorized. Never remove protected services (ops-control docs/PROTECTED_SERVICES.md).
+- Live changes on shared services are class B. Before each one, get an independent plan review with GPT-6.2 Sol (no OpenAI model below 6.2): run `~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard`, then `codex-review-loop`. If the guard refuses (Codex limit used up), use `claude-review-loop --model claude-opus-5-5 --effort high` instead. Run `just pyinfra-check` before every `just deploy-one`.
+- Worktrees: fresh worktrees under ~/workspaces/ws-<your-slug>/. ~/projects is read-only except `git fetch` and `git worktree add`.
+- Gates: `just lint && just typecheck && just test`, with SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt. Read the full logs, and never pipe an exit code through tail.
+- Review: `claude-review-loop --model claude-opus-5-5 --effort high` (round limit: see "Review rounds" below).
+- Pushing:
+  - Run ~/projects/agent-stuff/tools/guard-projects/bin/check-push-remote first.
+  - Merge order: ops-deploy first, then the ops-control pin (ops-library is archived since 2026-11-17).
+  - Several other workers push to the same repos in parallel today. Fetch and rebase right before every push, and keep both CHANGELOG entries on a conflict. Pin ops-control to the NEWEST ops-deploy main that contains your change.
+  - Never force-push, and never delete remote branches.
+- Commit messages must not mention AI or tools. Docs and CHANGELOG go in the same change.
+- Never print secrets.
+- Delete no data, except where your brief explicitly allows it.
+- No log or journal purges.
+- Root shells may be fish: wrap commands in `bash -c`.
+- Ledger: `export WORK_AGENT=claude-katharina-worker`. Add one note per bundle on your item, and keep stages honest (verify before recording).
+- Cleanup: remove merged worktrees with `~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply <path>`.
+- Work in the FOREGROUND. Never end your turn while tests, reviews, deploys or copies are running. Stop when done, at the first anomaly in a live step, or after about 10 hours.
+- Final message: a short report in German, because the owner reads it. Cover:
+  - the SHAs;
+  - what is live and how you verified it;
+  - what remains;
+  - any owner questions, as plain German sentences.
+- Resource safety (2026-11-12 incident: a test run against the old, unbounded code allocated 416 GB on atlas and froze the machine): when you run a test against known-broken or pre-fix code to prove it fails, or anything that might loop or grow without bound, wrap it in a hard time limit (`timeout 30`) AND a memory limit (`ulimit -v` does not work on macOS; run it as a child that you watch with `ps -o rss`, or use `systemd-run --user -p MemoryMax=2G` on Linux, or `prlimit --as=` where available). Never start it unbounded.
+- No backup before deploys (owner 2026-11-12: "bitte kein backup vor dem deploy ... Wir haben doch schon nächtliche Backups"). The nightly backups are the safety net; do not run backup-now as a deploy step.
+- Never grep or recursively scan session transcript stores (~/.claude/projects, ~/.claude-katharina/projects, ~/.codex) or the whole home/workspaces tree: they are many GB and saturate the disk (atlas froze on 2026-11-12). Use the item text, the ledger (work show/notes), receipts and the repo itself.
+- Search and test scope: run `grep -r`/`find`/`du` only inside your own ws-* folder, never over ~/workspaces, ~/projects or $HOME. Run test suites with at most 4 parallel workers (e.g. pytest -n 4), not -n auto.
+- Load cap (2026-11-19, Studio load up to 897 and 71 GB swap when many workers tested at once): run full test suites, full gate chains and cold dependency builds through `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot -- <command>` (e.g. `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot -- sh -c 'just lint && just typecheck && just test'`). It waits for one of 3 machine-wide slots and then runs the command as itself (same exit code); exit 75 = no slot within 2 h: report, do not loop. Focused single tests need no slot. Use the shared ~/.cache/uv; never set a per-worktree UV_CACHE_DIR.
+- Review rounds (owner 2026-11-12: "so viele Runden wie nötig"): do NOT park after two non-clean review rounds. Fix the findings and run another round until the review is clean. Park only if the same component keeps producing new Criticals after about five rounds, and say why.
+- NEVER use pkill, killall or kill with a pattern, a user (-u/-U) or a process group you did not create (incident 2026-11-18 12:40: one worker's pkill sent SIGTERM to ~all of the owner's processes on studio — six other workers, Ghostty, Mail/1Password helpers, voxhelm-remote-worker, daybook voice-memo-inbox). Only kill exact PIDs you started yourself (record them when you start background processes, e.g. `cmd & echo $!`), after checking with `ps -o pid,ppid,command -p <pid>` that it is yours. Playwright/browsers/test servers: stop them through their own API or the PID you recorded.
+- Dependencies (owner 2026-11-25): weigh what a new Python/npm/Rust package, container image or service brings against its supply-chain cost; add one only for clear functional value, prefer stdlib/framework and widely used, well-maintained packages, and state the reason in commit and report. Upgrades are fine. Security work only for concretely exploitable flaws; no extra defensive layers (login rate limits, 2FA, CSP, lockouts) where long random passwords already cover the risk. Prefer removing code and dependencies.
+- Excluded projects (owner): openDAW, opsgate, matters; since 2026-11-25 also konektom and cast-studio, since 2026-11-26 beadsflow and llm-node-bare, llm-benchpacks (2026-11-30) (finished). Do not work on them, do not create items or questions for them.
+- Durable reports (owner 2026-12-02): reviews, analyses and plans that should be kept go into the private repo `github.com/ephes/ops-meta` under `reviews/`, committed and pushed (own worktree, check-push-remote, no force-push). `~/workspaces/...` is scratch and gets cleaned up. Screenshots and large logs stay out of the repo.

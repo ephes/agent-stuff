@@ -39,6 +39,8 @@ chezmoi symlinks.
 | [`tools/coord-watchdog`](tools/coord-watchdog/README.md) | Deterministic five-minute check of the coordination pipeline (Studio LaunchAgent via chezmoi): Codex feeder/queue/`automerge.off`, stuck or unacknowledged Katharina workers (`coordination/acks/<name>`; workers handed to atlas by `atlas-run.sh` are checked on atlas over ssh), usage freshness, the coordinator heartbeat (`coordination/coordinator.heartbeat`), sustained load and swap above 16 GB; escalates each finding once (one bounded Opus diagnosis run that may only restart a dead feeder, then a notification to a log file, herdr and the work-app item `coord-watchdog`) |
 | [`tools/emerge-daily-watch`](tools/emerge-daily-watch/README.md) | Watches the nightly scheduled emerge pipeline on git.coreso.eu (Studio LaunchAgent via chezmoi, 05:15 and 07:00): failing frontend tests from the job logs (crash, timeout, error, assertion; new or recurring against the 7 earlier runs), a report, and the work-app item `emerge-daily-run` (`blocked` for claude on frontend failures, so the coordinator starts a fix session); no LLM, backend jobs only counted |
 | [`tools/pane-watchdog`](tools/pane-watchdog/README.md) | Read-only scan of herdr panes on given machines for open `/usage`, trust and permission dialogs, finished turns that ask the owner a question, and typed input; ignores dim ghost-text suggestions and never sends keys |
+| [`tools/agent-run`](tools/agent-run/README.md) | One runner for coordination runs on studio and atlas, backed by the work app's runs API (work-ledger `docs/runs-api.md`): `agent-run <name>` (local lock, `start`, worker in its own process group registered before it works, heartbeats, cancel, `result.json` then `finish`), Claude/Codex launch as the old `run.sh` scripts, implementation handoff as a secret-checked, fetch-proven `git bundle`, clerk integration intent journal, `deliver`/`resync`/`gc`/`schedule`/`plan-round`; built and tested, not in operation until the cutover |
+| [`coordination/`](coordination/README.md) | The coordination rules and brief templates, versioned (copies of the live files until the cutover); campaign add-ons carry an `Expires:` date; its suite fails on an expired add-on or a secret-check finding |
 | [`tools/heavy-slot`](tools/heavy-slot/README.md) | Machine-wide cap for heavy steps of parallel workers: `heavy-slot -- just test` runs once one of N `flock` slots (default 3, `~/.cache/heavy-slot`) is free; the coordination runners start workers under `nice -n 5` and tell them to run full suites and cold builds through it |
 | [`tools/model-floor`](tools/model-floor/README.md) | `model-floor-check` reports OpenAI model ids below GPT-6.2 (owner rule 2026-11-18) outside history; its suite runs the check over this repository |
 | [`tools/guard-projects`](tools/guard-projects/README.md) | Opt-in Claude Code `PreToolUse` hook that keeps `~/projects` read-only for agents and blocks pushes outside `github.com/ephes/`, plus `check-push-remote` for pre-push checks |
@@ -68,6 +70,11 @@ importing the harness they select the newest working `python3.1x` on PATH
 The `tools/model-floor` suite fails when an OpenAI model id below GPT-6.2
 appears outside history in this repository's tracked (and new, not ignored)
 files; run it with the other suites before every push.
+
+`coordination/tests` (`cd coordination && python3 -m unittest discover -s tests -t .`) is part
+of the gate too: it runs the secret check (the same module as `agent-run check-secrets`) over
+every file in `coordination/` and fails on an expired campaign add-on. `tools/agent-run` runs its
+suite (about 2 minutes, real processes and local git remotes) the same way as the other tools.
 
 The synthetic tmux sampler suite runs explicitly with
 `cd codex/skills/tmux-transient-ui-verify && python3.14 -m unittest discover -s tests`.
@@ -117,6 +124,8 @@ agent-stuff/
     guard-projects/     # opt-in PreToolUse hook and pre-push owner check
     claude-usage-read/  # weekly Claude usage via `claude -p /usage`, optional work report
     pane-watchdog/      # read-only herdr pane scan for dialogs, questions, typed input
+    agent-run/          # runner for coordination runs against the work app (stdlib)
+  coordination/         # versioned rules (rules/), campaign add-ons, brief templates, skip list
   README.md
 ```
 

@@ -1,0 +1,178 @@
+# agent-run
+
+One runner for coordination runs (workers, scouts, implementation runs, clerks) on studio and
+atlas. The work app (work-ledger, `docs/runs-api.md`) holds every run record; this tool only
+starts, watches and reports. Python 3 stdlib only. Plan: ops-meta
+`reviews/coord-state-work-app-plan-2026-12-02.md` (v6), §§ 3.3, 3.5–3.7, checklists 7, 7.1, 7.2.
+
+Status: built and tested (Phase 2), **not in operation**. The old file-based runners in
+`~/workspaces/ws-work-planning/coordination` stay authoritative until the cutover (Phase 3).
+
+```sh
+A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
+$A <name>                 # one attempt of a queued run (same as: $A run <name>)
+$A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
+$A schedule               # planner tick, only on the scheduler_host (every minute)
+$A plan-round scout250    # one implement run per repo of a finished scout run (--dry-run)
+$A resync                 # after a work-app restore (runbook in work-ledger)
+$A gc                     # attempt dirs 14 days after the confirmed finish
+$A status [name]          # local attempts
+$A check-secrets <paths>  # the secret check (exit 1 on a finding; kind and line, never the value)
+# inside a clerk run (environment from the runner):
+$A intent --sha <merge sha> --branch main --deploy-target <service|none>   # BEFORE the push
+$A integrated --sha <merge sha> --deploy ok|none|failed|unclear           # after push + deploy
+```
+
+Configuration: `WORK_API_URL` and `WORK_API_TOKEN` (a token with the scopes `runner scheduler`)
+from the environment, else from `~/.config/agent-run/env` (`AGENT_RUN_ENV`), else
+`~/.config/work/env`. The token goes only over https (or http to loopback). `WORK_AGENT` names
+the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
+
+## One attempt (`agent-run <name>`)
+
+1. `flock` on `~/.local/state/agent-run/<name>/.lock`; a second runner of the same name on the
+   same host exits 75 before any API call.
+2. Reads the run (no start without the work app: exit 69), checks locally that the host fits
+   (`host_requirement`, `assigned_host`) and that `coordination/` has no secret-check finding
+   (exit 78 otherwise).
+3. New `attempt_id` (UUID), `attempt.json` written atomically (temp + fsync + rename + fsync of
+   the directory; dirs 0700, files 0600), then `start` (retried with the same `attempt_id` for
+   up to 120 s). `blocked` (quota, pause, limits, repository lock) or 409: exit 75, nothing ran,
+   no attempt on the server. The start answer (run, attempt, `dispatch`, `review`,
+   `open_intents`) is stored in `attempt.json` (the record `resync` needs).
+4. The answer must say `launch: true` and arrive within 150 s; otherwise nothing starts and the
+   attempt ends as `finish(failed, model_ran=false)` (reservation released).
+5. The worker starts through a small pre-start (`trampoline.py`) as leader of its **own process
+   group** (`setsid`). It waits on a pipe; the runner reports `running(pid, pgid,
+   process_start_time)` first and only then lets it `exec` the worker. If `running` cannot be
+   reported, the worker never runs.
+6. Heartbeat every 60 s with a progress text (`cpu=<group CPU seconds> log=<bytes> out=<bytes>`;
+   the CPU time moves also for `claude -p`, which prints only at the end). A heartbeat answer
+   with `cancel_requested`, or SIGTERM/SIGINT/SIGHUP to the runner, stops the whole group (TERM,
+   KILL after 30 s) and the attempt ends `cancelled`. A failed heartbeat never stops the worker.
+7. When the worker exits, the runner waits until the group is empty (children it left behind get
+   5 min, then the group is stopped), writes `result.json` atomically and then calls `finish`.
+   If the work app is away, `result.json` (and a bundle) stay as the spool for `deliver`.
+
+Exit codes: 0 finished; 1 failed/cancelled, or finished with delivery pending; 2/3/4 not started
+(refused model, guard/login refusal, late answer or unregistered group); 69 work app unreachable
+before the start; 75 lock held or start blocked; 78 local precheck failed.
+
+### Launch (as `katharina/run.sh` and `codex/run.sh` did)
+
+The work app chooses pool, account, model and effort at `start` (`dispatch`); the runner uses
+exactly that.
+
+- **Claude** (`claude`, `claude-katharina`): `claude -p --permission-mode auto --model <m>
+  [--effort <e>]`, brief on stdin, cwd `~/workspaces`, absolute nice 5, `claude auth status`
+  must report a login (else exit 3, reservation released). `claude-katharina` sets
+  `CLAUDE_CONFIG_DIR=~/.claude-katharina`; where `~/.config/claude-katharina/oauth-token` is
+  readable (atlas), its token is exported and a PATH shim in the attempt directory lets nested
+  `claude` calls (reviews) read it from the file. The headless runner note is appended.
+- **Codex** (`codex`): `codex-quota-guard` runs directly before the process start (any refusal,
+  e.g. exit 3: nothing starts, reservation released), then `codex exec --skip-git-repo-check -m
+  <gpt-6.2-sol|gpt-6.2-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
+  sandbox_workspace_write.network_access=true -c approval_policy=never --add-dir ~/.cache/uv
+  --add-dir ~/.claude --add-dir ~/.cargo --add-dir ~/.npm --add-dir ~/.cache/heavy-slot
+  --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o <attempt>/report.out -`, nice 5. Any
+  other model or effort is refused (no model below GPT-6.2). `coordination/rules/codex-common.md`
+  is appended with its `__W__`/`__L__` placeholders filled.
+- heavy-slot is unchanged: workers call it themselves for full suites (rules files).
+
+Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`.
+
+### Implementation runs (`kind=implement`)
+
+The brief is provider-neutral; the runner appends one closing for both providers: one fresh clone
+`~/workspaces/ws-<name>/<repo>`, all work committed on the local branch `impl/<name>`, nothing
+pushed, the clone left clean. After the worker exits:
+
+- no branch, no local commits, clean clone (or no clone): `handoff=none` (server: `cleanup=released`);
+- uncommitted changes or commits elsewhere without the branch: `blocked` (unsaved work stays visible);
+- otherwise: `git fetch origin`; the base is the merge base with the closest integration branch
+  (origin/HEAD, main, master, develop; the run's `base_branch` wins); **every object** of
+  `git rev-list --objects <head> ^<base>` (commits, file names, text and binary blobs, every
+  intermediate commit) goes through the secret check; a finding blocks the handoff (no upload,
+  kind and place in the reason, never the value). Then `git bundle create`, size limit 50 MB,
+  upload (`handoff_state=pending`), download from the work app into a fresh bare clone of the
+  remote, `git bundle verify` + fetch, and only when the head arrives intact
+  `finish(handoff={"kind":"bundle","fetched_head":...})` (→ `stored`). A failed or cancelled run
+  sends no handoff; its report names where the commits stay.
+
+### Clerks (`kind=clerk`)
+
+The start (server) moves the parent's handoff to `integrating` and reserves the reviewer. The
+runner downloads the parent's bundle with the clerk's own attempt (hash checked against
+`X-Bundle-Sha256`) to `<attempt>/handoff.bundle` and appends a closing with bundle path,
+head/base, the implementer's pool and the reserved reviewer (other family; Claude reviewing
+Claude work is labelled as the documented exception). The clerk calls `agent-run intent` before
+the push (journal line with fsync, then the work app; if the app does not take it, exit 1: do not
+push) and `agent-run integrated` after push and deploy. At the end the runner checks the intent
+after a fresh `git fetch` with `git merge-base --is-ancestor` (in `~/projects/<repo>`, fetch only,
+or a temporary bare clone) and maps the fixed paths:
+
+| Path | finish |
+|---|---|
+| pushed, deploy `ok`/`none` | `finished` + `merge_sha` + `deploy_result` (parent → `merged`) |
+| no intent / not pushed | `failed`; handoff stays with the clerk (coordinator: restart or release) |
+| pushed, deploy missing / `failed` / `unclear` | `failed`, intent open → repository stays locked, coordinator decides |
+
+A restarted clerk sees `open_intents` (plus the branch from local journals): an intent already on
+the remote without a deploy target is only booked (`finish` without starting a model); otherwise
+the brief tells the clerk what is already pushed.
+
+## deliver, resync, gc
+
+- `deliver` (LaunchAgent every 5 min, both hosts): sends every `result.json` without
+  `delivered.json` (bundle upload and fetch proof first, resumable), exactly once (a repeat
+  `finish` is a server replay; a refusal is recorded in `delivered.json` and logged). An attempt
+  without result whose runner (pid **and** start time) is gone **and** whose process group is
+  empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
+  `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
+  starts queued runs the scheduler assigned to this host.
+- `resync`: for each local attempt of the last 14 days that the server had started, sends the run
+  (create fields) and the attempt (`running` or `starting`) to `/api/runs/resync`, then delivers
+  ended attempts and re-reports live ones as `running`.
+- `gc`: removes attempt directories 14 days after the confirmed finish (never before; never one
+  without `delivered.json`), and refused/blocked attempts after 14 days.
+
+## schedule and plan-round
+
+`schedule` (LaunchAgent every minute) does nothing unless the flag `scheduler_host` (default
+`studio`) names this host. Under a local lock it creates `merge-<job>` clerk runs for stored
+handoffs without a clerk (brief from `coordination/templates/clerk.md`), assigns queued
+implement/clerk runs that need the other host (`assign`), and spawns `agent-run <name>` detached
+for at most 3 queued runs per tick that fit here. Admission, limits (6 implement, 4 clerks, one
+integration per repo) and the quota decision are the server's, in `start`.
+
+`plan-round <scout>` reads the bundle list of a finished scout run (a ```` ```bundles ```` block in
+its report, else `bundles-round<N>.tsv`/`scout-round<N>.md` in its workspace) and creates
+`impl-r<N>-<repo>` runs (`coordination/templates/implement.md`), skipping `coordination/skip.txt`
+and repos with an open implement run or handoff. Native repos (fitness20, podcast, emerge*,
+djdesk) get `host_requirement=studio`.
+
+## Local state
+
+`~/.local/state/agent-run/<name>/<attempt_id>/`: `attempt.json`, `brief.md`, `worker.log`,
+`report.out`, `result.json`, `delivered.json`, `journal.jsonl` (clerks), `handoff.bundle`,
+`logs/` (Codex `__L__`), `shim/` (atlas). 0700/0600. disk-hygiene measures this directory.
+
+## Deviations from the plan (documented)
+
+- Bundles are stored in the work-app database (server decision, see `docs/runs-api.md`).
+- The runner does not send the usable pools: the server narrows pools per host
+  (`RUNS_HOST_POOLS`).
+- Children a worker leaves behind get 5 minutes after the worker exits, then the group is stopped
+  (otherwise a forgotten background server would keep the attempt open for ever).
+- `plan-round` reads the bundle list from the scout report or its workspace; the old scout
+  template stays unchanged until the cutover.
+
+## Tests
+
+```sh
+cd tools/agent-run && python3 -B -m unittest discover -s tests -t .
+```
+
+The tests run the real CLI against an in-memory fake of the runs API (`tests/fake_server.py`)
+with fake `claude`/`codex` binaries and local bare git remotes. LaunchAgent templates for
+`deliver` and `schedule` are in the chezmoi source, ignored (not installed) until the cutover.
