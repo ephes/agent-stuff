@@ -18,6 +18,10 @@ class HandoffError(Exception):
     pass
 
 
+class ProofUnavailable(Exception):
+    """The fetch proof could not run (network, clone timeout): try again later, no verdict."""
+
+
 def git(*args, cwd=None, check=True, input=None, text=True, timeout=600):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     env.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=20")
@@ -157,7 +161,10 @@ def fetch_proof(bundle, repo, head, branch):
     tmp = tempfile.mkdtemp(prefix="agent-run-proof-")
     try:
         target = os.path.join(tmp, "repo.git")
-        git("clone", "--quiet", "--bare", "--no-tags", remote_url(repo), target, timeout=1800)
+        try:
+            git("clone", "--quiet", "--bare", "--no-tags", remote_url(repo), target, timeout=1800)
+        except (HandoffError, OSError, subprocess.SubprocessError) as exc:
+            raise ProofUnavailable(f"fresh clone of {repo} failed: {exc}") from None
         git("bundle", "verify", "--quiet", str(bundle), cwd=target)
         git("fetch", "--quiet", str(bundle), f"refs/heads/{branch}:refs/proof/head", cwd=target)
         got = git("rev-parse", "refs/proof/head", cwd=target).stdout.strip()
@@ -202,8 +209,11 @@ def classify_integration(intent, integrated, pushed):
         return "not_pushed"
     deploy = (integrated or {}).get("deploy")
     target = intent.get("deploy_target") or "none"
-    if deploy in ("ok", "none") or (deploy is None and target == "none"):
+    if target == "none":
+        if deploy in (None, "none"):
+            return "merged"
+    elif deploy == "ok":
         return "merged"
-    if deploy is None:
-        return "pushed_deploy_missing"
+    if deploy is None or deploy == "none":
+        return "pushed_deploy_missing"  # a declared target without a reported deploy
     return "deploy_unclear" if deploy == "unclear" else "deploy_failed"

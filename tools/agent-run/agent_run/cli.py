@@ -35,16 +35,17 @@ def cmd_intent(a):
         print(f"agent-run intent: NOT recorded in the work app ({exc}). Do not push; retry.",
               file=sys.stderr)
         return 1
+    store.journal_append(adir / "journal.jsonl", {"type": "intent_accepted", "sha": a.sha})
     print(f"intent recorded: {a.sha} -> {a.branch} (deploy: {a.deploy_target})")
     return 0
 
 
 def cmd_integrated(a):
     adir, _ = _attempt_env()
-    if not any(r.get("type") == "intent" and r.get("sha") == a.sha
-               for r in store.read_journal(adir / "journal.jsonl")):
-        print("agent-run integrated: no intent for this sha in this attempt; run"
-              " `agent-run intent` first", file=sys.stderr)
+    if not any(r.get("sha") == a.sha
+               for r in runner.accepted_intents(store.read_journal(adir / "journal.jsonl"))):
+        print("agent-run integrated: no intent for this sha accepted by the work app in this"
+              " attempt; run `agent-run intent` first", file=sys.stderr)
         return 1
     store.journal_append(adir / "journal.jsonl", {"type": "integrated", "sha": a.sha,
                                                   "deploy": a.deploy, "note": a.note})

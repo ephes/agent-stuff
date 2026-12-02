@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -106,9 +107,20 @@ def finish_payload(att, res):
 
 def deliver_attempt(client, adir, deadline=None):
     """Upload a pending bundle, prove it from the work app in a fresh clone, then ``finish``.
-    Idempotent and resumable (progress in result.json). Returns True when settled.
+    Idempotent and resumable (progress in result.json), one deliverer per attempt at a time
+    (flock on <attempt>/.deliver.lock). Returns True when settled, False when it must be tried
+    again later (another deliverer busy, proof could not run).
     Raises api.Unreachable while the app is away (the spool stays)."""
     adir = Path(adir)
+    with open(adir / ".deliver.lock", "a") as lockf:
+        try:
+            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return _deliver_locked(client, adir, deadline)
+
+
+def _deliver_locked(client, adir, deadline):
     deadline = DELIVER_DEADLINE_S if deadline is None else deadline
     if (adir / "delivered.json").exists():
         return True
@@ -139,6 +151,9 @@ def deliver_attempt(client, adir, deadline=None):
             if not ok:
                 ho.update(state="blocked", reason="fetch proof failed: the bundle from the work"
                           " app does not give the reported head in a fresh clone")
+        except handoff.ProofUnavailable as exc:
+            log(f"{name}/{aid}: fetch proof not possible now ({exc}); delivery stays pending")
+            return False
         except api.ApiError as exc:
             ho.update(proof="failed", state="blocked", reason=f"bundle download refused: {exc}")
         except (handoff.HandoffError, OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -188,9 +203,15 @@ def _prior_intents(name, current_aid, open_intents):
         if ad.name == current_aid or not ad.is_dir():
             continue
         for rec in store.read_journal(ad / "journal.jsonl"):
-            if rec.get("type") == "intent" and rec.get("sha") in out:
-                out[rec["sha"]].setdefault("branch", rec.get("branch"))
+            if rec.get("type") == "intent" and rec.get("sha") in out and rec.get("branch"):
+                out[rec["sha"]].setdefault("branch", rec["branch"])
     return list(out.values())
+
+
+def accepted_intents(journal):
+    """Intents the work app accepted (an ``intent_accepted`` line follows the ``intent`` line)."""
+    ok = {r.get("sha") for r in journal if r.get("type") == "intent_accepted"}
+    return [r for r in journal if r.get("type") == "intent" and r.get("sha") in ok]
 
 
 def _clerk_setup(client, run, aid, adir, open_intents):
@@ -218,6 +239,7 @@ def _clerk_setup(client, run, aid, adir, open_intents):
         store.journal_append(adir / "journal.jsonl", {"type": "intent", "sha": p["sha"],
                                                       "branch": p.get("branch"),
                                                       "deploy_target": "none", "prior": True})
+        store.journal_append(adir / "journal.jsonl", {"type": "intent_accepted", "sha": p["sha"]})
         integ = dict(sha=p["sha"], branch=p.get("branch"), pushed=True, deploy="none",
                      outcome="merged", deploy_result="none (integrated by an earlier attempt)")
         return None, make_result("finished", 0, f"integration {p['sha']} was already on the"
@@ -251,9 +273,13 @@ def _finish_implement(run, adir, state):
 
 def _finish_clerk(run, adir):
     journal = store.read_journal(adir / "journal.jsonl")
-    intent = next((r for r in reversed(journal) if r.get("type") == "intent"), None)
+    accepted = accepted_intents(journal)
     integrated = next((r for r in reversed(journal) if r.get("type") == "integrated"
-                       and r.get("sha") == (intent or {}).get("sha")), None)
+                       and r.get("sha") in {i["sha"] for i in accepted}), None)
+    if integrated:  # the sha the clerk says it integrated, among the accepted intents
+        intent = next(i for i in reversed(accepted) if i["sha"] == integrated["sha"])
+    else:
+        intent = accepted[-1] if accepted else None
     if intent is None:
         return {"outcome": "no_intent"}
     try:
@@ -267,7 +293,7 @@ def _finish_clerk(run, adir):
                outcome=handoff.classify_integration(intent, integrated, pushed))
     if out["outcome"] == "merged":
         target = intent.get("deploy_target") or "none"
-        out["deploy_result"] = "none" if target == "none" else f"ok: {target}"
+        out["deploy_result"] = "none" if target == "none" else f"{out['deploy']}: {target}"
         if integrated and integrated.get("note"):
             out["deploy_result"] += f" ({integrated['note']})"
     return out
@@ -281,6 +307,20 @@ CLERK_OUTCOME_NOTE = {
     "deploy_unclear": "pushed, deploy state unclear (repository stays locked; coordinator decides)",
     "deploy_failed": "pushed, deploy failed (repository stays locked; coordinator decides)",
 }
+
+
+def _not_started(adir, reason):
+    """No attempt exists on the server: drop the local attempt directory and leave one
+    ``blocked.json`` per run (the scheduler's cool-down; no pile of empty attempts)."""
+    store.write_json(adir.parent / "blocked.json", {"at": store.iso(), "reason": reason})
+    shutil.rmtree(adir, ignore_errors=True)
+    log(f"{adir.parent.name}: {reason}")
+
+
+def recently_blocked(name, seconds):
+    rec = store.read_json(store.state_dir() / name / "blocked.json")
+    t = store.parse_iso((rec or {}).get("at"))
+    return bool(t) and (store.now() - t).total_seconds() < seconds
 
 
 def run_attempt(name, client=None):
@@ -327,13 +367,10 @@ def run_attempt(name, client=None):
         log(f"{name}: no answer to start ({exc}): nothing started")
         return EX_NOAPP
     except api.ApiError as exc:
-        store.update_json(adir / "attempt.json", phase="refused", reason=str(exc))
-        log(f"{name}: start refused: {exc}")
+        _not_started(adir, f"start refused: {exc}")
         return EX_BUSY
     if resp.get("status") != "started":
-        store.update_json(adir / "attempt.json", phase="blocked",
-                          reason=resp.get("reason") or str(resp.get("status")))
-        log(f"{name}: blocked: {resp.get('reason')}")
+        _not_started(adir, f"blocked: {resp.get('reason') or resp.get('status')}")
         return EX_BUSY
     run = dict(resp.get("run") or run, name=name)
     dispatch = resp.get("dispatch") or {}
