@@ -34,6 +34,15 @@ first.
   a run while any file here has a finding. Use it as a pre-commit check too:
   `tools/agent-run/bin/agent-run check-secrets coordination` (exit 1 on a finding; prints kind
   and line, never the value).
+  The same test scans every tracked file of the repo: a secret-shaped value is allowed only in
+  a `tests/` directory (binary files and secret-looking file names included), and a Telegram
+  bot token nowhere, not even as a fake fixture: build it at runtime (`"123" + ":" + "AA…"`),
+  because GitHub secret scanning alerts on that literal without checking it. Only Telegram is
+  enforced so far; other provider-prefixed fixtures (`ghp_`, `AKIA`, `sk-…`) exist in tests and
+  have not alerted; `secretscan` reports them all as the generic kind `token`, so do not add
+  `token` to `PROVIDER_KINDS`. A new alert on a fake fixture of such a format: give that format
+  its own kind in `secretscan`, rewrite all its fixtures to build the value at runtime, add the
+  kind to `PROVIDER_KINDS`, and close the alert as "used in tests".
 - Not taken over: `.bak*` copies (history, archived to ops-meta in Phase 5), expired campaign
   notes (`PACING-CODEX.md`, `pp-campaign-rules.md`, `r40-common.md`, `vw-common.txt`,
   `_rules-concept.txt`, `_codexq-template.txt`) and all state files.

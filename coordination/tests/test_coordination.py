@@ -7,13 +7,38 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", "tools", "agent-run"))
 
-from agent_run import rules  # noqa: E402
+from agent_run import rules, secretscan  # noqa: E402
+
+REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+# Kinds a provider's secret scanner (GitHub) recognises in plain text: a test fixture must build
+# such a value at runtime (string concatenation), never commit it as one literal.
+PROVIDER_KINDS = {"telegram-bot-token"}
 
 
 class CoordinationTests(unittest.TestCase):
     def test_no_secrets_in_rules_and_templates(self):
         findings = rules.secret_findings()
         self.assertEqual([], [str(f) for f in findings], "secret check found something")
+
+    def test_no_secrets_in_tracked_files(self):
+        """Repo-wide: no finding outside tests/, and no provider-format token anywhere."""
+        import subprocess
+        files = subprocess.run(["git", "ls-files", "-z"], cwd=REPO, capture_output=True,
+                               text=True, check=True).stdout.split("\0")
+        bad = []
+        for rel in filter(None, files):
+            path = os.path.join(REPO, rel)
+            if not os.path.isfile(path):
+                continue
+            in_tests = "/tests/" in "/" + rel
+            with open(path, "rb") as fh:
+                found = secretscan.scan_bytes(fh.read(), rel)
+            if secretscan.is_secret_path(path):
+                found.append(secretscan.Finding(rel, 0, "secret-file-name"))
+            for f in found:
+                if f.kind in PROVIDER_KINDS or not in_tests:
+                    bad.append(f"{rel}: {f.kind}")
+        self.assertEqual([], sorted(set(bad)), "secret-shaped literal committed")
 
     def test_no_expired_campaign_addons(self):
         self.assertEqual([], rules.expired(),
