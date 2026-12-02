@@ -377,6 +377,13 @@ class AtlasWorkerTest(Fixture):
         self.assertEqual(self.keys(out), [])
         self.assertEqual(self.state()["workers"]["a1"]["rpid"], 950)
 
+    def test_topmost_remote_run_sh_is_the_worker(self):
+        # A subshell of run.sh keeps its argv; after pid wraparound it may sort first.
+        self.atlas_worker("a1", remote_cpu="0:10.00", rpid=900)
+        self.remote_procs.insert(0, "50 900 0:00.00 /bin/bash ./run.sh a1")
+        self.run_check(T0)
+        self.assertEqual(self.state()["workers"]["a1"]["rpid"], 900)
+
     def test_no_ssh_without_atlas_workers_and_one_call_for_several(self):
         self.procs.append("500 1 0:00.01 /bin/bash ./run.sh k1")
         (self.kath / "k1.md").write_text("b")
