@@ -24,7 +24,7 @@ def clerk_payload(job):
         "host_requirement": job.get("host_requirement") or "any",
         "brief": rules.render("clerk.md", NAME=name, JOB=job["name"], REPO=job["repo"],
                               RULES="rules/common.md"),
-        "rules_ref": rules.rules_ref(), "created_by": "agent-run schedule",
+        "rules_ref": rules.rules_ref(),
     }
 
 
@@ -158,7 +158,7 @@ def plan_round(client, scout_name, dry_run=False):
             "campaign": scout.get("campaign"), "item": scout.get("item"),
             "host_requirement": "studio" if STUDIO_ONLY.match(repo) else "any",
             "brief": rules.render("implement.md", N=name, NR=nr, R=repo, BL="; ".join(bundles)),
-            "rules_ref": rules.rules_ref(), "created_by": f"agent-run plan-round {scout_name}",
+            "rules_ref": rules.rules_ref(),
         }
         if not dry_run:
             client.create_run(payload)

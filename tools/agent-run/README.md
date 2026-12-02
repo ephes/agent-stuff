@@ -31,7 +31,8 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
 ## One attempt (`agent-run <name>`)
 
 1. `flock` on `~/.local/state/agent-run/<name>/.lock`; a second runner of the same name on the
-   same host exits 75 before any API call.
+   same host exits 75 before any API call. (A lock taken on a file `gc` removed in the meantime
+   is taken again on the new file.)
 2. Reads the run (no start without the work app: exit 69), checks locally that the host fits
    (`host_requirement`, `assigned_host`) and that `coordination/` has no secret-check finding
    (exit 78 otherwise).
@@ -97,9 +98,12 @@ pushed, the clone left clean. After the worker exits:
   kind and place in the reason, never the value). Then `git bundle create`, size limit 50 MB,
   upload (`handoff_state=pending`), download from the work app into a fresh bare clone of the
   remote, `git bundle verify` + fetch, and only when the head arrives intact
-  `finish(handoff={"kind":"bundle","fetched_head":...})` (→ `stored`). A proof that could not run
-  (the fresh clone failed: network, timeout) is no verdict: the spool stays pending for
-  `deliver`; only a proof that ran and did not give the head blocks the handoff. A failed or cancelled run
+  `finish(handoff={"kind":"bundle","fetched_head":...})` (→ `stored`). A step that could not run
+  is no verdict: when the fresh clone failed (network, timeout) or a restored work app answers
+  404 (attempt or bundle unknown; the bundle is uploaded again), the spool stays pending for
+  `deliver`, for at most 6 h after the first such failure (`AGENT_RUN_PROOF_GIVE_UP`, seconds);
+  then the handoff is settled as `blocked` with the last reason, so the attempt ends and frees
+  its slot. Only a proof that ran and did not give the head blocks the handoff at once. A failed or cancelled run
   sends no handoff; its report names where the commits stay.
 
 ### Clerks (`kind=clerk`)
@@ -120,7 +124,7 @@ or a temporary bare clone) and maps the fixed paths:
 |---|---|
 | pushed; deploy `ok` for a declared target, or no target and nothing deployed | `finished` + `merge_sha` + `deploy_result` (parent → `merged`) |
 | no intent / not pushed | `failed`; handoff stays with the clerk (coordinator: restart or release) |
-| pushed, deploy missing (also `--deploy none` for a declared target) / `failed` / `unclear` | `failed`, intent open → repository stays locked, coordinator decides |
+| pushed, deploy missing (also `--deploy none` for a declared target) / `failed` / `unclear`, or a deploy reported for an intent without target | `failed`, intent open → repository stays locked, coordinator decides |
 
 A restarted clerk sees `open_intents` (plus the branch from local journals): an intent already on
 the remote without a deploy target is only booked (`finish` without starting a model); otherwise
@@ -138,9 +142,11 @@ the brief tells the clerk what is already pushed.
   starts queued runs the scheduler assigned to this host.
 - `resync`: for each local attempt of the last 14 days that the server had started, sends the run
   (the run record of the start answer; the server compares only kind and item of a run it still
-  has) and the attempt (`running` or `starting`) to `/api/runs/resync`, then delivers ended
-  attempts (a bundle is uploaded and proven again: the restored app may predate the upload) and
-  re-reports live ones as `running`. A 409 (other kind/item, another active attempt) is logged
+  has) and the attempt (`running` or `starting`) to `/api/runs/resync`. When the answer shows
+  the attempt active (the restored app lost the result), an ended attempt is delivered again (a
+  bundle is uploaded and proven again: the restored app may predate the upload); an attempt the
+  restored app has already ended keeps its delivery as it is. Live attempts are re-reported as
+  `running`. A 409 (other kind/item, another active attempt) is logged
   and that attempt is left for the coordinator.
 - `gc`: removes attempt directories 14 days after the confirmed finish (never before; never one
   without `delivered.json`), and run directories without attempts while holding their lock.
@@ -184,5 +190,19 @@ cd tools/agent-run && python3 -B -m unittest discover -s tests -t .
 ```
 
 The tests run the real CLI against an in-memory fake of the runs API (`tests/fake_server.py`)
-with fake `claude`/`codex` binaries and local bare git remotes. LaunchAgent templates for
+with fake `claude`/`codex` binaries and local bare git remotes.
+
+`tests/e2e_local.py` (not part of the unit run) drives the real CLI against a **local** dev
+instance of the work app started from a work-ledger checkout (SQLite in a scratch directory under
+`$TMPDIR`, a free loopback port, seeded pools, item and tokens; never the live app): a worker run
+create → start → running → finish → ack (`--real-claude`: a one-line `claude -p` on the
+`claude-katharina` pool), a Codex-style implementation run with handoff bundle, the `schedule`
+tick creating and spawning its clerk, a scripted clerk that fetches the bundle the runner
+downloaded from the work app, records intent, pushes and reports `integrated` (parent → merged),
+and a worker whose result is spooled while the app is stopped and delivered once after the
+restart.
+
+```sh
+TMPDIR=<scratch> python3 tests/e2e_local.py --work-ledger <work-ledger worktree> [--real-claude]
+``` LaunchAgent templates for
 `deliver` and `schedule` are in the chezmoi source, ignored (not installed) until the cutover.

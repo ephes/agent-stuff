@@ -19,6 +19,8 @@ START_LATE_S = float(os.environ.get("AGENT_RUN_START_LATE", "150"))
 GROUP_GRACE_S = float(os.environ.get("AGENT_RUN_GROUP_GRACE", "300"))
 RETRY_DELAY_S = float(os.environ.get("AGENT_RUN_RETRY_DELAY", "5"))
 DELIVER_DEADLINE_S = float(os.environ.get("AGENT_RUN_DELIVER_DEADLINE", "60"))
+# a handoff whose upload/proof cannot run (network, restored app) stays pending this long
+PROOF_GIVE_UP_S = float(os.environ.get("AGENT_RUN_PROOF_GIVE_UP", str(6 * 3600)))
 
 EX_BUSY = 75       # lock held, or the work app refused/deferred the start: nothing ran
 EX_NOAPP = 69      # work app unreachable before the start: nothing ran
@@ -30,14 +32,25 @@ def log(msg):
 
 
 def lock(name):
-    """flock on <state>/<name>/.lock; None when another runner holds it."""
-    fh = open(store.run_dir(name) / ".lock", "a")
-    try:
-        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    """flock on <state>/<name>/.lock; None when another runner holds it. ``gc`` may remove the
+    run directory (lock file included) while holding the lock: a lock taken on a file that is no
+    longer at its path is dropped and taken again on the new file."""
+    for _ in range(5):
+        path = store.run_dir(name) / ".lock"
+        fh = open(path, "a")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            return None
+        try:
+            same = os.stat(path).st_ino == os.fstat(fh.fileno()).st_ino
+        except FileNotFoundError:
+            same = False
+        if same:
+            return fh
         fh.close()
-        return None
-    return fh
+    return None
 
 
 def cpu_seconds(pgid):
@@ -136,7 +149,10 @@ def _deliver_locked(client, adir, deadline):
                                                    ho["sha256"]), deadline, RETRY_DELAY_S)
             ho["uploaded"] = True
         except api.ApiError as exc:
-            ho.update(state="blocked", reason=f"bundle upload refused: {exc}")
+            if exc.status != 404:
+                ho.update(state="blocked", reason=f"bundle upload refused: {exc}")
+            elif not _handoff_pending(adir, res, f"bundle upload: {exc}"):
+                return False  # the (restored) app does not know the attempt yet: resync
         except (OSError, ValueError) as exc:
             ho.update(state="blocked", reason=f"bundle upload failed: {exc}")
         write_result(adir, res)
@@ -152,10 +168,15 @@ def _deliver_locked(client, adir, deadline):
                 ho.update(state="blocked", reason="fetch proof failed: the bundle from the work"
                           " app does not give the reported head in a fresh clone")
         except handoff.ProofUnavailable as exc:
-            log(f"{name}/{aid}: fetch proof not possible now ({exc}); delivery stays pending")
-            return False
+            if not _handoff_pending(adir, res, f"fetch proof not possible now ({exc})"):
+                return False
         except api.ApiError as exc:
-            ho.update(proof="failed", state="blocked", reason=f"bundle download refused: {exc}")
+            if exc.status != 404:
+                ho.update(proof="failed", state="blocked", reason=f"bundle download refused: {exc}")
+            else:  # a restored app without the bundle: upload again next time
+                ho["uploaded"] = False
+                if not _handoff_pending(adir, res, f"bundle download: {exc}"):
+                    return False
         except (handoff.HandoffError, OSError, ValueError, subprocess.SubprocessError) as exc:
             ho.update(proof="failed", state="blocked", reason=f"fetch proof failed: {exc}")
         finally:
@@ -174,6 +195,25 @@ def _deliver_locked(client, adir, deadline):
                                                    "refused": str(exc), "status": exc.status})
         log(f"{name}/{aid}: finish refused: {exc}")
     return True
+
+
+def _handoff_pending(adir, res, why):
+    """A handoff step that could not run now (network, a restored app): the spool stays pending
+    for ``deliver``, at most PROOF_GIVE_UP_S after the first such failure; then the handoff is
+    settled as blocked, so the attempt ends and the coordinator sees it."""
+    ho = res["handoff"]
+    ho.setdefault("pending_since", store.iso())
+    ho["pending_tries"] = ho.get("pending_tries", 0) + 1
+    ho["pending_reason"] = why
+    if store.age_s(ho["pending_since"]) > PROOF_GIVE_UP_S:
+        ho.update(state="blocked", reason=f"handoff not proven within {PROOF_GIVE_UP_S:.0f} s"
+                  f" ({ho['pending_tries']} tries); last: {why}")
+        write_result(adir, res)
+        return True  # settled: the caller goes on to the finish
+    write_result(adir, res)
+    att = store.read_json(adir / "attempt.json", {})
+    log(f"{att.get('name')}/{att.get('attempt_id')}: {why}; delivery stays pending")
+    return False
 
 
 def _try_deliver(client, adir):
@@ -306,6 +346,8 @@ CLERK_OUTCOME_NOTE = {
     "pushed_deploy_missing": "pushed, but the deploy result is missing (coordinator decides)",
     "deploy_unclear": "pushed, deploy state unclear (repository stays locked; coordinator decides)",
     "deploy_failed": "pushed, deploy failed (repository stays locked; coordinator decides)",
+    "deploy_undeclared": "pushed, and a deploy was reported that the intent did not declare"
+                         " (repository stays locked; coordinator decides)",
 }
 
 

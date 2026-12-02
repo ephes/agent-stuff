@@ -212,6 +212,8 @@ def classify_integration(intent, integrated, pushed):
     if target == "none":
         if deploy in (None, "none"):
             return "merged"
+        if deploy == "ok":
+            return "deploy_undeclared"  # a deploy the intent did not declare: coordinator checks
     elif deploy == "ok":
         return "merged"
     if deploy is None or deploy == "none":

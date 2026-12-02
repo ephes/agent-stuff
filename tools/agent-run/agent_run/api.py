@@ -28,6 +28,8 @@ class ApiError(Exception):
     def __init__(self, status, body):
         self.status, self.body = status, body
         detail = body.get("error") or body.get("detail") if isinstance(body, dict) else body
+        if isinstance(body, dict) and body.get("details"):
+            detail = f"{detail} {json.dumps(body['details'], sort_keys=True)[:500]}"
         super().__init__(f"HTTP {status}: {detail}")
 
 
