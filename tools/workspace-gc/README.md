@@ -312,7 +312,11 @@ top-level directories under the roots and their approximate size.
 The Studio runs `workspace-gc report --apply --out-dir
 ~/.local/state/workspace-gc --work-item workspace-gc-report --lock-wait 600`
 every day at 08:00, 14:00 and 20:00 (LaunchAgent `de.wersdoerfer.workspace-gc`,
-managed in the owner's dotfiles). `--lock-wait 600` is the `report` default
+managed in the owner's dotfiles). Atlas runs the same job since 2026-12-02
+(its `atlas-run.sh` merge clerks left hundreds of `ws-merge-*` folders there),
+with the work item `workspace-gc-report-atlas` so the two hosts do not
+overwrite each other's summary; a run missed while atlas sleeps follows on
+wake. `--lock-wait 600` is the `report` default
 now; the job passes it explicitly because it runs whatever
 `~/projects/agent-stuff` has checked out, which may predate that default.
 Daily, because a class D checkout becomes class A once it has been idle for 48

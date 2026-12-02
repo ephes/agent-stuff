@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: the scheduled job also runs on atlas (2026-12-02, dotfiles
+  LaunchAgent), reporting to the work item `workspace-gc-report-atlas`.
+
 - Reject nonfinite or negative `--step-timeout`, `--max-runtime` and
   `--lending-ttl` values before reading any sources. Keep zero as the way to
   disable the step and run limits or walk for borrowed objects on every
