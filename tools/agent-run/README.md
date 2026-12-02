@@ -5,8 +5,10 @@ atlas. The work app (work-ledger, `docs/runs-api.md`) holds every run record; th
 starts, watches and reports. Python 3 stdlib only. Plan: ops-meta
 `reviews/coord-state-work-app-plan-2026-12-02.md` (v6), §§ 3.3, 3.5–3.7, checklists 7, 7.1, 7.2.
 
-Status: built and tested (Phase 2), **not in operation**. The old file-based runners in
-`~/workspaces/ws-work-planning/coordination` stay authoritative until the cutover (Phase 3).
+Status: built and tested (Phase 2), **not in operation**. End-to-end tested on studio and atlas
+against a local work app at work-ledger `5927c23` (`tests/e2e_local.py`, real `claude -p` probe
+included). The old file-based runners in `~/workspaces/ws-work-planning/coordination` stay
+authoritative until the cutover (Phase 3).
 
 ```sh
 A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
@@ -14,7 +16,7 @@ $A <name>                 # one attempt of a queued run (same as: $A run <name>)
 $A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
 $A schedule               # planner tick, only on the scheduler_host (every minute)
 $A plan-round scout250    # one implement run per repo of a finished scout run (--dry-run)
-$A resync                 # after a work-app restore (runbook in work-ledger)
+$A resync                 # after a work-app restore, while dispatch is paused (work-ledger docs/runs-restore.md)
 $A gc                     # attempt dirs 14 days after the confirmed finish
 $A status [name]          # local attempts
 $A check-secrets <paths>  # the secret check (exit 1 on a finding; kind and line, never the value)
@@ -140,7 +142,8 @@ the brief tells the clerk what is already pushed.
   empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
   starts queued runs the scheduler assigned to this host.
-- `resync`: for each local attempt of the last 14 days that the server had started, sends the run
+- `resync` (only in the restore window: the work app refuses it with 409 unless dispatch is paused,
+  see work-ledger `docs/runs-restore.md`): for each local attempt of the last 14 days that the server had started, sends the run
   (the run record of the start answer; the server compares only kind and item of a run it still
   has) and the attempt (`running` or `starting`) to `/api/runs/resync`. The answer is
   `{"run", "attempt"}` (201 recreated, 200 the attempt the app already has). When it shows the
