@@ -142,7 +142,18 @@ work flag list
 ```
 
 `dispatch_paused` stays unset (set it only to hold all starts). `account_override` is set by step 4
-when the old `account.main` was still running; check its `expires_at`.
+when the old `account.main` was still running; check its `expires_at`. Since 2026-12-03
+`katharina/account.main` holds 2099 (everything on the main account), so step 4 sets
+`account_override=claude` until 2099. That would also pin scouts and reviews to Claude and keep
+Codex out of them; the host pools already leave `claude-katharina` out, so clear it:
+
+```bash
+work flag clear account_override
+work flag list    # no account_override
+```
+
+A later replay of step 4 sets it again: repeat the clear after every replay, and check
+`work flag list` once more before step 8.
 
 ## 6. Flip the readers and enable the LaunchAgents
 

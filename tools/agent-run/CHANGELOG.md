@@ -5,7 +5,8 @@
 - The main Claude account (`claude` pool) takes a long-lived token from
   `~/.config/claude-main/oauth-token` where readable, like `claude-katharina` does, so unattended
   runs on atlas do not depend on an expiring interactive sign-in. The `claude-katharina` account is
-  no longer used (owner, 2026-12-03); the work app's host pools offer only `claude` and `codex`.
+  no longer used (owner, 2026-12-03); the work app's host pools offer only `claude` and `codex`. `CUTOVER.md` clears the `account_override` the import takes over
+  from `katharina/account.main` (2099 since 2026-12-03), so Codex keeps scouts and reviews.
 - Tests: the Telegram-bot-token fixture is built at runtime instead of one literal (GitHub secret
   scanning flagged the synthetic value on 2026-12-02; it was never a real token; the alert is closed as "used in tests"). The coordination test gate now scans
   every tracked file: no secret-shaped literal or file name outside `tests/`, and no Telegram
