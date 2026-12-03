@@ -71,10 +71,14 @@ exactly that.
 
 - **Claude** (`claude`, `claude-katharina`): `claude -p --permission-mode auto --model <m>
   [--effort <e>]`, brief on stdin, cwd `~/workspaces`, absolute nice 5, `claude auth status`
-  must report a login (else exit 3, reservation released). `claude-katharina` sets
-  `CLAUDE_CONFIG_DIR=~/.claude-katharina`; where `~/.config/claude-katharina/oauth-token` is
-  readable (atlas), its token is exported and a PATH shim in the attempt directory lets nested
-  `claude` calls (reviews) read it from the file. The headless runner note is appended.
+  must report a login (else exit 3, reservation released). `claude` is the owner's main account
+  (default `~/.claude`, `CLAUDE_CONFIG_DIR` unset; the only Claude pool in use since 2026-12-03);
+  `claude-katharina` sets `CLAUDE_CONFIG_DIR=~/.claude-katharina`. Where the pool's long-lived
+  token file is readable (`~/.config/claude-main/oauth-token` or
+  `~/.config/claude-katharina/oauth-token`, from `claude setup-token`, mode 600), its token is
+  exported and a PATH shim in the attempt directory lets nested `claude` calls (reviews) read it
+  from the file; without it the keychain login is used, which expires after a few days on a
+  headless host. The headless runner note is appended.
 - **Codex** (`codex`): `codex-quota-guard` runs directly before the process start (any refusal,
   e.g. exit 3: nothing starts, reservation released), then `codex exec --skip-git-repo-check -m
   <gpt-6.2-sol|gpt-6.2-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
@@ -272,7 +276,7 @@ with fake `claude`/`codex` binaries and local bare git remotes.
 instance of the work app started from a work-ledger checkout (SQLite in a scratch directory under
 `$TMPDIR`, a free loopback port, seeded pools, item and tokens; never the live app): a worker run
 create → start → running → finish → ack (`--real-claude`: a one-line `claude -p` on the
-`claude-katharina` pool), a Codex-style implementation run with handoff bundle, the `schedule`
+main `claude` pool, with `~/.config/claude-main/oauth-token` where present), a Codex-style implementation run with handoff bundle, the `schedule`
 tick creating and spawning its clerk, a scripted clerk that fetches the bundle the runner
 downloaded from the work app, records intent, pushes and reports `integrated` (parent → merged),
 and a worker whose result is spooled while the app is stopped and delivered once after the

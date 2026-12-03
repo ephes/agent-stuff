@@ -8,7 +8,7 @@ fresh scratch directory, port 127.0.0.1:<free>), seeds three usage pools with sy
 an item and two tokens (coordinator; runner+scheduler), and then drives the real `agent-run` CLI:
 
 1. worker run: create -> start -> running -> heartbeat -> finish -> ack (attempt-exact). With
-   --real-claude the worker is a real `claude -p` on the claude-katharina pool (a one-line answer,
+   --real-claude the worker is a real `claude -p` on the main `claude` pool (a one-line answer,
    effort low): the host probe of plan Phase 2. Otherwise a fake binary.
 2. Codex-style handoff: an implement run on the codex pool (fake `codex` binary, real
    codex-quota-guard) commits on impl/<job> in a clone of a local bare remote; the runner bundles,
@@ -156,7 +156,7 @@ class E2E:
         brief = ("Reply with exactly the text `agent-run e2e probe ok` and nothing else. Do not use"
                  " any tools.\n") if self.real_claude else "FAKE: sleep 3\n"
         self.coord.create_run({"name": "e2e-worker", "kind": "worker", "item": "e2e-item",
-                               "integrates": False, "brief": brief, "account": "claude-katharina",
+                               "integrates": False, "brief": brief, "account": "claude",
                                "model": "claude-opus-5-5", "effort": "low"})
         r = self.agent_run("e2e-worker")
         run = self.run("e2e-worker")
@@ -245,7 +245,7 @@ class E2E:
     def outage(self):
         self.coord.create_run({"name": "e2e-outage", "kind": "worker", "item": "e2e-item",
                                "integrates": False, "brief": "FAKE: sleep 15\n",
-                               "account": "claude-katharina", "model": "claude-opus-5-5",
+                               "account": "claude", "model": "claude-opus-5-5",
                                "effort": "low"})
         p = subprocess.Popen([sys.executable, str(BIN), "e2e-outage"],
                              env=self.env(AGENT_RUN_CLAUDE=str(FAKE)),

@@ -148,28 +148,39 @@ def compose_brief(run, provider, ws, logs, clerk=None):
     return "".join(parts)
 
 
+# Per Claude pool: config dir (None = the default ~/.claude) and the long-lived token file
+# (`claude setup-token`, stored by the owner with mode 600) used where it is readable.
+CLAUDE_POOLS = {
+    "claude": (None, ".config/claude-main/oauth-token"),  # the owner's main account
+    "claude-katharina": (".claude-katharina", ".config/claude-katharina/oauth-token"),
+}
+
+
 def claude_env(pool, adir, env):
     env = dict(env)
-    if pool == "claude":  # the owner's main account
-        env.pop("CLAUDE_CONFIG_DIR", None)
-        env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-        return env
+    env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     home = Path(env.get("HOME", "~")).expanduser()
-    env["CLAUDE_CONFIG_DIR"] = str(home / ".claude-katharina")
-    tokf = home / ".config/claude-katharina/oauth-token"
+    cfg, tok = CLAUDE_POOLS.get(pool, CLAUDE_POOLS["claude-katharina"])
+    if cfg is None:
+        env.pop("CLAUDE_CONFIG_DIR", None)
+    else:
+        env["CLAUDE_CONFIG_DIR"] = str(home / cfg)
+    tokf = home / tok
     if os.access(tokf, os.R_OK):
-        # Headless hosts (atlas over ssh) cannot read the login keychain: a long-lived token,
-        # stored by the owner (mode 600), stands in for it. Nested `claude` calls (reviews) get it
-        # through a PATH shim that reads the file at call time (the value is never written here).
+        # Headless hosts (atlas over ssh) cannot read the login keychain, and an interactive
+        # sign-in expires after a few days: a long-lived token stands in for it. Nested `claude`
+        # calls (reviews) get it through a PATH shim that reads the file at call time (the value
+        # is never written here).
         env["CLAUDE_CODE_OAUTH_TOKEN"] = tokf.read_text().strip()
         real = shutil.which(env.get("AGENT_RUN_CLAUDE", "claude"), path=env.get("PATH"))
         shim = Path(adir) / "shim"
         shim.mkdir(mode=0o700, exist_ok=True)
+        cfg_line = ("unset CLAUDE_CONFIG_DIR\n" if cfg is None
+                    else f'export CLAUDE_CONFIG_DIR="${{CLAUDE_CONFIG_DIR:-$HOME/{cfg}}}"\n')
         (shim / "claude").write_text(
-            "#!/bin/bash\n"
-            'export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude-katharina}"\n'
-            f'export CLAUDE_CODE_OAUTH_TOKEN="$(tr -d "[:space:]" < "{tokf}")"\n'
-            f'exec "{real}" "$@"\n')
+            "#!/bin/bash\n" + cfg_line
+            + f'export CLAUDE_CODE_OAUTH_TOKEN="$(tr -d "[:space:]" < "{tokf}")"\n'
+            + f'exec "{real}" "$@"\n')
         os.chmod(shim / "claude", 0o700)
         env["PATH"] = f"{shim}:{env.get('PATH', '')}"
     return env
