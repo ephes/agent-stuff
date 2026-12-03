@@ -354,8 +354,22 @@ class RunTests(Base):
         self.assertEqual("tok-value-123", env["CLAUDE_CODE_OAUTH_TOKEN"])
         self.assertTrue(env["PATH"].startswith(str(adir / "shim")))
         self.assertNotIn("tok-value-123", (adir / "shim" / "claude").read_text())
-        main = launch.claude_env("claude", adir, dict(env, CLAUDE_CONFIG_DIR="x"))
+        main = launch.claude_env("claude", adir, dict(env, CLAUDE_CONFIG_DIR="x", HOME=str(home)))
         self.assertNotIn("CLAUDE_CONFIG_DIR", main)
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", main)  # no main token file: keychain login
+
+    def test_main_account_token_shim(self):
+        home = self.tmp / "home"
+        tokf = home / ".config/claude-main/oauth-token"
+        tokf.parent.mkdir(parents=True)
+        tokf.write_text("main-tok-456\n")
+        adir = store.attempt_dir("y", "1" * 8 + "-0000-4000-8000-" + "0" * 12)
+        env = launch.claude_env("claude", adir, dict(os.environ, HOME=str(home), CLAUDE_CONFIG_DIR="x"))
+        self.assertEqual("main-tok-456", env["CLAUDE_CODE_OAUTH_TOKEN"])
+        self.assertNotIn("CLAUDE_CONFIG_DIR", env)
+        shim = (adir / "shim" / "claude").read_text()
+        self.assertIn("unset CLAUDE_CONFIG_DIR", shim)
+        self.assertNotIn("main-tok-456", shim)
 
 
 class DeliverTests(Base):
