@@ -173,7 +173,20 @@ class RunTests(unittest.TestCase):
         self.assertEqual([i["slug"] for i in result["new_items"]], [f"obs-{TODAY}-1", f"obs-{TODAY}-2"])
         self.assertIn("2 neue Auffälligkeiten", result["message"])
         self.assertIn(f"• obs-{TODAY}-1 [medium]", result["message"])
-        self.assertEqual(result["detail"], "2 new, 1 known, 2 dropped, 0 ledger writes failed or undecided")
+        # The bad slug is lost and counted by severity; "old-thing" exists and is not lost.
+        self.assertTrue(result["message"].endswith("\n⚠️ 1 Befund verworfen [1 medium], Titel und Grund im Lauf-Bericht"))
+        self.assertEqual(ot.digest_safe({**result, "format": 2})["message"], result["message"])
+        self.assertEqual(
+            result["detail"],
+            "2 new, 1 known, 2 dropped, 0 ledger writes failed or undecided; dropped: "
+            "[medium] fractal: vault-Messwerte fehlen (slug exists); [medium] fractal: vault-Messwerte fehlen (bad slug)",
+        )
+        report = json.loads(next((self.root / "state/runs").glob(f"{TODAY}-*.json")).read_text())
+        self.assertEqual(
+            [(d["slug"], d["severity"], d["reason"]) for d in report["dropped"]],
+            [("obs-old-thing", "medium", "slug exists (an item the model should have counted as known)"),
+             ("(bad slug)", "medium", "bad slug")],
+        )  # fmt: skip
 
         # A rerun the same day neither creates nor announces them again.
         self.assertEqual(self.run_with(stubs), 0)
@@ -472,23 +485,99 @@ class UnitTests(unittest.TestCase):
         )
         self.assertEqual(accepted[0]["summary"], "Kontakt <mail> x y")
 
-    def test_secret_shaped_slugs_and_projects_are_dropped(self) -> None:
+    def test_secret_shaped_projects_are_dropped_and_secret_shaped_slugs_replaced(self) -> None:
         answer = {"findings": [finding("ab12cd34ef56gh78ij90kl12mn34"), finding("ok-slug", project="ab12cd34ef56gh78ij90kl12mn"),
                                finding("leaked-password-hunter2")]}  # fmt: skip
         accepted, dropped = ot.valid_findings(answer, set())
-        self.assertEqual(accepted, [])
-        self.assertEqual(len(dropped), 3)
+        slugs = [f["slug"] for f in accepted]
+        self.assertEqual(len(slugs), 2)
+        self.assertRegex(slugs[0], r"^obs-finding-[0-9a-f]{10}$")
+        self.assertRegex(slugs[1], r"^obs-leaked-cred-[0-9a-f]{6}$")  # the value after the word goes too
+        self.assertEqual([(d["slug"], d["reason"]) for d in dropped], [("obs-ok-slug", "bad project")])
 
     def test_slugs_with_mixed_words_pass_and_key_shaped_slugs_do_not(self) -> None:
         # Dropped on five runs (23.-28.11.2026) as "bad slug": ``fail2ban`` read as part of a key.
         for slug in ("heis-fail2ban-own-hostname", "heis-fail2ban-hostname-unresolved", "obs-ipv6-http2-backup-stalls",
                      "heis-postgres16-debian12-upgrade"):
             self.assertTrue(ot.slug_ok(slug), slug)
+            self.assertEqual(ot.neutral_slug(slug), slug.removeprefix("obs-"))
         for slug in ("ab12cd34ef56gh78ij90kl12mn34", "heis-deadbeef1234-leak", "a1b2-c3d4-e5f6-thing",
                      "leaked-password-hunter2", "heis-apikey-in-log"):  # fmt: skip
             self.assertFalse(ot.slug_ok(slug), slug)
         accepted, dropped = ot.valid_findings({"findings": [finding("heis-fail2ban-own-hostname")]}, set())
         self.assertEqual(([f["slug"] for f in accepted], dropped), (["obs-heis-fail2ban-own-hostname"], []))
+
+    def test_a_slug_naming_a_credential_is_replaced_not_dropped(self) -> None:
+        # Dropped on 03.12.2026 as "bad slug" (run report 2026-12-03-073002-79492.json): a high
+        # finding whose slug held the whole word ``key``.
+        verfuerth = finding("verfuerth-ssh-login-without-key", severity="high", project="ops-control",
+                            title="verfuerth: SSH nimmt Anmeldung ohne Schlüssel an, Cron-Mails gehen verloren")  # fmt: skip
+        accepted, dropped = ot.valid_findings({"findings": [verfuerth]}, set())
+        self.assertEqual(dropped, [])
+        self.assertRegex(accepted[0]["slug"], r"^obs-verfuerth-ssh-login-without-cred-[0-9a-f]{6}$")
+        self.assertEqual((accepted[0]["severity"], accepted[0]["title"]), ("high", verfuerth["title"]))
+        # Deterministic (reruns deduplicate), and a known hint still counts as known.
+        again, dropped = ot.valid_findings({"findings": [verfuerth]}, {accepted[0]["slug"]})
+        self.assertEqual((again, [d["reason"].split(" (")[0] for d in dropped]), ([], ["slug exists"]))
+        cases = ("verfuerth-ssh-login-without-key", "leaked-password-hunter2", "heis-apikey-in-log", "key",
+                 "obs-session-leak", "bypass-website", "ab12cd34ef56gh78ij90kl12mn34", "a1b2-c3d4-e5f6-thing",
+                 "token-" + "a" * 35, "heis-deadbeef1234-leak", "x-key", "x-token")  # fmt: skip
+        results = [ot.neutral_slug(slug) for slug in cases]
+        for slug, neutral in zip(cases, results, strict=True):
+            self.assertIsNotNone(neutral, slug)
+            self.assertTrue(ot.slug_ok(neutral) and ot.SLUG.fullmatch(neutral), (slug, neutral))
+            self.assertEqual(ot.neutral_slug(slug), neutral)
+            for gone in ("password", "hunter2", "apikey", "session", "token", "deadbeef1234", "website"):
+                self.assertNotIn(gone, neutral, slug)
+        self.assertEqual(len(set(results)), len(results))  # "x-key" and "x-token" do not meet
+        # Residual (documented): pieces before the word stay; the hint is local (day file, run report).
+        self.assertRegex(ot.neutral_slug("hunter2-password"), r"^hunter2-cred-[0-9a-f]{6}$")
+        for bad in ("Bad Slug", "nl\n", "x" * 60, "", "ab"):
+            self.assertIsNone(ot.neutral_slug(bad), bad)
+        # One prefix only is removed: ``obs-obs-ab`` stays, and no replacement is over 41 characters.
+        self.assertEqual(ot.neutral_slug("obs-obs-ab"), "obs-ab")
+        self.assertLessEqual(len(ot.neutral_slug("obs-" + "a" * 33 + "-key")), 41)
+        self.assertTrue(ot.SLUG.fullmatch(ot.neutral_slug("obs-" + "a" * 33 + "-key")))
+        doubled = ot.neutral_slug("obs-obs-" + "a" * 29 + "-key")  # 45 characters as pieces + cred + hash
+        self.assertTrue(len(doubled) <= 41 and ot.SLUG.fullmatch(doubled), doubled)
+
+    def test_a_replaced_slug_keeps_its_own_identity(self) -> None:
+        # An item that has the model's own slug is still known; the raw slug is not stored.
+        _accepted, dropped = ot.valid_findings({"findings": [finding("ops-token")]}, {"obs-ops-token"})
+        self.assertEqual([d["reason"].split(" (")[0] for d in dropped], ["slug exists"])
+        # A model slug that happens to equal another finding's replacement does not suppress it.
+        neutral = ot.neutral_slug("disk-token")
+        accepted, dropped = ot.valid_findings(
+            {"findings": [finding("disk-token"), finding(neutral, severity="high"), finding("disk-token")]}, set()
+        )
+        self.assertEqual([f["severity"] for f in accepted], ["medium", "high"])
+        self.assertEqual([d["reason"].split(" (")[0] for d in dropped], ["slug exists"])  # the repeat
+
+    def test_dropped_findings_carry_title_and_severity(self) -> None:
+        answer = {"findings": [finding("ok-one", severity="urgent"), finding("Bad Slug", severity="high", title="t1"),
+                               finding("ok-two", project="Bad Project", severity="low", title="t2")]}  # fmt: skip
+        _accepted, dropped = ot.valid_findings(answer, set())
+        self.assertEqual(
+            [(d["title"], d["severity"], d["reason"]) for d in dropped],
+            [("fractal: vault-Messwerte fehlen", "unknown", "bad severity"), ("t1", "high", "bad slug"),
+             ("t2", "low", "bad project")],
+        )  # fmt: skip
+        # Most severe first, cut to fit, the rest counted.
+        self.assertEqual(ot.dropped_note(dropped, 300),
+                         "[high] t1 (bad slug); [low] t2 (bad project); [unknown] fractal: vault-Messwerte fehlen (bad severity)")
+        short = ot.dropped_note(dropped, 60)
+        self.assertEqual(short, "[high] t1 (bad slug); +2 more in the run report")
+        many = [ot.dropped_entry("obs-x", "y" * 200, "medium", "bad project") for _ in range(9)]
+        self.assertEqual(len(many[0]["title"]), 120)
+        for room in (0, 10, 40, 100, 233):
+            self.assertLessEqual(len(ot.dropped_note(many, room)), room)
+        message = ot.digest("2026-12-03", [], [], 0, dropped)
+        self.assertEqual(message, "🔎 Obs-Triage 03.12.2026: 0 neue Auffälligkeiten\n"
+                                  "⚠️ 3 Befunde verworfen [1 high, 1 low, 1 unknown], Titel und Grund im Lauf-Bericht")
+        self.assertNotIn("t1", message)  # no model text reaches Telegram
+        self.assertEqual(ot.digest_safe({"date": "d", "format": 2, "message": message})["message"], message)
+        forged = "⚠️ 1 Befund verworfen [1 high: hunter2], Titel und Grund im Lauf-Bericht"
+        self.assertIn("Nachricht verworfen", ot.digest_safe({"date": "d", "format": 2, "message": forged})["message"])
 
     def test_valid_findings_rules(self) -> None:
         answer = {"findings": [finding("thing-1"), finding("x" * 60), finding("ok-one", title=""), finding("nl\n")]}
@@ -740,7 +829,9 @@ class InterruptionTests(unittest.TestCase):
     def test_a_stop_after_the_ledger_write_keeps_quota_and_digest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            stubs = Stubs(root, answer={"findings": [finding("one-thing"), finding("two-thing")], "known": [], "note": ""})
+            stubs = Stubs(root, answer={"findings": [finding("one-thing"), finding("two-thing"),
+                                                     finding("Bad Slug", severity="high", title="lost")],
+                                        "known": [], "note": ""})  # fmt: skip
             calls = {"n": 0}
 
             def stop_after_first(finding_: dict[str, str], today: str) -> bool:
@@ -756,6 +847,9 @@ class InterruptionTests(unittest.TestCase):
             outbox = json.loads((root / "state/undelivered.json").read_text())
             self.assertEqual(outbox[0]["status"], "failed")  # never claims what it did not confirm
             self.assertEqual(outbox[0]["message"].count("nicht (sicher) angelegt"), 2)
+            self.assertIn("⚠️ 1 Befund verworfen [1 high]", outbox[0]["message"])
+            self.assertEqual(outbox[0]["detail"],
+                             "interrupted before the ledger writes were confirmed; dropped: [high] lost (bad slug)")
             day = json.loads((root / f"state/days/{TODAY}.json").read_text())
             self.assertEqual(day["attempted"], [f"obs-{TODAY}-1", f"obs-{TODAY}-2"])
             self.assertEqual(day["hints"], ["obs-one-thing", "obs-two-thing"])
@@ -775,6 +869,36 @@ class InterruptionTests(unittest.TestCase):
                 self.assertEqual(ot.main(["run"]), 0)
             self.assertEqual([i["slug"] for i in stubs.delivered()["new_items"]], [f"obs-{TODAY}-1"])  # 2 is taken
 
+    def test_the_dropped_verfuerth_finding_is_filed_once(self) -> None:
+        # 03.12.2026: "2 new, 18 known, 1 dropped"; the high finding never reached the ledger.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            verfuerth = finding("verfuerth-ssh-login-without-key", severity="high", project="ops-control",
+                                title="verfuerth: SSH nimmt Anmeldung ohne Schlüssel an, Cron-Mails gehen verloren")  # fmt: skip
+            stubs = Stubs(root, answer={"findings": [verfuerth, finding("Bad Slug", severity="low")], "known": [], "note": ""})
+            env = {**stubs.env, "QUEUED": "1", "DELIVER_EXIT": "0"}
+            with mock.patch.dict(os.environ, env), mock.patch.object(ot, "launchd_jobs", return_value=[]), \
+                    mock.patch.object(ot, "log") as log:  # fmt: skip
+                self.assertEqual(ot.main(["run"]), 0)
+                result = stubs.delivered()
+                self.assertEqual(result["new_items"], [{"slug": f"obs-{TODAY}-1", "title": verfuerth["title"]}])
+                self.assertEqual(result["message"].split("\n")[1:], [
+                    f"• ‼️ obs-{TODAY}-1 [high]",
+                    "⚠️ 1 Befund verworfen [1 low], Titel und Grund im Lauf-Bericht",
+                ])  # fmt: skip
+                self.assertTrue(result["detail"].endswith("; dropped: [low] fractal: vault-Messwerte fehlen (bad slug)"))
+                upserts = (root / "upserts.log").read_text().split("\n")
+                self.assertNotIn("verfuerth-ssh-login-without-key", "\n".join(upserts))
+                day = json.loads((root / f"state/days/{TODAY}.json").read_text())
+                self.assertRegex(day["hints"][0], r"^obs-verfuerth-ssh-login-without-cred-[0-9a-f]{6}$")
+                # A rerun the same day does not file it again.
+                self.assertEqual(ot.main(["run"]), 0)
+            self.assertEqual((root / "upserts.log").read_text().split("\n").count("upsert"), 1)
+            # The log has counts only; the titles of dropped findings stay in the result and report.
+            logged = "\n".join(str(c.args[0]) for c in log.call_args_list)
+            self.assertIn("1 new, 0 known, 1 dropped", logged)
+            self.assertNotIn("vault-Messwerte", logged)
+
     def test_an_item_created_meanwhile_is_not_overwritten(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -784,6 +908,9 @@ class InterruptionTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env), mock.patch.object(ot, "launchd_jobs", return_value=[]):
                 self.assertEqual(ot.main(["run"]), 0)
             self.assertFalse((root / "upserts.log").exists())
+            result = stubs.delivered()
+            self.assertIn("⚠️ 1 Befund verworfen [1 medium], Titel und Grund im Lauf-Bericht", result["message"])
+            self.assertIn("(created meanwhile by another writer; not overwritten)", result["detail"])
 
 
 if __name__ == "__main__":
