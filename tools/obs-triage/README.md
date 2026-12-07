@@ -98,8 +98,9 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    equal the replacement is not suppressed. A replaced slug is never stored as
    a hint (the day file keeps the replacement; the raw slug stays only in the
    run report's model answer). Residual: on a later run of the same day, a
-   model slug that literally equals a stored replacement (which includes a
-   hash the model never sees) is dropped as "slug exists". Title
+   model slug that equals a stored replacement, with or without the `obs-`
+   prefix (the replacement includes a hash the model never sees), is dropped
+   as "slug exists". Title
    at most 120 and summary at most 600 characters). Each text field (the
    first 4,000 characters are looked at) is withheld whole, replaced by a
    pointer to the local run report, when
