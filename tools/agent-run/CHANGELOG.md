@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fix: a run's effort reaches the worker. The work app's start answer carried the reservation's
+  pool defaults in `dispatch` (worker effort empty), so every Claude worker logged `effort=-` and
+  ran with the `claude -p` default although the run was created with `--effort medium`. The runner
+  now takes an empty `dispatch` model or effort from the start answer's `attempt` (where the work
+  app records the run's own effort); a non-empty `dispatch` value still wins (reviews: `high`).
+  Codex runs had the same gap (`model_reasoning_effort` fell back to the brief header or
+  `medium`).
 - The main Claude account (`claude` pool) takes a long-lived token from
   `~/.config/claude-main/oauth-token` where readable, like `claude-katharina` does, so unattended
   runs on atlas do not depend on an expiring interactive sign-in. The `claude-katharina` account is

@@ -165,7 +165,9 @@ class Handler(BaseHTTPRequestHandler):
             parent["handoff_state"], parent["handoff_clerk"] = "integrating", run["name"]
         run["state"], run["current_attempt"] = "running", aid
         att = {"attempt_id": aid, "run": run["name"], "host": body["host"], "state": "starting",
-               "pool": st.dispatch["pool"], "provider": st.dispatch["provider"], "result": None}
+               "pool": st.dispatch["pool"], "provider": st.dispatch["provider"],
+               "model": run.get("model") or st.dispatch.get("model", ""),
+               "effort": run.get("effort") or st.dispatch.get("effort", ""), "result": None}
         answer = {"status": "started", "launch": st.launch, "run": dict(run), "attempt": dict(att),
                   "dispatch": dict(st.dispatch),
                   "review": dict(st.review) if run["kind"] == "clerk" else None,

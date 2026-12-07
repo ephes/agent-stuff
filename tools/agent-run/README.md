@@ -67,7 +67,10 @@ before the start; 75 lock held or start blocked; 78 local precheck failed.
 ### Launch (as `katharina/run.sh` and `codex/run.sh` did)
 
 The work app chooses pool, account, model and effort at `start` (`dispatch`); the runner uses
-exactly that.
+exactly that. An empty `dispatch` model or effort is taken from the start answer's `attempt` (the
+run's own `--model`/`--effort`; the reservation behind `dispatch` leaves a worker's effort empty).
+The start log line names what was used, e.g. `claude pool=claude model=claude-opus-5-5
+effort=medium`; `effort=-` means no `--effort` was passed (the provider's default).
 
 - **Claude** (`claude`, `claude-katharina`): `claude -p --permission-mode auto --model <m>
   [--effort <e>]`, brief on stdin, cwd `~/workspaces`, absolute nice 5, `claude auth status`
