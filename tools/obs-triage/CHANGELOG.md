@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- A finding whose slug names a credential word (`key`, `token`, `password`, ...)
+  or holds a key-shaped piece is no longer dropped as "bad slug": the slug, only
+  a local deduplication hint, is replaced by a neutral one (`neutral_slug`: the
+  pieces before the first offending one, `cred` and a short hash, e.g.
+  `verfuerth-ssh-login-without-cred-69cc7e`; else first piece and hash, else
+  `finding-<hash>`). On 03.12.2026 the high finding
+  `verfuerth-ssh-login-without-key` was dropped this way and never reached the
+  ledger. Only a slug of the wrong syntax still drops a finding.
+- Dropped findings are no longer just a count: the run report's `dropped`
+  lists slug, title, severity and reason per finding (it was a list of
+  `"<slug>: <reason>"` strings), the result's `detail` on macmini lists them
+  as `[severity] title (reason)` within its 300 characters, and the Telegram
+  digest gets a line counting them by severity (`⚠️ 1 Befund verworfen [1 high],
+  Titel und Grund im Lauf-Bericht`; no model text, so no titles). Findings
+  whose slug exists and those over the daily limit are not counted in that line.
+
 - `weekly` has a work-app mode for the coordination cutover (plan coord-state-work-app § 3.5):
   with `~/.config/coordination/source` = `workapp` (`OBS_TRIAGE_COORD_SOURCE` overrides) it creates
   the run `obs-weekly-<date>` (kind weekly, pool claude, item `obs-weekly`) with `work run create`

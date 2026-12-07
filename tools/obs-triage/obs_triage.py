@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -589,16 +590,25 @@ def clean_text(value: Any, withheld: str) -> str:
 
 def valid_findings(
     answer: dict[str, Any], existing: set[str], report: str = "the run report"
-) -> tuple[list[dict[str, str]], list[str]]:
-    """Findings fit for a new ledger item (slug gets the ``obs-`` prefix), and why the others were dropped.
-    ``report`` names the local run report, where a withheld text can be read in full."""
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Findings fit for a new ledger item (slug gets the ``obs-`` prefix), and the others as
+    ``dropped_entry`` records (slug, title, severity, reason).
+    ``report`` names the local run report, where a withheld text can be read in full.
+    A slug that names a credential or looks like a key is replaced (``neutral_slug``), never a
+    reason to drop the finding."""
 
-    accepted, dropped = [], []
+    accepted: list[dict[str, str]] = []
+    dropped: list[dict[str, str]] = []
     seen: set[str] = set()
     short_report = "/".join(report.split("/")[-2:])  # runs/<file>, short enough for a title
     for finding in answer.get("findings", []):
         raw_slug = str(finding.get("slug", ""))
-        slug = SLUG_PREFIX + raw_slug.removeprefix(SLUG_PREFIX)
+        bare = neutral_slug(raw_slug)
+        slug = SLUG_PREFIX + (bare or "")
+        # The model's own slug identifies the finding within the answer, and it is also looked up
+        # (never stored) among the items and hints: a replaced slug does not hide a known item.
+        raw_bare = raw_slug.removeprefix(SLUG_PREFIX)
+        known_forms = {slug, bare, raw_bare, SLUG_PREFIX + raw_bare}
         title = clean_text(finding.get("title"), f"Befund-Text zurückgehalten ({short_report})")
         summary = clean_text(
             finding.get("summary"),
@@ -607,30 +617,78 @@ def valid_findings(
         project = str(finding.get("project", "")).strip() or "ops-control"
         next_action = clean_text(finding.get("next_action"), f"Lauf-Bericht {report} lesen")[:300]
         evidence = clean_text(finding.get("evidence"), f"zurückgehalten, siehe Lauf-Bericht {report}")[:1200]
-        if not slug_ok(raw_slug):
-            dropped.append(f"{raw_slug[:60]!r}: bad slug")
-        elif slug in existing or raw_slug in existing or slug in seen:
-            dropped.append(f"{slug}: slug exists (an item the model should have counted as known)")
+        severity = str(finding.get("severity", ""))
+        reason = ""
+        if bare is None:
+            reason = "bad slug"
+        elif known_forms & existing or raw_bare in seen:
+            reason = "slug exists (an item the model should have counted as known)"
         elif not title or len(title) > 120 or not summary or len(summary) > MAX_SUMMARY:
-            dropped.append(f"{slug}: title or summary empty or too long")
+            reason = "title or summary empty or too long"
         elif not PROJECT.fullmatch(project) or names_credential(project) or looks_like_token(project):
-            dropped.append(f"{slug}: bad project")
-        elif str(finding.get("severity", "")) not in ("high", "medium", "low"):
-            dropped.append(f"{slug}: bad severity")
-        else:
-            seen.add(slug)
-            accepted.append(
-                {
-                    "slug": slug,
-                    "title": title,
-                    "summary": summary,
-                    "project": project,
-                    "severity": str(finding.get("severity", "")),
-                    "evidence": evidence,
-                    "next_action": next_action,
-                }
-            )
+            reason = "bad project"
+        elif severity not in SEVERITIES:
+            reason = "bad severity"
+        if reason:
+            # A bad slug is shown only when it is safe to show (the run report's answer has it anyway).
+            shown = slug if bare is not None else "(bad slug)"
+            dropped.append(dropped_entry(shown, title, severity, reason))
+            continue
+        seen.add(raw_bare)
+        accepted.append(
+            {
+                "slug": slug,
+                "title": title,
+                "summary": summary,
+                "project": project,
+                "severity": severity,
+                "evidence": evidence,
+                "next_action": next_action,
+            }
+        )
     return accepted, dropped
+
+
+SEVERITIES = ("high", "medium", "low")
+
+
+def dropped_entry(slug: str, title: str, severity: str, reason: str) -> dict[str, str]:
+    """A dropped finding for the run report and the result's ``detail``: its (checked) title, cut to
+    120 characters, and its severity, or ``unknown`` when the model gave none of the three."""
+
+    title = title if len(title) <= 120 else title[:119].rstrip() + "…"
+    return {
+        "slug": slug,
+        "title": title or "(ohne Titel)",
+        "severity": severity if severity in SEVERITIES else "unknown",
+        "reason": reason,
+    }
+
+
+def with_dropped(text: str, dropped: list[dict[str, str]]) -> str:
+    """A result ``detail``: ``text`` and, in what is left of ``MAX_DETAIL``, the dropped findings."""
+
+    note = dropped_note(dropped, MAX_DETAIL - len(text) - len("; dropped: ")) if dropped else ""
+    return f"{text}; dropped: {note}" if note else text
+
+
+def dropped_note(dropped: list[dict[str, str]], room: int) -> str:
+    """The dropped findings as ``[severity] title (reason)``, most severe first, in at most ``room``
+    characters; what does not fit is counted (``+N more in the run report``)."""
+
+    order = {severity: rank for rank, severity in enumerate(SEVERITIES)}
+    entries = sorted(dropped, key=lambda d: order.get(d["severity"], len(SEVERITIES)))
+    parts: list[str] = []
+    for index, entry in enumerate(entries):
+        title = entry["title"] if len(entry["title"]) <= 60 else entry["title"][:59].rstrip() + "…"
+        part = f"[{entry['severity']}] {title} ({entry['reason'].split(' (')[0]})"
+        left = len(entries) - index - 1
+        tail = f"; +{left} more in the run report" if left else ""
+        if len("; ".join([*parts, part])) + len(tail) > room:
+            more = f"+{len(entries) - index} more in the run report"
+            return "; ".join([*parts, more]) if len("; ".join([*parts, more])) <= room else ""
+        parts.append(part)
+    return "; ".join(parts)
 
 
 def item_exists(slug: str) -> bool | None:
@@ -674,16 +732,23 @@ def german_date(day: str) -> str:
 
 
 def digest(
-    today: str, created: list[dict[str, str]], unsure: list[dict[str, str]] | None = None, over_limit: int = 0
+    today: str,
+    created: list[dict[str, str]],
+    unsure: list[dict[str, str]] | None = None,
+    over_limit: int = 0,
+    rejected: list[dict[str, str]] | None = None,
 ) -> str:
-    """The Telegram text: new items, and findings whose ledger write failed or is undecided.
+    """The Telegram text: new items, findings whose ledger write failed or is undecided, and how many
+    findings were dropped (``rejected``) by severity.
 
     Telegram is a service outside the estate, so the digest carries no model text at all: only the
     item slugs (``obs-<date>-<n>``), the severity and fixed words.
-    Titles and evidence are in the ledger and the local run report."""
+    Titles and evidence are in the ledger and the local run report; the titles of dropped findings
+    in the result's ``detail`` on macmini and in the run report."""
 
     unsure = unsure or []
-    if not created and not unsure and not over_limit:
+    rejected = rejected or []
+    if not created and not unsure and not over_limit and not rejected:
         return ""
     noun = "neue Auffälligkeit" if len(created) == 1 else "neue Auffälligkeiten"
     lines = [f"🔎 Obs-Triage {german_date(today)}: {len(created)} {noun}"]
@@ -692,6 +757,11 @@ def digest(
     lines += [f"⚠️ nicht (sicher) angelegt: {f['slug']} [{f['severity']}]" for f in unsure]
     if over_limit:
         lines.append(f"⚠️ {over_limit} weitere Befunde nicht angelegt (Tageslimit), nur im Lauf-Bericht")
+    if rejected:
+        counts = [(sum(d["severity"] == s for d in rejected), s) for s in (*SEVERITIES, "unknown")]
+        by_severity = ", ".join(f"{n} {s}" for n, s in counts if n)
+        noun = "Befund" if len(rejected) == 1 else "Befunde"
+        lines.append(f"⚠️ {len(rejected)} {noun} verworfen [{by_severity}], Titel und Grund im Lauf-Bericht")
     return "\n".join(lines)
 
 
@@ -737,6 +807,7 @@ def read_json(path: Path, default: Any) -> Any:
 
 
 MAX_OUTBOX = 30
+MAX_DETAIL = 300  # what macmini keeps of a result's ``detail`` (obs_ctl.py parse_result)
 MAX_SLUG_NUMBER = 999
 OUTBOX_FORMAT = 2  # results whose item lines name tool-assigned slugs
 DAY_FORMAT = 2
@@ -772,6 +843,8 @@ _FIXED_LINES = re.compile(
     rf"|⚠️ Obs-Triage {_DATE}: Untersuchung nicht abgeschlossen"
     r"|⚠️ [0-9]{1,3} weitere Befunde nicht angelegt \(Tageslimit\), nur im Lauf-Bericht"
     r"|⚠️ Tageslimit erreicht: [0-9]{1,3} weitere Befunde nur im Lauf-Bericht"  # its earlier wording
+    r"|⚠️ [0-9]{1,3} Befunde? verworfen \[[0-9]{1,3} (?:high|medium|low|unknown)"
+    r"(?:, [0-9]{1,3} (?:high|medium|low|unknown)){0,3}\], Titel und Grund im Lauf-Bericht"
 )
 
 
@@ -790,9 +863,47 @@ def slug_ok(slug: str) -> bool:
     """The model's slug (a hint for deduplication, kept in the run report only): syntax, and neither
     the bare nor the ``obs-`` form names a credential or looks like a token."""
 
-    bare = slug.removeprefix(SLUG_PREFIX)
+    return bare_ok(slug.removeprefix(SLUG_PREFIX))
+
+
+def bare_ok(bare: str) -> bool:
+    """``slug_ok`` for a slug whose one ``obs-`` prefix is already removed (``obs-ab`` stays as it is)."""
+
     forms = (bare, SLUG_PREFIX + bare)
     return bool(SLUG.fullmatch(bare)) and not any(names_credential(f) or slug_looks_like_token(f) for f in forms)
+
+
+NEUTRAL_WORD = "cred"  # stands in for a credential word in a slug; not a credential word itself
+
+
+def neutral_slug(slug: str) -> str | None:
+    """The model's slug without the ``obs-`` prefix, made safe to keep: as it is when ``slug_ok``;
+    else the pieces (between hyphens) before the first one that names a credential or looks like a
+    key, then ``NEUTRAL_WORD`` and a short hash of the slug (``verfuerth-ssh-login-without-key`` →
+    ``verfuerth-ssh-login-without-cred-<6 hex>``): what follows such a word may be its value, so it
+    goes; the hash keeps two such slugs apart. Else (a word across pieces, an offending first piece,
+    too long) the first piece, if safe, and a longer hash (``bypass-<10 hex>``), else
+    ``finding-<10 hex>``. The same slug always gives the same result, so reruns of the day still
+    deduplicate. None only when the syntax is wrong (the finding is dropped)."""
+
+    bare = slug.removeprefix(SLUG_PREFIX)
+    if not SLUG.fullmatch(bare):
+        return None
+    if bare_ok(bare):
+        return bare
+    digest_hex = hashlib.sha256(bare.encode()).hexdigest()
+    pieces = bare.split("-")
+    offending = [names_credential(p) or slug_looks_like_token(p) for p in pieces]
+    first = offending.index(True) if True in offending else len(pieces)
+    candidates = [f"finding-{digest_hex[:10]}"]
+    if first > 0:
+        candidates.insert(0, f"{pieces[0]}-{digest_hex[:10]}")
+        if first < len(pieces):
+            candidates.insert(0, "-".join([*pieces[:first], NEUTRAL_WORD, digest_hex[:6]]))
+    for candidate in candidates:
+        if bare_ok(candidate):
+            return candidate
+    return None  # not reached: ``finding-<hex>`` holds no credential word and no key-shaped piece
 
 
 def digest_safe(item: dict[str, Any]) -> dict[str, Any]:
@@ -887,6 +998,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "id": f"{today}-{time.time_ns()}-{os.getpid()}",
     }  # fmt: skip
     report: dict[str, Any] = {"date": today}
+    logged = ""  # the detail as logged, when it differs from the result's
     day_path = state / "days" / f"{today}.json"
     stamp = datetime.fromtimestamp(now).strftime("%H%M%S")
     run_id = f"{today}-{stamp}-{os.getpid()}"
@@ -920,9 +1032,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             findings, dropped = valid_findings(
                 answer, {item["slug"] for item in items} | set(hints), f"studio:{state / 'runs' / report_name}"
             )
+            # Dropped by the checks (or later as created meanwhile): counted in the digest by severity.
+            # A slug that exists is not lost (the item, or today's earlier write, has the finding).
+            rejected = [d for d in dropped if not d["reason"].startswith("slug exists")]
             room = max(0, MAX_NEW_ITEMS - len(done_today))
             over_limit = len(findings[room:])
-            dropped += [f"{f['slug']}: daily limit of {MAX_NEW_ITEMS} reached" for f in findings[room:]]
+            dropped += [dropped_entry(f["slug"], f["title"], f["severity"], f"daily limit of {MAX_NEW_ITEMS} reached")
+                        for f in findings[room:]]  # fmt: skip
             findings = findings[:room]
             # Item slugs come from the date and a number, never from model text: the slug is the one
             # identifier the Telegram digest names. The model's slug stays a hint in the run report.
@@ -938,7 +1054,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 finding["slug"] = f"{SLUG_PREFIX}{today}-{number}"
                 taken.add(finding["slug"])
             numbered = [f for f in findings if "hint" in f]
-            dropped += [f"{f['slug']}: no slug number left (1..{MAX_SLUG_NUMBER} all taken)"
+            dropped += [dropped_entry(f["slug"], f["title"], f["severity"], f"no slug number left (1..{MAX_SLUG_NUMBER} all taken)")
                         for f in findings if "hint" not in f]  # fmt: skip
             over_limit += len(findings) - len(numbered)
             findings = numbered
@@ -957,8 +1073,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 done_today += [f["slug"] for f in findings]
                 write_atomic(day_path, json.dumps({"format": DAY_FORMAT, "attempted": done_today, "hints": hints},
                                                   ensure_ascii=False))  # fmt: skip
-                outbox_put({**result, "status": "failed", "message": digest(today, [], findings, over_limit),
-                            "detail": "interrupted before the ledger writes were confirmed"})  # fmt: skip
+                outbox_put({**result, "status": "failed", "message": digest(today, [], findings, over_limit, rejected),
+                            "detail": with_dropped("interrupted before the ledger writes were confirmed", dropped)})  # fmt: skip
             created: list[dict[str, str]] = []
             unsure: list[dict[str, str]] = []
             for finding in findings:
@@ -975,14 +1091,21 @@ def cmd_run(args: argparse.Namespace) -> int:
                     created.append(finding)
                 elif exists is True:
                     # Created by someone else since the run read the ledger: theirs stays untouched.
-                    dropped.append(f"{finding['slug']}: created meanwhile by another writer; not overwritten")
+                    entry = dropped_entry(finding["slug"], finding["title"], finding["severity"],
+                                          "created meanwhile by another writer; not overwritten")  # fmt: skip
+                    dropped.append(entry)
+                    rejected.append(entry)
                 else:
                     unsure.append(finding)
             report["unsure"] = [f["slug"] for f in unsure]
+            counts = (f"{len(created)} new, {len(answer.get('known', []))} known, {len(dropped)} dropped, "
+                      f"{len(unsure)} ledger writes failed or undecided")  # fmt: skip
+            # macmini keeps 300 characters of ``detail``: the dropped findings' titles fill the rest
+            # (the log gets the counts only: titles stay in the run report and the result).
+            logged = counts
             result.update(
-                detail=f"{len(created)} new, {len(answer.get('known', []))} known, {len(dropped)} dropped, "
-                f"{len(unsure)} ledger writes failed or undecided",
-                message=digest(today, created, unsure, over_limit),
+                detail=with_dropped(counts, dropped),
+                message=digest(today, created, unsure, over_limit, rejected),
                 new_items=[{"slug": f["slug"], "title": f["title"]} for f in created],
             )
             if unsure:
@@ -996,7 +1119,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 )
         report["result"] = result
         write_atomic(state / "runs" / report_name, json.dumps(report, ensure_ascii=False, indent=1))
-        log(f"{today}: {result['status']}: {result['detail']}")
+        log(f"{today}: {result['status']}: {logged or result['detail']}")
         if args.dry_run:
             print(result["message"] or "(no message)")
             return 0
