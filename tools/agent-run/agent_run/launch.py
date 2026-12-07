@@ -188,9 +188,16 @@ def claude_env(pool, adir, env):
 
 def prepare(run, attempt, dispatch, adir, clerk=None, env=None):
     """Everything up to the process start: checks, brief file, argv. ``dispatch`` is the work
-    app's admission (pool, provider, model, effort): used exactly. Raises LaunchRefused."""
+    app's admission (pool, provider, model, effort): used exactly, an empty model/effort taken from
+    the attempt. Raises LaunchRefused."""
     env = dict(os.environ if env is None else env)
     adir = Path(adir)
+    # The work app's `dispatch` carries the reservation's pool defaults (worker effort empty); the
+    # run's own model/effort (fixed with its account) is on the attempt: fill the gaps from there.
+    dispatch = dict(dispatch)
+    for key in ("model", "effort"):
+        if not dispatch.get(key) and (attempt or {}).get(key):
+            dispatch[key] = attempt[key]
     pool = dispatch.get("pool") or ""
     provider = dispatch.get("provider") or provider_of(pool)
     ws, logs = workspace(run), adir / "logs"

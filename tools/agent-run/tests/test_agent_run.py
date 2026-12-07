@@ -338,6 +338,34 @@ class RunTests(Base):
         self.assertNotIn("__W__", brief)
         self.assertNotIn("Runner note", brief)
 
+    def test_effort_from_attempt_when_dispatch_has_none(self):
+        # Older work-app answers: dispatch carries the pool default (empty worker effort), the
+        # run's own effort is on the attempt only.
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-5",
+                            "effort": ""}
+        argv_file = self.tmp / "argv"
+        self.st.add_run(name="ef1", account="claude", effort="medium", brief="FAKE: true\n")
+        r = self.agent_run("ef1", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, r.returncode, r.stderr)
+        argv = argv_file.read_text().splitlines()
+        self.assertEqual("medium", argv[argv.index("--effort") + 1])
+        self.assertIn("effort=medium", r.stderr)
+        # Codex: the attempt's effort wins over the brief header and the medium default.
+        self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
+                            "effort": ""}
+        self.st.add_run(name="ef2", kind="scout", account="codex", effort="xhigh",
+                        brief="codex-effort: high\nFAKE: true\n")
+        r = self.agent_run("ef2", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("model_reasoning_effort=xhigh", argv_file.read_text().splitlines())
+        # Without any effort the Claude argv has no --effort (provider default).
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-5",
+                            "effort": ""}
+        self.st.add_run(name="ef3", brief="FAKE: true\n")
+        r = self.agent_run("ef3", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertNotIn("--effort", argv_file.read_text().splitlines())
+
     def test_codex_model_floor(self):
         with self.assertRaises(launch.LaunchRefused):
             launch.codex_model({"brief": "codex-model: other-model\n"}, {})
