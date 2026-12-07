@@ -79,11 +79,28 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
 6. Each valid finding becomes a work item `obs-<date>-<n>` (numbered over
    the day's reruns; never taken from model text, because the slug is what
    Telegram shows). The model's slug is a hint for deduplication within the
-   day (3 to 41 characters of `[a-z0-9-]`, full match; not a credential word
-   and no key-shaped piece, `slug_looks_like_token`: a piece between hyphens
-   of 12 or more characters mixing letters and digits, or three mixed
-   pieces, so words such as `fail2ban`, `ipv6` or `http2` pass; kept in the
-   day file and the run report only); title
+   day (3 to 41 characters of `[a-z0-9-]`, full match, else the finding is
+   dropped as "bad slug"; kept in the day file and the run report only). A
+   slug that names a credential word or has a key-shaped piece
+   (`slug_looks_like_token`: a piece between hyphens of 12 or more characters
+   mixing letters and digits, or three mixed pieces, so words such as
+   `fail2ban`, `ipv6` or `http2` pass) does not drop the finding: it is
+   replaced (`neutral_slug`) by the pieces before the first offending one,
+   `cred` and six hex digits of its SHA-256
+   (`verfuerth-ssh-login-without-key` → `verfuerth-ssh-login-without-cred-69cc7e`;
+   what follows a credential word may be its value), else by its first piece
+   and ten hex digits, else `finding-<10 hex>`. The same slug always gives the
+   same hint, so reruns still deduplicate; residual: pieces before the word
+   stay (the hint never leaves the Studio). The model's own slug (one `obs-`
+   prefix removed) identifies the finding within the answer and is also looked
+   up among the items and the day's hints, so a replaced slug does not hide a
+   known item, and within one answer another finding whose slug happens to
+   equal the replacement is not suppressed. A replaced slug is never stored as
+   a hint (the day file keeps the replacement; the raw slug stays only in the
+   run report's model answer). Residual: on a later run of the same day, a
+   model slug can be dropped as "slug exists" when it matches a stored
+   replacement (the replacement includes a hash the model never sees; the
+   lookup removes at most one `obs-` prefix). Title
    at most 120 and summary at most 600 characters). Each text field (the
    first 4,000 characters are looked at) is withheld whole, replaced by a
    pointer to the local run report, when
@@ -106,7 +123,12 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
      more (any number of hyphens, UUIDs set aside) with a piece longer than
      four characters mixing letters and digits, or three such pieces.
    A project that names a credential or looks like a token by this rule,
-   or a slug that fails its own rule above, drops the finding. Otherwise
+   a slug of the wrong syntax, a slug that exists (an item, or a hint of the
+   day), a title or summary that is empty or too long, or a severity other
+   than high, medium or low drops the finding. Each dropped finding is kept
+   in the run report's `dropped` as slug (`(bad slug)` for a bad one), title
+   (as checked above, at most 120 characters), severity (`unknown` when
+   invalid) and reason, and goes into the day's result (below). Otherwise
    mail addresses become `<mail>` and whitespace collapses. The item: stage `idea`,
    horizon `next`, owner `claude`, campaign `obs-triage`, the evidence as a
    note. At most five a day, counted over reruns (findings over the limit are
@@ -128,8 +150,18 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    waiting result is handed to macmini (`obs_ctl.py deliver`), which sends
    the digest through Nyxmon's Telegram notifier: `🔎 Obs-Triage <date>: N
    neue Auffälligkeiten` with one line per item (`• obs-<date>-<n> [severity]`),
-   plus one line per finding whose ledger write failed or is undecided;
-   `high` findings are marked ‼️. Telegram is outside the estate, so the
+   plus one line per finding whose ledger write failed or is undecided,
+   and one line counting the findings that were dropped (all but those
+   whose slug exists and those over the daily limit, which have their own
+   line) by severity: `⚠️ 1 Befund verworfen [1 high], Titel und Grund im
+   Lauf-Bericht`; such a line alone also sends a message.
+   `high` findings are marked ‼️. The result's `detail` (kept on macmini, at
+   most 300 characters, read by the weekly review, not sent anywhere) counts
+   new, known and dropped findings and lists the dropped ones, most severe
+   first: `…; dropped: [high] <title> (bad project)`, titles cut to 60
+   characters, the rest as `+N more in the run report` (also in the
+   provisional result written before the ledger writes). The log line
+   (`~/Library/Logs/obs-triage.log`) keeps the counts only. Telegram is outside the estate, so the
    digest carries no model text: only the checked slugs, the severities and
    fixed words; before each delivery every line of a waiting message must
    match that digest grammar (`digest_safe`; item lines only in results of
