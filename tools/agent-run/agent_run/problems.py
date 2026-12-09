@@ -184,9 +184,10 @@ def record(adir, aid, words):
         except OSError as exc:
             try:
                 os.ftruncate(fd, size)  # what was written of it goes again (still under the lock)
+                outcome = "not recorded"
             except OSError:
-                pass
-            print(f"agent-run problem: could not write ({exc.strerror}); not recorded", file=sys.stderr)
+                outcome = "it may be recorded all the same: check the file before you call again"
+            print(f"agent-run problem: could not write ({exc.strerror}); {outcome}", file=sys.stderr)
             return 1
         count = len(_parse(current + tail + line))
     finally:

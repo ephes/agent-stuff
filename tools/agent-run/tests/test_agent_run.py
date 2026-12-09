@@ -694,6 +694,12 @@ class ProblemTests(Base):
                 redirect_stderr(io.StringIO()):
             self.assertEqual(1, problems.record(adir, aid, ["no sync"]))
         self.assertEqual(before, problems.path(adir).read_bytes())
+        with mock.patch.object(problems.os, "fsync", side_effect=OSError(5, "I/O error")), \
+                mock.patch.object(problems.os, "ftruncate", side_effect=OSError(5, "I/O error")), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(1, problems.record(adir, aid, ["no way back"]))
+        self.assertIn("it may be recorded all the same", err.getvalue())
+        self.assertNotIn("not recorded", err.getvalue())
         with redirect_stdout(io.StringIO()):
             for n in range(problems.MAX_ENTRIES - 4):
                 self.assertEqual(0, problems.record(adir, aid, [f"p{n}"]))
