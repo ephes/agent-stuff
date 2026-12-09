@@ -280,7 +280,7 @@ class AuditTest(Base):
         self.osv.pages[("PyPI", "filelock", "4.2.10")] = True
         self.osv.index[("PyPI", "filelock", "4.2.10")] = ["GHSA-22wc-j8c9-7gxg", "GHSA-second"]
         self.osv.details["GHSA-second"] = vuln("GHSA-second", "filelock", "PyPI", fixed="4.4.0")
-        rc, out, _ = self.run_cli(self.tmp / "py", "--json")
+        _rc, out, _ = self.run_cli(self.tmp / "py", "--json")
         ids = {f["id"] for f in json.loads(out)["findings"] if f["package"] == "filelock"}
         self.assertEqual({"GHSA-22wc-j8c9-7gxg", "GHSA-second"}, ids)
 
@@ -305,7 +305,7 @@ class AuditTest(Base):
 
     def test_unreadable_lockfile_is_two(self):
         (self.tmp / "py" / "uv.lock").write_text("not = [toml")
-        rc, out, err = self.run_cli(self.tmp, "--json")
+        rc, out, _err = self.run_cli(self.tmp, "--json")
         self.assertEqual(2, rc)
         data = json.loads(out)
         self.assertEqual(1, len(data["errors"]))
@@ -328,7 +328,7 @@ class ReviewRoundOneTest(Base):
         lock = json.loads(NPM_LOCK)
         lock["packages"]["node_modules/ws"]["resolved"] = "https://npm.corp.example/ws/-/ws-8.0.0.tgz"
         (self.tmp / "js" / "package-lock.json").write_text(json.dumps(lock))
-        rc, out, err = self.run_cli(self.tmp, "--json")
+        _rc, out, _err = self.run_cli(self.tmp, "--json")
         sent = {q["package"]["name"] for b in self.osv.batches for q in b}
         self.assertFalse({"urllib3", "serde_json", "ws"} & sent, sent)
         self.assertIn("filelock", sent)
@@ -338,7 +338,7 @@ class ReviewRoundOneTest(Base):
 
     def test_withdrawn_advisory_does_not_hide_a_live_alias(self):
         self.osv.details["GHSA-22wc-j8c9-7gxg"]["withdrawn"] = "2026-12-05T00:00:00Z"
-        rc, out, _ = self.run_cli(self.tmp / "py", "--json")
+        _rc, out, _ = self.run_cli(self.tmp / "py", "--json")
         ids = {f["id"] for f in json.loads(out)["findings"] if f["package"] == "filelock"}
         self.assertEqual({"PYSEC-2026-1"}, ids)
 
@@ -371,9 +371,9 @@ class ReviewRoundOneTest(Base):
         import http.client
         from unittest import mock
         t = lock_audit.UrllibTransport("https://osv.invalid")
-        with mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"{")):
-            with self.assertRaises(lock_audit.AuditError):
-                t.get("/v1/vulns/X")
+        with mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"{")), \
+                self.assertRaises(lock_audit.AuditError):
+            t.get("/v1/vulns/X")
         out, err = io.StringIO(), io.StringIO()
         with mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"{")), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -437,7 +437,7 @@ class AllowlistTest(Base):
                      '[[allow]]\nid = "X"\nreason = "r"\nexpires = 2027-01-01\nwhy = "typo"\n',
                      'allow = 1\n'):
             allow = self.write(body)
-            rc, _, err = self.run_cli(self.tmp / "rs", "--allowlist", allow)
+            rc, _, _err = self.run_cli(self.tmp / "rs", "--allowlist", allow)
             self.assertEqual(2, rc, body)
 
 

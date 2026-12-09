@@ -1056,12 +1056,12 @@ def deliver(cfg: Config, state: dict, now: float, save) -> None:
             try:
                 log_line(cfg, "notifications.log", f"{note['title']} | {note['body']}", now)
                 note["logged"] = True
-            except Exception:  # noqa: BLE001 - not written; tried again
+            except Exception:  # noqa: BLE001, S110 - not written; tried again
                 pass
         if not note.get("noted"):
             try:
                 note["noted"] = bool(work_note(cfg, note["title"], note["body"], now))
-            except Exception:  # noqa: BLE001 - not delivered; tried again
+            except Exception:  # noqa: BLE001, S110 - not delivered; tried again
                 pass
         if not (note.get("logged") and note.get("noted")):
             note["retry_at"] = now + 3600
@@ -1211,7 +1211,7 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
         log_line(cfg, "watchdog.log", "lock audit: no path of LOCK_AUDIT_PATHS exists", now)
         return
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=cfg.f("LOCK_AUDIT_TIMEOUT_SEC"))
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=cfg.f("LOCK_AUDIT_TIMEOUT_SEC"), check=False)
         data = json.loads(r.stdout)
         errors = list(data.get("errors") or [])
         if r.returncode not in (0, 1) and not errors:
