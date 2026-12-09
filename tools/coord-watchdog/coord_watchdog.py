@@ -1020,13 +1020,9 @@ def due(cfg: Config, state: dict, name: str, interval_key: str, now: float) -> b
     return now >= st.get("retry_at", 0) and now - st.get("last_run", 0) >= cfg.f(interval_key) * 60
 
 
-class NotDelivered(Exception):
-    """A daily notification did not reach the work-app note: the duty keeps its state and retries."""
-
-
-def notify_lines(cfg: Config, title: str, head: str, lines: list[str], now: float) -> None:
-    """One notification (no herdr) per chunk of whole lines that fits one work-app note; raises
-    NotDelivered when a note failed."""
+def notify_lines(state: dict, title: str, head: str, lines: list[str]) -> None:
+    """Queue one notification per chunk of whole lines that fits one work-app note in the outbox of
+    the daily state; ``deliver`` sends them."""
     chunks: list[list[str]] = [[]]
     for line in lines:
         if chunks[-1] and len(head) + sum(len(x) + 1 for x in chunks[-1]) + len(line) > NOTE_CHARS:
@@ -1034,8 +1030,26 @@ def notify_lines(cfg: Config, title: str, head: str, lines: list[str], now: floa
         chunks[-1].append(line[:NOTE_CHARS - len(head) - 1])
     for n, chunk in enumerate(chunks, 1):
         part = f" ({n}/{len(chunks)})" if len(chunks) > 1 else ""
-        if not notify(cfg, title + part, head + "\n" + "\n".join(chunk), now, herdr=False):
-            raise NotDelivered(f"work note {title}{part} failed")
+        state.setdefault("outbox", []).append({"title": title + part, "body": head + "\n" + "\n".join(chunk)})
+
+
+def deliver(cfg: Config, state: dict, now: float) -> None:
+    """Send the queued daily notifications in order (no herdr); each accepted one leaves the outbox,
+    the first rejected one stops the round and the rest waits an hour (no note is sent twice)."""
+    box = state.get("outbox") or []
+    while box:
+        try:
+            ok = notify(cfg, box[0]["title"], box[0]["body"], now, herdr=False)
+        except Exception:  # noqa: BLE001 - e.g. the log file cannot be written: not delivered
+            ok = False
+        if not ok:
+            state["outbox_retry_at"] = now + 3600
+            break
+        box.pop(0)
+    state["outbox"] = box
+    if not box:
+        state.pop("outbox", None)
+        state.pop("outbox_retry_at", None)
 
 
 def report_problems(report: str) -> list[str]:
@@ -1095,7 +1109,8 @@ def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], i
     st = state.setdefault("harness_problems", {})
     lookback = cfg.f("PROBLEMS_LOOKBACK_DAYS") * 86400
     first = st.setdefault("first", now - cfg.f("PROBLEMS_INTERVAL_MIN") * 60)
-    floor = max(first, now - lookback)
+    # From the last successful run, not from now: a retry never narrows the window.
+    floor = max(first, st.get("last_run", first) - lookback)
     seen: dict = dict(st.get("seen") or {})
     listing = work_json(cfg, "run", "list")
     if listing.get("truncated"):
@@ -1146,7 +1161,7 @@ def daily_problems(cfg: Config, state: dict, now: float) -> None:
         return
     head = (f"{total} Meldung(en) in {reports} Bericht(en)"
             + (f"; {withheld} wegen Secret-Verdacht nicht weitergegeben" if withheld else ""))
-    notify_lines(cfg, "Harness-Meldungen (Tag)", head, lines or ["(nur zurückgehaltene Meldungen)"], now)
+    notify_lines(state, "Harness-Meldungen (Tag)", head, lines or ["(nur zurückgehaltene Meldungen)"])
 
 
 def lock_audit_cmd(cfg: Config) -> list[str]:
@@ -1185,7 +1200,7 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
         data, errors = {}, [f"{type(exc).__name__}: {str(exc)[:200]}"]
     if errors:
         if not st.get("error_notified"):
-            notify_lines(cfg, "Lock-Audit unvollständig", "Kein Ergebnis, nicht sauber:", errors[:5], now)
+            notify_lines(state, "Lock-Audit unvollständig", "Kein Ergebnis, nicht sauber:", errors[:5])
             st["error_notified"] = True
         raise RuntimeError(f"lock audit incomplete: {errors[0]}")
     st.pop("error_notified", None)
@@ -1219,8 +1234,8 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
         label = lockfile.replace(str(HOME), "~", 1)
         lines.append(f"{label}: {pkg} {version} ({group}) {len(ids)} neu, max {worst}, höchster Fix {fix}:"
                      f" {', '.join(ids[:3])}{f' +{len(ids) - 3}' if len(ids) > 3 else ''}")
-    notify_lines(cfg, "Lock-Audit: neue Sicherheitsbefunde",
-                 f"{len(lines)} Paketversion(en) mit neuen Advisories", lines, now)
+    notify_lines(state, "Lock-Audit: neue Sicherheitsbefunde",
+                 f"{len(lines)} Paketversion(en) mit neuen Advisories", lines)
 
 
 DAILY_KEEP = ("first", "error_notified")
@@ -1228,13 +1243,15 @@ DAILY_KEEP = ("first", "error_notified")
 
 def daily_due(cfg: Config, state: dict, now: float) -> bool:
     return ((cfg.workapp and due(cfg, state, "harness_problems", "PROBLEMS_INTERVAL_MIN", now))
-            or due(cfg, state, "lock_audit", "LOCK_AUDIT_INTERVAL_MIN", now))
+            or due(cfg, state, "lock_audit", "LOCK_AUDIT_INTERVAL_MIN", now)
+            or bool(state.get("outbox")) and now >= state.get("outbox_retry_at", 0))
 
 
 def daily(cfg: Config, state: dict, now: float) -> None:
-    """The daily duties of DAILY_HOST. A duty that fails in any way (an unreadable or malformed
-    work-app answer, a failed notification) leaves its previous state (cursor, known findings)
-    untouched and is due again an hour later; the other duty still runs."""
+    """The daily duties of DAILY_HOST. A duty that fails (an unreadable or malformed work-app answer,
+    an incomplete audit) leaves its previous state (cursor, known findings) untouched and is due
+    again an hour later; the other duty still runs. A finished duty's result is committed with its
+    notifications queued in the outbox, which ``deliver`` empties (rejected notes wait an hour)."""
     duties = [("harness_problems", "PROBLEMS_INTERVAL_MIN", daily_problems)] if cfg.workapp else []
     duties.append(("lock_audit", "LOCK_AUDIT_INTERVAL_MIN", daily_lock_audit))
     for name, interval, duty in duties:
@@ -1250,6 +1267,8 @@ def daily(cfg: Config, state: dict, now: float) -> None:
             kept = {k: v for k, v in (state.get(name) or {}).items() if k in DAILY_KEEP}
             state[name] = dict(before, **kept, retry_at=now + 3600)
             log_line(cfg, "watchdog.log", f"daily {name} failed: {type(exc).__name__}: {exc}", now)
+    if state.get("outbox") and now >= state.get("outbox_retry_at", 0):
+        deliver(cfg, state, now)
 
 
 # ---------------------------------------------------------------- diag supervisor

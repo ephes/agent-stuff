@@ -166,11 +166,14 @@ them) runs two jobs once a day each (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERV
 disables one), under their own lock `daily.lock` and with their own state `daily.json`, in a
 detached child (`coord-watchdog daily`, output in `daily.log`; `DAILY_DETACH=0` runs them inline),
 so the check process ends at once and a slow audit never makes launchd skip an interval (a child
-that finds `daily.lock` held does nothing). A duty that fails in any way (an unreadable or
-malformed work-app answer, a failed notification) keeps its previous state (cursor, known
-findings), is logged and is due again an hour later; the other duty still runs. Both report only
-what is new, through stage (c) without the herdr popup (a digest is no interruption):
-`notifications.log` and notes on `NOTIFY_WORK_ITEM`, split into several notes when long.
+that finds `daily.lock` held does nothing). A duty that fails (an unreadable or malformed work-app
+answer, an incomplete audit) keeps its previous state (cursor, known findings), is logged and is
+due again an hour later; the other duty still runs. Both report only what is new, through stage
+(c) without the herdr popup (a digest is no interruption): `notifications.log` and notes on
+`NOTIFY_WORK_ITEM`, split into several notes when long. A finished duty commits its result and
+queues its notes in an outbox (`daily.json`); they are sent in order and each one leaves the
+outbox once its work-app note was accepted, so a rejected note waits an hour and is retried, and
+no note is sent twice.
 
 - **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
   problem`; the runner puts them into the report under `## Runner: harness problems`. The job
@@ -179,7 +182,7 @@ what is new, through stage (c) without the herdr popup (a digest is no interrupt
   (`work run show`), groups the lines by text (case and spacing ignored) and sends one summary:
   `<count>x <text> (runs: …)`, most frequent first. The cursor is the set of attempt ids already
   read (state `harness_problems`, pruned below the floor; the floor is the first run's time minus
-  one interval, later at most `PROBLEMS_LOOKBACK_DAYS` back, so a report delivered late is still
+  one interval, later at most `PROBLEMS_LOOKBACK_DAYS` before the last successful run, so a report delivered late is still
   read once). A run without new reports sends nothing. A line with a secret-check finding
   (agent-run's `secretscan`, the runner's own check) or a work-app `[REDACTED:…]` marker is not
   passed on, only counted; without the secret check no line is passed on. When the work app cannot
@@ -195,10 +198,6 @@ what is new, through stage (c) without the herdr popup (a digest is no interrupt
   follow each complete run, so a finding that went away and comes back is new again. An error
   (exit 2, no JSON, timeout) is sent as "Lock-Audit unvollständig" (once, until a complete run) and
   never counts as clean: the known findings stay and the audit is retried every hour.
-
-A notification counts as delivered only when its work-app note was accepted (with
-`NOTIFY_WORK_ITEM` set); a rejected note is a failed duty: cursor and known findings stay as they
-were and the duty retries in an hour, keeping the digest's first window.
 
 ## Settings
 
@@ -257,7 +256,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | File | Content |
 |------|---------|
 | `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run |
-| `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run) |
+| `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run, error reported), `outbox` (notes not yet accepted) and `outbox_retry_at` |
 | `daily.lock` | `flock` against overlapping daily duties |
 | `daily.log` | output of the detached daily child |
 | `latest.json` | last cycle: info lines and findings |
