@@ -700,8 +700,9 @@ class ProblemTests(Base):
             self.assertEqual(1, problems.record(adir, aid, ["no way back"]))
         self.assertIn("it may be recorded all the same", err.getvalue())
         self.assertNotIn("not recorded", err.getvalue())
+        self.assertIn("4. no way back\n", problems.section(adir))  # it is, here
         with redirect_stdout(io.StringIO()):
-            for n in range(problems.MAX_ENTRIES - 4):
+            for n in range(problems.MAX_ENTRIES - 5):
                 self.assertEqual(0, problems.record(adir, aid, [f"p{n}"]))
         results = []
 
