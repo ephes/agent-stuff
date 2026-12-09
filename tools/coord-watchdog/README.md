@@ -158,6 +158,35 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   `diag-brief-workapp.md` (read-only diagnosis through `work run show` and `agent-run status`) and
   may not restart anything; `restart-feeder` refuses.
 
+## Daily duties
+
+After the check (not with `--dry-run`, not on a secondary instance while the primary is fresh) a
+cycle runs two jobs once a day each (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
+disables one). Both report only what is new, through stage (c) without the herdr popup (a digest is
+no interruption): `notifications.log` and notes on `NOTIFY_WORK_ITEM`, split into several notes
+when long.
+
+- **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
+  problem`; the runner puts them into the report under `## Runner: harness problems`. The job
+  lists runs with `work run list --since` (created up to `PROBLEMS_LOOKBACK_DAYS` before the
+  floor), reads the reports of attempts that ended since the floor and were not read before
+  (`work run show`), groups the lines by text (case and spacing ignored) and sends one summary:
+  `<count>x <text> (runs: …)`, most frequent first. The cursor is the set of attempt ids already
+  read (state `harness_problems`, pruned below the floor; the floor is the first run's time minus
+  one interval, later at most `PROBLEMS_LOOKBACK_DAYS` back, so a report delivered late is still
+  read once). A run without new reports sends nothing. A line with a secret-check finding
+  (agent-run's `secretscan`, the runner's own check) or a work-app `[REDACTED:…]` marker is not
+  passed on, only counted; without the secret check no line is passed on. When the work app cannot
+  be read the cursor stays and the job tries again an hour later.
+- **Lock audit** ([`tools/lock-audit`](../lock-audit/README.md)). `lock-audit --json` over
+  `LOCK_AUDIT_PATHS` (missing paths skipped) with `LOCK_AUDIT_EXCLUDE` and the allowlist
+  `LOCK_AUDIT_ALLOWLIST` (when the file exists). One line per package version with an advisory
+  not reported before: lockfile, package, version, group, number of new advisories, highest
+  severity, the fix that clears them all and the ids. The known findings (state `lock_audit`)
+  follow each complete run, so a finding that went away and comes back is new again. An error
+  (exit 2, no JSON, timeout) is sent as "Lock-Audit unvollständig" and never counts as clean: the
+  known findings stay.
+
 ## Settings
 
 Defaults below; override with `CW_<NAME>` environment variables or a
@@ -198,6 +227,13 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `ATLAS_SSH` | `ssh -o BatchMode=yes -o ConnectTimeout=10 atlas` | command that reaches atlas for `atlas-run.sh` workers (`bash -s` is appended) |
 | `ATLAS_COORD_DIR` | `COORD_DIR` | coordination directory on atlas (`atlas-run.sh` uses the same path on both hosts) |
 | `ATLAS_TIMEOUT_SEC` | 60 | limit of that ssh call |
+| `PROBLEMS_INTERVAL_MIN` | 1440 | harness-problem summary every so often (work-app mode); 0 disables |
+| `PROBLEMS_LOOKBACK_DAYS` | 7 | how far back a late report is still read, and how much older than that a run may be |
+| `LOCK_AUDIT_INTERVAL_MIN` | 1440 | lock audit every so often; 0 disables |
+| `LOCK_AUDIT_PATHS` | `~/projects/` echoport fastdeploy graphyard homelab mailgun-relay nyxmon ops-control ops-deploy ops-library opsgate voxhelm work-ledger | space-separated paths or globs for `lock-audit` |
+| `LOCK_AUDIT_EXCLUDE` | `*/vault-migration/*` | space-separated `--exclude` globs (the password migration is never sent) |
+| `LOCK_AUDIT_BIN`, `LOCK_AUDIT_ALLOWLIST` | `../lock-audit/bin/lock-audit`, `../lock-audit/allowlist.toml` | run with `PYTHON_BIN` |
+| `LOCK_AUDIT_TIMEOUT_SEC` | 600 | limit of one lock-audit run |
 | `CLAUDE_BIN`, `WORK_BIN`, `HERDR_BIN`, `PYTHON_BIN` | `claude`, `work`, `herdr`, this Python | commands |
 | `PS_OUT`, `LOADAVG`, `SWAPUSAGE`, `NOW` | empty | test hooks: `ps -axwwS -o pid=,ppid=,time=,command=` output file, load value, `vm.swapusage` text, epoch |
 
@@ -205,7 +241,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 
 | File | Content |
 |------|---------|
-| `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run |
+| `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run, the daily duties (`harness_problems`: cursor and last run; `lock_audit`: known findings and last run) |
 | `latest.json` | last cycle: info lines and findings |
 | `watchdog.log` | one line per cycle plus new/resolved findings and stage actions (rotated at 1 MB to `.1`) |
 | `notifications.log` | every owner notification |

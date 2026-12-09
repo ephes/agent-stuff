@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Daily duties of the reporting instance (scout G 1209, bundles 8 and 5), each reporting only what
+  is new, without herdr popup: a summary of the harness problems in the finished runs' reports
+  (`## Runner: harness problems`, read through the runs API with a cursor of attempts already read,
+  grouped by text with counts; secret-shaped lines are withheld) and a `tools/lock-audit` run over
+  the infrastructure repos (one line per package version with a new advisory; an error is reported
+  and never counts as clean). New settings `PROBLEMS_*` and `LOCK_AUDIT_*`; `0` intervals disable
+  them.
+
 - The work-app heartbeat names the heavy-slot holders above a lowered slot count (scout E 1209,
   bundle 10, after `se-c4-heavyslot` saw more held than configured slots): `held_above=<n>` after
   `held`, the part of `held` that is left from a larger count. `held` keeps its meaning (every real
