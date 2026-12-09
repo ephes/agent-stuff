@@ -182,8 +182,8 @@ no note is sent twice.
   (`work run show`), groups the lines by text (case and spacing ignored) and sends one summary:
   `<count>x <text> (runs: …)`, most frequent first. The cursor is the set of attempt ids already
   read (state `harness_problems`, pruned below the floor; the floor is the first run's time minus
-  one interval, later at most `PROBLEMS_LOOKBACK_DAYS` before the last successful run, so a report delivered late is still
-  read once). A run without new reports sends nothing. A line with a secret-check finding
+  one interval, later at most `PROBLEMS_LOOKBACK_DAYS` before the last successful run, so a report
+  delivered late is still read once and a retry never narrows the window). A run without new reports sends nothing. A line with a secret-check finding
   (agent-run's `secretscan`, the runner's own check) or a work-app `[REDACTED:…]` marker is not
   passed on, only counted; without the secret check no line is passed on. When the work app cannot
   be read the cursor stays and the job tries again an hour later.
