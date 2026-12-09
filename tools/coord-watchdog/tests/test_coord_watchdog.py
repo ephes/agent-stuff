@@ -936,7 +936,8 @@ class DailyTest(unittest.TestCase):
                   ' *--unacknowledged*) echo \'{"runs": []}\' ;;'
                   f' *) [ -e {self.data}/runs-down ] && exit 1; cat {self.data}/runs.json ;; esac ;;\n'
                   f'  "run show") cat {self.data}/show/$3.json ;;\n'
-                  f'  "note coord-watchdog") [ -e {self.data}/note-down ] && exit 1 ;;\n'
+                  f'  "note coord-watchdog") [ -e {self.data}/note-down ] && exit 1;'
+                  f' case "$3" in *"(2/"*) [ -e {self.data}/note2-down ] && exit 1 ;; esac ;;\n'
                   'esac\nexit 0\n')
         write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
         self.audit_out = self.tmp / "audit.json"
@@ -1215,26 +1216,61 @@ class DailyTest(unittest.TestCase):
         with mock.patch.object(cw, "notify", side_effect=OSError("disk full")):
             self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         state = json.loads((self.tmp / "state" / "daily.json").read_text())
-        self.assertEqual({"retry_at": T0 + 3600}, state["lock_audit"])
+        self.assertEqual(T0 + 3600, state["outbox_retry_at"])
+        self.assertIn("GHSA-a", state["outbox"][0]["body"])
         self.run_check(now=T0 + 3700, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         self.assertIn("GHSA-a", self.calls.read_text())
-        self.assertNotIn("retry_at", json.loads((self.tmp / "state" / "daily.json").read_text())["lock_audit"])
+        self.assertNotIn("outbox", json.loads((self.tmp / "state" / "daily.json").read_text()))
 
     def test_rejected_work_note_is_retried_and_nothing_is_lost(self):
-        extra = {"CW_PROBLEMS_INTERVAL_MIN": "1440"}
         self.reports([("r1", [("a1", T0 - 23 * 3600, self.report("x failed"))])])
         self.audit([self.finding("filelock", "GHSA-a")])
         (self.data / "note-down").touch()
-        self.run_check(extra=extra)
+        self.run_check()
         state = json.loads((self.tmp / "state" / "daily.json").read_text())
-        self.assertEqual({"retry_at": T0 + 3600}, state["lock_audit"])
-        self.assertEqual({"first": T0 - 86400, "retry_at": T0 + 3600}, state["harness_problems"])
+        # the results are committed, the notes wait in the outbox for an hour
+        self.assertIn("/p/repo-a/uv.lock|filelock|1.0|GHSA-a", state["lock_audit"]["known"])
+        self.assertEqual(["Harness-Meldungen (Tag)", "Lock-Audit: neue Sicherheitsbefunde"],
+                         [n["title"] for n in state["outbox"]])
+        self.assertEqual(T0 + 3600, state["outbox_retry_at"])
         (self.data / "note-down").unlink()
         self.calls.unlink()
-        self.run_check(now=T0 + 3700, extra=extra)  # the report 23 h before the first run is still read
+        self.run_check(now=T0 + 600)  # not yet: nothing is sent
+        self.assertEqual([], self.notes())
+        self.run_check(now=T0 + 3700)
         body = self.calls.read_text()
         self.assertIn("1x x failed", body)
         self.assertIn("GHSA-a", body)
+        self.assertNotIn("outbox", json.loads((self.tmp / "state" / "daily.json").read_text()))
+
+    def test_accepted_parts_are_not_sent_again(self):
+        self.audit([self.finding(f"pkg{n:02d}", f"GHSA-{n:02d}") for n in range(40)])
+        (self.data / "note2-down").touch()
+        self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        self.assertEqual(1, sum("(1/" in n for n in self.notes()))
+        box = json.loads((self.tmp / "state" / "daily.json").read_text())["outbox"]
+        self.assertIn("(2/", box[0]["title"])  # part 1 was accepted and left the outbox
+        queued = sum(n["body"].count("GHSA-") for n in box)
+        (self.data / "note2-down").unlink()
+        self.calls.unlink()
+        self.run_check(now=T0 + 3700, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        notes = self.notes()
+        self.assertEqual(0, sum("(1/" in n for n in notes))
+        self.assertEqual(queued, sum(n.count("GHSA-") for n in notes))
+        self.assertLess(queued, 40)
+
+    def test_outage_after_a_complete_audit_is_reported_again(self):
+        extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}
+        self.audit([], errors=["timed out"])
+        self.run_check(extra=extra)
+        self.audit([self.finding("filelock", "GHSA-a")])
+        (self.data / "note-down").touch()
+        self.run_check(now=T0 + 3700, extra=extra)  # complete, its note rejected
+        (self.data / "note-down").unlink()
+        self.audit([], errors=["timed out again"])
+        self.calls.unlink()
+        self.run_check(now=T0 + 3700 + 86400, extra=extra)
+        self.assertIn("timed out again", self.calls.read_text())
 
     def test_attempt_without_id_or_text_report_keeps_the_cursor(self):
         for n, att in enumerate(({"attempt_id": "", "finished_at": cw.iso_utc(T0 - 60), "report": "x"},

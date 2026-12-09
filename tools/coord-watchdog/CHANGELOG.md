@@ -9,7 +9,9 @@
   the infrastructure repos (one line per package version with a new advisory; an error is reported
   and never counts as clean). They run in a detached child (`coord-watchdog daily`, own lock and
   state `daily.json`, output `daily.log`) so a check is never delayed; `DAILY_DETACH=0` runs them
-  inline. A failed duty keeps its previous state and is retried an hour later. New settings
+  inline. A failed duty keeps its previous state and is retried an hour later; an incomplete
+  audit is reported once per outage and retried hourly. Notes wait in an outbox until the work
+  app accepts them (a rejected note is retried an hour later, an accepted one never sent again). New settings
   `DAILY_HOST`, `PROBLEMS_*`, `LOCK_AUDIT_*` and `DAILY_DETACH`; `0` intervals disable them.
 
 - The work-app heartbeat names the heavy-slot holders above a lowered slot count (scout E 1209,
