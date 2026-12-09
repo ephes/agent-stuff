@@ -9,183 +9,117 @@ description: >
 
 # Review Handoff
 
-Generate a prompt for a second agent to review the current changes.
-Do not perform the review yourself unless the user explicitly asks.
+Generate a prompt for a second agent to review the current changes; do not
+review yourself unless the user explicitly asks. Invoke with
+`/skill:review-handoff` or naturally ("write me a review prompt"); arguments
+after the command are extra instructions for the generated prompt.
 
-## Invocation
+## Review rules the prompt carries
 
-Use `/skill:review-handoff` or ask naturally ("write me a review prompt",
-"handoff to reviewer", etc.). Arguments after the command are treated as
-additional instructions for the generated prompt.
+Source: [cross-agent-review-cycle](../../../codex/skills/cross-agent-review-cycle/SKILL.md)
+(resolve installed symlinks first); put its path in the prompt's context files,
+and state these rules in the prompt so a fresh session need not reconstruct
+them. The prompt asks for one independent review round; the driver owns
+adjudication, repairs, further rounds and commit authorization.
 
-## Review behavior to carry into every prompt
-
-Read the canonical [cross-agent-review-cycle](../../../codex/skills/cross-agent-review-cycle/SKILL.md)
-when drafting; resolve installed symlinks to the source before following the link.
-Include its resolved path in required reading, but also carry the applicable
-instructions below into the generated prompt so a fresh session can act without
-reconstructing policy. This is one independent review round; the driver owns
-adjudication, repairs, further rounds, and commit authorization.
-
-- The driver continues until the last round is clean (canonical **Review Until
-  Clean**): no round cap, no parking, no owner question about review rounds.
-  Accepted findings need repair, required checks, and fresh independent scoped
-  re-review; from round 4 without convergence the driver raises effort and
-  simplifies the design (the slice still meets its acceptance criteria), and
-  it decides disputed findings on the evidence with recorded reasoning. Suggestions need explicit disposition and rationale and never keep
-  the loop open on their own; never relabel unresolved findings or advisory
-  closure `CLEAN`.
-- For follow-up or resumed context, carry the accepted finding baseline, each
-  finding's severity/status/evidence and fixed/rejected/deferred rationale,
-  reviewed revision or snapshot, repair delta, unchanged invariants, reviewer
-  selection, and pending checks. Do not infer closure from a clean current diff
-  or a narrower `CLEAN`; unresolved earlier Critical/Warning findings survive.
-- For Claude/Pi repair rounds, the driver preserves `--record-baseline`, uses
-  the returned snapshot as `--baseline-ref`, reuses the slice id, and starts
-  a fresh run directory; prompt wording alone does not scope the bundle.
-  Re-review the accepted findings plus repair delta. Classify new findings as
-  repair-caused, directly coupled, or pre-existing/unrelated. Expand the gate
-  for every Critical, repair-caused/coupled Warning, or finding invalidating
-  acceptance criteria, safety boundaries, persisted evidence, or the claimed
-  fix. Record other concerns as follow-up rather than recursive scope growth;
-  the driver decides such deferrals itself (no owner acceptance), and a
-  Critical cannot be deferred. Record why any whole-slice reopening
-  is necessary.
-- Carry explicit reviewer/model/effort choices; otherwise use canonical
-  selection. Claude uses the installed `claude-review-loop` harness, default
-  `claude-opus-5-5` at medium; Pi must use `openai-codex/gpt-6.2-sol` through its
-  installed harness. If a required reviewer, model, or authentication is
-  unavailable (including a harness that rejects that model), report the blocked
-  gate without substitution. Failed/invalid attempts are not valid reviews.
-- Report this round's evidence and findings separately from cumulative cycle
-  status. State unresolved items, advisory dispositions, limits, and why another
-  round would or would not reduce demonstrated risk; the driver applies the
-  canonical commit gate. For a harness context, preserve its strict schema:
-  the driver records cycle dispositions outside the reviewer verdict.
+- **Loop.** The driver continues until the last round is clean: no round cap,
+  no parking, no owner question about review rounds. Accepted findings get a
+  repair, the required checks and a fresh scoped re-review; from round 4
+  without convergence the driver raises effort and simplifies the design (the
+  acceptance criteria still hold) and decides disputed findings on the evidence
+  with recorded reasoning. Suggestions get an explicit disposition with
+  rationale and never keep the loop open alone. Unresolved findings and
+  advisory closure are never relabelled `CLEAN`.
+- **Follow-up or resumed context.** Carry the accepted finding baseline (each
+  finding's severity, status, evidence and fixed/rejected/deferred rationale),
+  the reviewed revision or snapshot, repair delta, unchanged invariants,
+  reviewer selection and pending checks. A clean current diff or a narrower
+  `CLEAN` does not close earlier unresolved Critical/Warning findings; a
+  resumed review keeps them even when the diff is empty.
+- **Scoped repair rounds.** For Claude and Pi the driver keeps
+  `--record-baseline`, passes the returned snapshot as `--baseline-ref`, reuses
+  the slice id and uses a fresh run directory; prompt wording alone does not
+  scope the bundle. The reviewer checks the accepted findings plus the repair
+  delta and classifies each new finding as repair-caused, directly coupled, or
+  pre-existing/unrelated. The gate expands for every Critical, every
+  repair-caused or coupled Warning, and any finding that invalidates the
+  acceptance criteria, a safety boundary, persisted evidence or the claimed
+  fix; other concerns become follow-ups that the driver decides itself (no
+  owner acceptance; a Critical is never deferred). Reopening the whole slice
+  needs a recorded reason.
+- **Reviewer.** Carry explicit reviewer/model/effort choices; otherwise the
+  canonical selection: Claude through `claude-review-loop`, `claude-opus-5-5`
+  at medium; Pi only `openai-codex/gpt-6.2-sol` through its harness. An
+  unavailable required reviewer, model or login (including a harness that
+  rejects the model) is a blocked gate, reported without substitution; failed
+  attempts are not reviews.
+- **Report.** This round's evidence and findings stay separate from the
+  cumulative cycle status: unresolved items, advisory dispositions, limits, and
+  whether another round would reduce demonstrated risk; the driver applies the
+  commit gate. A harness context keeps its strict schema; the driver records
+  dispositions outside the verdict.
+- **Tests.** The reviewer runs at most the test files a finding is about,
+  without parallel workers, each run ended after two minutes (`timeout -k 10
+  110 <command>`; PySide UI test files headless via
+  `QT_QPA_PLATFORM=offscreen`); never a suite, a whole test directory, an
+  end-to-end, GUI, browser or simulator run, a load test or a benchmark. When
+  only such a run could settle a question, the finding says so (agent-stuff
+  `coordination/rules/common.md`, "Test budget").
 
 ## Workflow
 
-1. **Gather changes** across all relevant repos.
-
-   Run the helper script to get a unified view:
-
-   ```bash
-   bash scripts/gather-changes.sh [extra-repo-path ...]
-   ```
-
-   The script outputs git status and diff stats for the current repo and any
-   extra repo paths passed as arguments. Use the `read` tool for targeted file
-   inspection - never `cat` or `sed`.
-
+1. **Gather changes** across all relevant repos with
+   `bash scripts/gather-changes.sh [extra-repo-path ...]` (git status and diff
+   stats for the current repo and each extra path). Inspect files with the
+   `read` tool, not `cat` or `sed`.
 2. **Determine scope** from the user request, prior findings and decisions,
-   relevant specs, then the diff as evidence and file discovery. A resumed
-   review must retain earlier unresolved findings even when the diff is empty.
+   relevant specs, then the diff as evidence and file discovery. Capture what
+   changed (code, tests, docs, specs or mixed), the primary files, whether the
+   change looks complete or partial, and the relevant specs, ADRs or feature
+   files.
+3. **Load project context** only when relevant: `CLAUDE.md` or other context
+   files, specs or feature files referenced by the diff, `specs/` sources
+   (feature specs, ADRs, ubiquitous language), terminology files when naming
+   matters.
+4. **Draft** the prompt for this change and return only the raw text: no
+   fence, quotation block, preface, title, trailing commentary, paste
+   instructions or offer. Markdown headings and lists inside are fine. Include
+   test results from this session, and, when the project documents session or
+   workflow capture, ask for summary-safe review metrics (counts by severity;
+   accepted/fixed/rejected/deferred when known, per round or cumulative; the
+   round number or label; reviewer/implementer agent and model; material
+   subagent use; never prompts, transcripts, tool output, secrets or
+   credentials).
 
-   Capture:
-   - what changed (code, tests, docs, specs, or mixed)
-   - primary files to inspect first
-   - whether the change appears complete or partial
-   - which specs, ADRs, or feature files are relevant
+## The prompt contains
 
-3. **Load project context** only when relevant.
-
-   Examples:
-   - `CLAUDE.md` or other project context files
-   - spec or feature files referenced by the diff
-   - `specs/` sources (feature specs, ADRs, ubiquitous language)
-   - terminology files if naming or wording matters
-
-4. **Draft the reviewer prompt** specific to the current change.
-   Return the raw prompt text only, with no surrounding fenced code block,
-   markdown wrapper, preface, trailing commentary, paste instructions, or
-   follow-up offer. The prompt itself may use Markdown headings and lists.
-
-5. **Include test results** if tests were run in the current session.
-
-6. **Include workflow-learning details** when the reviewed project documents
-   session or workflow capture. Ask for summary-safe review metrics that can be
-   recorded later: finding counts by severity, accepted/fixed/rejected/deferred
-   counts when known, whether metrics are per-round or cumulative, the review
-   round number or label when known, reviewer/implementer agent and model when
-   known, and material subagent use. Do not ask for prompts, transcripts, tool
-   output, secrets, or credentials.
-
-## Prompt Requirements
-
-The generated prompt must include:
-
-- A one-line review task statement.
-- An explicit statement that this is a **review task, not an implementation
-  task**.
-- Repo scope using **relative paths** (relative to the project root or home),
-  not absolute paths.
-- The current uncommitted change set, grouped by repo when multi-repo.
-- Context files to load first.
-- Primary files to inspect first.
+- A one-line review task and the statement that this is a **review task, not
+  an implementation task**.
+- Repo scope and the current uncommitted change set, grouped by repo when
+  multi-repo, with **`~/`-relative or project-relative paths**, never
+  absolute ones (e.g. `~/workspaces/ws-merge-frontend/emerge`; refer to a file
+  by name when unambiguous: "inspect `feedback_model.py`").
+- Context files to load first (with specific `specs/` paths when relevant) and
+  primary files to inspect first.
 - A "What changed" summary derived from the actual diff.
-- Review focus areas specific to the change.
-- Specific things to check closely.
-- Validation already run (commands + results).
-- Review-cycle context when this is a follow-up review, including the review
-  round number or label when known.
-- Required output format (see below).
+- Focus areas and specific things to check closely; for mostly-test changes
+  behavior preservation, helper design and accidental semantics changes; for
+  new shared helpers over-abstraction, misleading names and hidden coupling.
+- Validation already run (commands and results).
+- For a follow-up review: the cycle context, round number or label, accepted
+  baseline and repair delta; no whole-slice audit without a recorded reason.
+- The review standard: review, do not implement; use the `read` tool;
+  prioritize bugs, regressions, hidden coupling, incorrect abstractions and
+  maintainability risks over style; touched files first; the tests rule above;
+  findings first by severity with file and line references; further review
+  only for demonstrated risk reduction and on the cumulative unresolved
+  findings.
+- No request to inspect the whole repository unless the diff requires it;
+  concrete touched files over broad module lists.
+- The output contract: (1) findings by severity with file and line, or an
+  explicit "none"; (2) open questions or assumptions; (3) completeness
+  assessment; (4) suggested next action; (5) workflow-learning metrics when
+  applicable, summary-safe.
 
-## Path Convention
-
-Use `~/`-relative or project-relative paths in the generated prompt. Absolute
-paths make prompts fragile and non-portable. For example:
-
-- `~/workspaces/ws-merge-frontend/emerge` -> `~/workspaces/ws-merge-frontend/emerge` (ok, tilde-relative)
-- Prefer referring to files by name when unambiguous: "inspect `feedback_model.py`"
-
-## Review Standard
-
-Tell the reviewer to:
-
-- Review, not implement.
-- Use the `read` tool to inspect files.
-- Prioritize bugs, regressions, hidden coupling, incorrect abstractions, and
-  maintainability risks over style.
-- Inspect touched files first.
-- Inspect relevant `specs/` sources when they define the intended behavior.
-- Run targeted tests if useful (headless via `QT_QPA_PLATFORM=offscreen` for
-  PySide UI tests).
-- Report findings first, ordered by severity, with file and line references.
-- Carry the review behavior above into the prompt; assess further review by
-  demonstrated risk reduction and cumulative unresolved findings.
-
-## Output Contract
-
-Unless the user asks for something else, return **only the raw reviewer
-prompt**.
-
-The reviewer prompt must instruct the reviewer to produce:
-
-1. **Findings** - ordered by severity, with file and line references. If none,
-   say so explicitly.
-2. **Open questions or assumptions**.
-3. **Completeness assessment** - whether the change appears complete.
-4. **Suggested follow-up** - the next best action.
-5. **Workflow-learning metrics** when applicable - finding counts by severity,
-   accepted/fixed/rejected/deferred counts when known, whether counts are
-   per-round or cumulative, the review round number or label when known,
-   reviewer/implementer agent and model when known, and any material subagent
-   use. Keep this summary-safe.
-
-## Rules
-
-- Do not output a generic template if the worktree can be inspected.
-- Do not wrap the generated prompt in a fenced code block, quotation block,
-  assistant preamble, title, or follow-up offer.
-- Do not ask the reviewer to inspect the entire repository unless the diff
-  genuinely requires it.
-- Prefer concrete touched files over broad module lists.
-- Carry the accepted finding baseline and repair delta into follow-up reviews;
-  do not reopen a whole-slice audit without a recorded reason.
-- When `specs/` files are relevant, include specific paths in the prompt.
-- If the change is mostly tests, emphasize behavior preservation, helper
-  design quality, and accidental semantics changes.
-- If the change introduces shared helpers, ask the reviewer to check for
-  over-abstraction, misleading names, and hidden coupling.
-- If you cannot determine enough context, say so and draft the best prompt
-  from observable changes.
+If you cannot determine enough context, say so and draft the best prompt from
+the observable changes; never fall back to a generic template.

@@ -1,0 +1,47 @@
+# agent-stuff changelog
+
+Changes to the skills and the coordination rules. Tools and the review
+harnesses with their own changelog record their changes there.
+
+## Unreleased
+
+- Skill diet (ops-meta `reviews/harness-unhobbling-20261209.md`, findings 13
+  and 20): every rule is stated once, in the skill that owns it, plainly and
+  with a one-clause reason; other skills point there. Incident background
+  moved to `docs/archive/rule-history/<skill>.md`, rarely used mechanics to
+  supporting files next to the skill. No rule was dropped.
+  - `cross-agent-review-cycle` (894 → 506 lines) owns the loop policy: one
+    definition of a clean round, exit codes once, re-review scope once, a new
+    "Tests" section with the test budget and the reviewer test limits. The
+    Codex tmux branch is now `codex-tmux-branch.md`. The Fable escalation runs
+    on the main Claude account (`ESCALATION_CONFIG_DIR` stays an optional
+    override).
+  - The review-loop skills (codex-review-loop 561 → 236, claude-review-loop
+    550 → 221, pi-review-loop 325 → 171) only point to the loop policy; the
+    mechanics all three harnesses share are described once in
+    claude-review-loop, sandbox, audit and lifecycle detail in `reference.md`.
+    The Pi gate blocked by the quota guard follows the documented fallback
+    instead of "stop and report".
+  - `multi-agent-coordination` (711 → 478) and `coordinator-start`
+    (264 → 147): the work-app flow is the main text; the pre-cutover file flow
+    is in `file-flow.md` of each skill and applies only after a rollback
+    (window until about 2026-12-17). The coordinator's test rules are in the
+    brief checklist: suites named only where wanted, about once per repo and
+    day; browser, simulator and database suites not to Codex workers; a lane
+    for long non-test runs; `heavy-slot --stats`. Periodic check prompt v4.
+  - Handoff, commit, wrap-up and work-ledger skills (2853 → 1970 lines): each
+    handoff states the review-until-clean contract once and carries the test
+    budget into generated prompts; `commit-workflow` (Codex, Pi) and
+    `commit-ready` (Pi) run static checks and the affected tests instead of
+    the repo's full check chain (open item of ops-meta
+    `reviews/heavy-tests-20261209.md`); review handoffs give reviewers the
+    bounded test rule; workspace-wrap-up drops ops-library (archived
+    2026-11-17) and deploys without owner approval after the dry run.
+  - Outdated rules removed: the `claude-katharina` pool and escalation account
+    (out of service since 2026-12-03), leftover park and round-cap wording,
+    owner approval for routine deploys, the "until the cutover" file flow as
+    main text.
+- Coordination rules: booster capitals (NEVER, Do NOT, IMPORTANT, OWNER RULE)
+  in `rules/common.md`, `rules/codex-common.md` and `templates/merge.md` are
+  normal case with their reason kept; the merge template allows subagents the
+  clerk waits for, like `templates/clerk.md` (finding 20).
