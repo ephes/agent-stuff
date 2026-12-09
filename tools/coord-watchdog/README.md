@@ -139,7 +139,13 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   the first work-app cycle on this host count (imported runs are history); an unreadable work app
   is `workapp-unreachable`;
 - usage, load and swap as in file mode; no feeder, queue or automerge checks;
-- it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle. Only the
+- it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle, with the
+  host's capacity in the note: `findings N load1=<1-min load> cores=<n> slots=<n> held=<n>
+  waiting=<n> max_load=<x>` (from `heavy-slot --status --json`, `HEAVY_SLOT_BIN`; without it only
+  `load1` and `cores`). The work app reads these tokens to place runs with host `any` on the less
+  loaded host and to stop new starts on an overloaded one (work-ledger `docs/runs-api.md`, "Host
+  placement"); the heartbeat is the only transport, so the watchdog must run on every execution
+  host. Only the
   host named by flag `watchdog_primary` (default `studio`) reports; the other one reports nothing
   while that heartbeat is younger than `PRIMARY_STALE_MIN`, else `primary-stale` plus its own
   findings;
@@ -158,6 +164,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `COORD_DIR` | `~/workspaces/ws-work-planning/coordination` | coordination directory (file mode) |
 | `STATE_DIR` | `<COORD_DIR>/watchdog`; work-app mode `~/.local/state/coord-watchdog` | state, logs, diagnosis runs |
 | `HOST` | short hostname | name in the `watchdog-<host>` heartbeat and the primary rule |
+| `HEAVY_SLOT_BIN` | `../heavy-slot/bin/heavy-slot` | read with `PYTHON_BIN` for the capacity in the work-app heartbeat |
 | `COORDINATOR_AGENT` | `coordinator` | heartbeat agent of the coordinator (work-app mode) |
 | `HUNG_HEARTBEAT_MIN` | 15 | work-app mode: minutes without attempt heartbeat before `worker-stuck` |
 | `HUNG_PROGRESS_MIN` | 60 | work-app mode: minutes of unchanged progress before `worker-stuck` |

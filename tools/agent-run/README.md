@@ -5,10 +5,17 @@ atlas. The work app (work-ledger, `docs/runs-api.md`) holds every run record; th
 starts, watches and reports. Python 3 stdlib only. Plan: ops-meta
 `reviews/coord-state-work-app-plan-2026-12-02.md` (v6), §§ 3.3, 3.5–3.7, checklists 7, 7.1, 7.2.
 
-Status: built and tested (Phase 2), **not in operation**. End-to-end tested on studio and atlas
-against a local work app at work-ledger `5927c23` (`tests/e2e_local.py`, real `claude -p` probe
-included). The old file-based runners in `~/workspaces/ws-work-planning/coordination` stay
-authoritative until the cutover (Phase 3).
+Status: in operation since the cutover of 2026-12-03 (flag `cutover_at`; LaunchAgents `deliver` and
+`schedule` on studio and atlas through chezmoi). End-to-end tested on studio and atlas against a
+local work app (`tests/e2e_local.py`, real `claude -p` probe included).
+
+Where a run executes: a run with `host_requirement` `studio`/`atlas` runs there; `assign` pins a
+queued run to a host. A run with host `any` that is not pinned and does not integrate is placed by
+the work app at `start` (work-ledger `docs/runs-api.md`, "Host placement"): when the watchdog
+heartbeats show the asking host clearly busier (1-minute load per core plus heavy-slot waiters) than
+another host, `start` answers `blocked` with `host placement: assigned to <host>` and pins the run
+there; the runner exits 75 and that host's `deliver` tick (every 5 min) starts it. A host at the
+pressure block starts nothing new (`host load: …`).
 
 ```sh
 A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
@@ -75,8 +82,12 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
 - **Claude** (`claude`, `claude-katharina`): `claude -p --permission-mode auto --model <m>
   [--effort <e>]`, brief on stdin, cwd `~/workspaces`, absolute nice 5, `claude auth status`
   must report a login (else exit 3, reservation released). `claude` is the owner's main account
-  (default `~/.claude`, `CLAUDE_CONFIG_DIR` unset; the only Claude pool in use since 2026-12-03);
-  `claude-katharina` sets `CLAUDE_CONFIG_DIR=~/.claude-katharina`. Where the pool's long-lived
+  (default `~/.claude`, `CLAUDE_CONFIG_DIR` unset); `claude-katharina` (the second account, a pool of
+  its own again since 2026-12-09, offered on both hosts) sets `CLAUDE_CONFIG_DIR=~/.claude-katharina`.
+  Admission checks each pool against its own usage reading (`claude/katharina` for the second
+  account) and prefers the pool whose weekly window resets first. A run is pinned to the second
+  account with `work run create … --account katharina` (the account name; the pool slug
+  `claude-katharina` works as well). Where the pool's long-lived
   token file is readable (`~/.config/claude-main/oauth-token` or
   `~/.config/claude-katharina/oauth-token`, from `claude setup-token`, mode 600), its token is
   exported and a PATH shim in the attempt directory lets nested `claude` calls (reviews) read it
@@ -95,7 +106,10 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o <attempt>/report.out -`, nice 5. Any
   other model or effort is refused (no model below GPT-6.2). `coordination/rules/codex-common.md`
   is appended with its `__W__`/`__L__` placeholders filled.
-- heavy-slot is unchanged: workers call it themselves for full suites (rules files).
+- heavy-slot: `tools/heavy-slot/bin` comes first on every worker's PATH, so `heavy-slot -- <command>`
+  works by name; workers call it themselves for every test run over about a minute, gate chains,
+  cold builds and (with `--exclusive`) load tests (rules files, "Load cap"; a Claude brief gets the
+  rule appended after the headless runner note).
 
 Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`.
 

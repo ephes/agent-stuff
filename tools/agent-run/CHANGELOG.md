@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Every worker gets `tools/heavy-slot/bin` first on its PATH (`heavy-slot -- <command>` by name; the
+  load-cap rules of 2026-12-09 send every test run over about a minute through it). Claude briefs get
+  the load-cap rule appended after the runner note (`LOAD_NOTE`); Codex has it in `codex-common.md`.
+- The second Claude account is a pool of its own again (owner 2026-12-09): the work app offers
+  `claude-katharina` on both hosts and accepts `--account katharina`; the runner starts it with
+  `CLAUDE_CONFIG_DIR=~/.claude-katharina` (and its token file where readable), as before.
+- README: in operation since the 2026-12-03 cutover; host placement of `any` runs by the work app
+  (a `blocked` start with `host placement: assigned to <host>` exits 75; that host's `deliver`
+  starts the run).
+
 - Fewer hobbles for workers (review against the 2026-12-08 "Unhobbling agent harnesses" article,
   ops-meta `reviews/harness-unhobbling-20261209.md`):
   - Every composed brief ends with a `Clock:` line with the attempt's recorded start
