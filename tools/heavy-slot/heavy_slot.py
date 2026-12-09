@@ -285,9 +285,11 @@ def zombies(pids: list[int]) -> set[int]:
     return found
 
 
-def waiters(directory: Path) -> list[str]:
+def waiters(directory: Path, check_zombies: bool = True) -> list[str]:
     """Holder lines of live waiters (entry ``<pid>-<ns>.wait``); entries whose process is gone are removed.
-    A waiter holds no descriptor for its entry, so the registry can never cost a caller its admission."""
+    A waiter holds no descriptor for its entry, so the registry can never cost a caller its admission.
+    ``check_zombies=False`` leaves out the ``ps`` probe for waiters that exited but are not reaped yet
+    (the waiting message: nothing slow belongs on the retry path)."""
     lines = []
     try:
         entries = sorted((directory / WAITING).glob("*.wait"))
@@ -306,7 +308,7 @@ def waiters(directory: Path) -> list[str]:
                 path.unlink()
             except OSError:
                 pass
-    dead = zombies([pid for pid, _ in live])
+    dead = zombies([pid for pid, _ in live]) if check_zombies else set()
     for pid, path in live:
         try:
             if pid in dead:  # exited, not reaped yet: no longer waiting
@@ -623,6 +625,10 @@ def main(argv: list[str] | None = None) -> int:
                        else f"load {load:.2f} >= max_load {max_load:g}" if gate == "closed" and load is not None
                        else "no free slot")
                 warn(f"heavy-slot: {why}, waiting (holders: {holders or 'unknown'})")
+                others = len(waiters(directory, check_zombies=False))
+                warn(f"heavy-slot: {others} other caller(s) waiting. The wait counts against "
+                     "every time limit around this call: put a limit inside (heavy-slot -- timeout SECONDS "
+                     "COMMAND) and start a long run in the background")
                 waiter = register_waiter(directory, label)
                 announced = True
             if max_wait:

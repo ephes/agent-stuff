@@ -328,6 +328,54 @@ raise SystemExit(subprocess.call(command, pass_fds=pass_fds))
         rc, out, _ = self.finish(self.start("--max-wait", "10", "--", "echo", "later"))
         self.assertEqual((rc, out), (0, "later\n"))
 
+class WaitingMessageTest(Fixture):
+    """The second line a waiting caller prints (owner 2026-12-09: runs ended at a time limit placed around
+    heavy-slot after they had waited in the queue)."""
+
+    def test_waiting_message_explains_time_limits(self):
+        release = self.hold_releasable()
+        p = self.start("--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: self.waiting(p)))
+        hint = p.stderr.readline()  # the line right after the one waiting() consumed
+        release()
+        rc, _, err = self.finish(p)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(hint.startswith("heavy-slot: 0 other caller(s) waiting. The wait counts against every "
+                                        "time limit around this call"), hint)
+        self.assertIn("(heavy-slot -- timeout SECONDS COMMAND)", hint)
+
+    def test_waiting_message_counts_the_callers_already_waiting(self):
+        release = self.hold_releasable()
+        first = self.start("--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir)) == 1))
+        second = self.start("--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir)) == 2))
+        release()
+        errs = [self.finish(p)[2] for p in (first, second)]
+        self.assertIn("0 other caller(s) waiting", errs[0])
+        self.assertIn("1 other caller(s) waiting", errs[1])
+
+    def test_waiting_message_does_not_run_ps(self):
+        # --status asks ps for waiters that exited without being reaped; the retry path must not wait for it.
+        fake = self.tmp / "bin"
+        fake.mkdir()
+        mark = self.tmp / "ps-ran"
+        (fake / "ps").write_text(f"#!/bin/sh\ntouch {shlex.quote(str(mark))}\nexec /bin/ps \"$@\"\n")
+        os.chmod(fake / "ps", 0o755)
+        path = f"{fake}{os.pathsep}{os.environ.get('PATH', '')}"
+        release = self.hold_releasable()
+        first = self.start("--max-wait", "30", "--", "true", PATH=path)
+        self.assertTrue(self.wait_for(lambda: len(list((self.dir / hs.WAITING).glob("*.wait"))) == 1))
+        second = self.start("--max-wait", "30", "--", "true", PATH=path)
+        self.assertTrue(self.wait_for(lambda: len(list((self.dir / hs.WAITING).glob("*.wait"))) == 2))
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.finish(self.start("--status", PATH=path))[0], 0)
+        self.assertTrue(mark.exists())  # the fake is the ps heavy-slot would have run
+        release()
+        errs = [self.finish(p)[2] for p in (first, second)]
+        self.assertIn("1 other caller(s) waiting", errs[1])
+
+
 class SlotFileTest(Fixture):
     def test_nested_call_requires_the_replacement_slot_after_lock_confirmation(self):
         inherited_fd = self.hold()
