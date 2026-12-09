@@ -1149,7 +1149,7 @@ class DailyTest(unittest.TestCase):
         seen = {}
         real = cw.daily
 
-        def probe(cfg, state, now):
+        def probe(cfg, state, now, save=lambda: None):
             with open(self.tmp / "state" / "lock", "w") as fh:
                 try:
                     fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1157,7 +1157,7 @@ class DailyTest(unittest.TestCase):
                 except OSError:
                     seen["check_lock_free"] = False
             seen["check_state_saved"] = (self.tmp / "state" / "state.json").exists()
-            real(cfg, state, now)
+            real(cfg, state, now, save)
 
         with mock.patch.object(cw, "daily", probe):
             self.run_check()
@@ -1213,7 +1213,7 @@ class DailyTest(unittest.TestCase):
 
     def test_failed_notification_keeps_the_finding_reportable(self):
         self.audit([self.finding("filelock", "GHSA-a")])
-        with mock.patch.object(cw, "notify", side_effect=OSError("disk full")):
+        with mock.patch.object(cw, "work_note", side_effect=OSError("disk full")):
             self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         state = json.loads((self.tmp / "state" / "daily.json").read_text())
         self.assertEqual(T0 + 3600, state["outbox_retry_at"])
@@ -1242,6 +1242,33 @@ class DailyTest(unittest.TestCase):
         self.assertIn("1x x failed", body)
         self.assertIn("GHSA-a", body)
         self.assertNotIn("outbox", json.loads((self.tmp / "state" / "daily.json").read_text()))
+
+    def test_local_log_independent_of_the_work_app_and_saved_before_sending(self):
+        self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
+        self.audit([self.finding("filelock", "GHSA-a")])
+        (self.data / "note-down").touch()
+        self.run_check()
+        log = (self.tmp / "state" / "notifications.log").read_text()
+        self.assertIn("1x x failed", log)
+        self.assertIn("GHSA-a", log)  # behind a rejected harness note, still in the local log
+        (self.data / "note-down").unlink()
+        self.run_check(now=T0 + 3700)
+        self.assertEqual(log, (self.tmp / "state" / "notifications.log").read_text())  # not logged twice
+        # each accepted note is saved before the next is sent: a save failure after the first note
+        # leaves that note out of the outbox already written
+        self.audit([self.finding("filelock", "GHSA-b")])
+        saved = []
+
+        def snapshot(path, state):
+            if path.name == "daily.json":
+                saved.append(json.loads(json.dumps(state.get("outbox") or [])))
+            cw_save(path, state)
+
+        cw_save = cw.save_state
+        with mock.patch.object(cw, "save_state", side_effect=snapshot):
+            self.run_check(now=T0 + 2 * 86400, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        self.assertEqual(1, len(saved[0]))  # queued and saved before sending
+        self.assertEqual([], saved[1])  # saved again right after it was accepted
 
     def test_accepted_parts_are_not_sent_again(self):
         self.audit([self.finding(f"pkg{n:02d}", f"GHSA-{n:02d}") for n in range(40)])
