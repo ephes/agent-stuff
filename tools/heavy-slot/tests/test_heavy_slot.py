@@ -28,7 +28,9 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="heavy-slot-test-"))
         self.dir = self.tmp / "slots"
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("HEAVY_SLOT")}
+        # The suite may itself run inside a slot: drop what that admission told it.
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith("HEAVY_SLOT") and k not in hs.WIDTH_ENV}
         self.env.update(HEAVY_SLOT_DIR=str(self.dir), HEAVY_SLOTS="1",
                         HEAVY_SLOT_CONFIG=str(self.tmp / "no-config"), HEAVY_SLOT_MAX_LOAD="0")
         self.procs = []
@@ -860,7 +862,7 @@ class CapacityTest(Fixture):
     def test_default_max_load_is_the_cpu_count(self):
         self.env.pop("HEAVY_SLOT_MAX_LOAD")
         rc, out, _ = self.finish(self.start("--status", "--json"))
-        self.assertEqual(json.loads(out)["max_load"], float(os.cpu_count()))
+        self.assertEqual(json.loads(out)["max_load"], float(os.sysconf("SC_NPROCESSORS_ONLN")))
 
     def test_status_shows_load_threshold_and_gate(self):
         rc, out, _ = self.finish(self.start("--status", "--max-load", "100000"))
@@ -1116,6 +1118,75 @@ class CapacityTest(Fixture):
 
 
 macos_log = unittest.skipUnless(sys.platform == "darwin", "the admission log is written on macOS only")
+
+
+class WidthTest(Fixture):
+    """A slot stands for SLOT_WIDTH CPUs, and the admitted command is told so through its environment."""
+
+    SHOW = ("sh", "-c", 'echo "${PYTEST_XDIST_AUTO_NUM_WORKERS-unset} ${PYTHON_CPU_COUNT-unset}"')
+    WIDTH = f"{hs.SLOT_WIDTH} {hs.SLOT_WIDTH}\n"
+
+    def test_an_admitted_command_is_told_the_width(self):
+        rc, out, err = self.finish(self.start("--", *self.SHOW))
+        self.assertEqual((rc, out), (0, self.WIDTH), err)
+
+    def test_what_the_caller_set_stays(self):
+        rc, out, err = self.finish(self.start("--", *self.SHOW, PYTEST_XDIST_AUTO_NUM_WORKERS="8"))
+        self.assertEqual((rc, out), (0, f"8 {hs.SLOT_WIDTH}\n"), err)
+        # an empty value is the caller's way to say: the machine's count
+        rc, out, err = self.finish(self.start("--", *self.SHOW, PYTEST_XDIST_AUTO_NUM_WORKERS="",
+                                              PYTHON_CPU_COUNT=""))
+        self.assertEqual((rc, out), (0, " \n"), err)
+
+    def test_an_exclusive_run_is_not_narrowed(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        rc, out, err = self.finish(self.start("--exclusive", "--", *self.SHOW))
+        self.assertEqual((rc, out), (0, "unset unset\n"), err)
+
+    def test_a_nested_call_keeps_what_the_outer_admission_decided(self):
+        nested = (sys.executable, str(BIN), "--max-wait", "0.5", "--", *self.SHOW)
+        rc, out, err = self.finish(self.start("--", *nested))
+        self.assertEqual((rc, out), (0, self.WIDTH), err)
+        rc, out, err = self.finish(self.start("--exclusive", "--", *nested))
+        self.assertEqual((rc, out), (0, "unset unset\n"), err)
+
+    def test_a_lane_in_front_of_the_pool_gives_the_same_width(self):
+        lane = self.tmp / "lane"
+        rc, out, err = self.finish(self.start(
+            "--dir", str(lane), "--slots", "1", "--", sys.executable, str(BIN), "--", *self.SHOW))
+        self.assertEqual((rc, out), (0, self.WIDTH), err)
+        self.assertTrue((lane / "slot-0.lock").is_file() and (self.dir / "slot-0.lock").is_file())
+
+    def test_a_command_without_a_slot_is_not_narrowed(self):
+        blocker = self.tmp / "file"
+        blocker.touch()
+        rc, out, err = self.finish(self.start("--dir", str(blocker / "slots"), "--", *self.SHOW))
+        self.assertEqual((rc, out), (0, "unset unset\n"), err)
+        self.assertIn("running WITHOUT a slot", err)
+
+    @unittest.skipUnless(sys.version_info >= (3, 13), "PYTHON_CPU_COUNT needs Python 3.13")
+    def test_python_in_the_slot_counts_the_width(self):
+        code = "import os; print(os.cpu_count(), os.process_cpu_count())"
+        rc, out, err = self.finish(self.start("--", sys.executable, "-c", code))
+        self.assertEqual((rc, out), (0, self.WIDTH), err)
+
+    def test_heavy_slot_itself_counts_the_machine(self):
+        # Inside a slot a nested call and --status still see the machine: the default load threshold
+        # must not shrink to the slot's width.
+        machine = os.sysconf("SC_NPROCESSORS_ONLN")
+        self.env.pop("HEAVY_SLOT_MAX_LOAD")
+        rc, out, err = self.finish(self.start(
+            "--", sys.executable, str(BIN), "--status", "--json"))
+        snap = json.loads(out)
+        self.assertEqual((rc, snap["cores"], snap["max_load"]), (0, machine, float(machine)), err)
+
+    def test_cores_falls_back_to_pythons_count(self):
+        with mock.patch.object(hs.os, "sysconf", side_effect=ValueError("unknown name")), \
+                mock.patch.object(hs.os, "cpu_count", return_value=6):
+            self.assertEqual(hs.cores(), 6)
+        with mock.patch.object(hs.os, "sysconf", return_value=-1), \
+                mock.patch.object(hs.os, "cpu_count", return_value=None):
+            self.assertEqual(hs.cores(), 1)
 
 
 class LogTest(Fixture):

@@ -11,7 +11,9 @@ inside a slot can run at once when it requests the same pool and still holds the
 
 Load gate: a slot is only taken while the host's 1-minute load average is below ``max_load`` (per-host
 config file, default: the CPU count), except when no slot of the pool is held at all (the load then does
-not come from heavy steps, and holding back would only starve the queue). ``--exclusive`` (load tests)
+not come from heavy steps, and holding back would only starve the queue). A slot stands for SLOT_WIDTH
+CPUs: the admitted command is told so through its environment (pytest-xdist's ``-n auto`` and Python's
+``os.cpu_count()`` then answer with it). ``--exclusive`` (load tests)
 takes the pool's exclusive lock and then every slot, so no other heavy step runs beside it. Waiters
 register in ``waiting/``, so ``--status`` (and ``--status --json`` for the watchdog heartbeat) shows the
 queue next to the load and the threshold. On macOS every admission is one line in ``log/<day>.jsonl``
@@ -64,6 +66,10 @@ EX_USAGE = 2
 EX_NOEXEC = 127
 LOCK_FD_MIN = 200  # the inherited lock lives on a high descriptor, out of the way of `exec 3>&1` & co.
 UNGUARDED = "none"
+SLOT_WIDTH = 4  # CPUs one slot stands for (coordination rules: a test run has at most 4 parallel workers)
+# How an admitted command learns the width: pytest-xdist takes the first for `-n auto`, and Python 3.13+
+# answers os.cpu_count() and os.process_cpu_count() with the second.
+WIDTH_ENV = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "PYTHON_CPU_COUNT")
 
 
 def slot_count(text: str) -> int:
@@ -154,6 +160,16 @@ def setting(value, env: str, default, kind, config: dict | None = None, key: str
         return kind(raw)
     except (ValueError, argparse.ArgumentTypeError):
         usage_error(f"heavy-slot: {source}={raw!r} is not valid")
+
+
+def cores() -> int:
+    """The machine's CPUs. Not ``os.cpu_count()``: inside a slot Python answers that with the slot's
+    width (``PYTHON_CPU_COUNT``), and the load threshold and ``--status`` are about the machine."""
+    try:
+        count = os.sysconf("SC_NPROCESSORS_ONLN")
+    except (AttributeError, OSError, ValueError):
+        count = 0
+    return count if count > 0 else os.cpu_count() or 1
 
 
 def load1() -> float | None:
@@ -400,7 +416,7 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
     waiting = waiters(directory)
     return {
         "host": socket.gethostname().split(".")[0],
-        "cores": os.cpu_count() or 1,
+        "cores": cores(),
         "load1": None if load is None else round(load, 2),
         "max_load": max_load,
         "gate": gate,
@@ -738,9 +754,10 @@ def inherited_slot_fd(path: Path) -> int | None:
 
 
 def become(command: list[str], held: str, pool: str | None = None, fd: int | None = None,
-           extra: list[int] = ()) -> int:
+           extra: list[int] = (), width: bool = False) -> int:
     """Replace this process with ``command`` (returns only when it cannot be started). ``extra``: further
-    lock descriptors the command keeps (--exclusive: the exclusive lock and the other slots)."""
+    lock descriptors the command keeps (--exclusive: the exclusive lock and the other slots).
+    ``width``: tell the command that it has SLOT_WIDTH CPUs, where the caller did not say otherwise."""
 
     for keep in ([fd] if fd is not None else []) + list(extra):
         try:
@@ -755,6 +772,9 @@ def become(command: list[str], held: str, pool: str | None = None, fd: int | Non
     else:
         os.environ["HEAVY_SLOT_HELD_DIR"] = pool
         os.environ["HEAVY_SLOT_HELD_FD"] = str(fd)
+    if width:
+        for name in WIDTH_ENV:
+            os.environ.setdefault(name, str(SLOT_WIDTH))  # a value the caller set, also an empty one, stays
     for stream in (sys.stdout, sys.stderr):  # None when the caller closed that descriptor
         if stream is not None:
             try:
@@ -874,7 +894,7 @@ def main(argv: list[str] | None = None) -> int:
     config = read_config(Path(os.environ.get("HEAVY_SLOT_CONFIG") or DEFAULT_CONFIG).expanduser())
     slots = setting(args.slots, "HEAVY_SLOTS", DEFAULT_SLOTS, slot_count, config, "slots")
     max_wait = setting(args.max_wait, "HEAVY_SLOT_MAX_WAIT", DEFAULT_MAX_WAIT, nonnegative_finite_float)
-    max_load = setting(args.max_load, "HEAVY_SLOT_MAX_LOAD", float(os.cpu_count() or 1),
+    max_load = setting(args.max_load, "HEAVY_SLOT_MAX_LOAD", float(cores()),
                        nonnegative_finite_float, config, "max_load")
     directory = Path(setting(args.dir, "HEAVY_SLOT_DIR", DEFAULT_DIR, str)).expanduser()
     if args.status and args.stats is not None:
@@ -995,7 +1015,9 @@ def main(argv: list[str] | None = None) -> int:
     note(directory, "start", slot=path.name, waited_s=round(waited, 1), label=label,
          cmd=shown_command(command), exclusive=args.exclusive)
     try:
-        return become(command, path.name, pool, fd, extra=[f for f, _ in parked if f != fd])
+        # One slot is SLOT_WIDTH CPUs wide; an exclusive run holds all of them.
+        return become(command, path.name, pool, fd, extra=[f for f, _ in parked if f != fd],
+                      width=not args.exclusive)
     finally:
         release(parked)
 
