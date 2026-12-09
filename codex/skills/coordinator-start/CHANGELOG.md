@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Skill diet (2026-12-09): the work-app flow is the main text; the file-flow
-  prompt v1 and runner reference moved to `file-flow.md` (read only after a
+  prompt (now v1.1: its main-account usage reading runs with
+  `CLAUDE_CONFIG_DIR` unset, so a resumed session replaces a stored v1) and
+  the runner reference moved to `file-flow.md` (read only after a
   rollback, window until about 2026-12-17). The work-app prompt is now v4:
   self-contained manual usage reporting for both Claude pools (`claude`,
   `claude-katharina`) and Codex. History in

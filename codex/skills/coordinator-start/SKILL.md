@@ -13,7 +13,7 @@ transcripts.
 The coordination state lives in the work app since the cutover of 2026-12-03
 (`~/.config/coordination/source` says `workapp`). Only after a rollback to the
 file flow (window until about 2026-12-17; the file says `file` or is missing)
-use [file-flow.md](file-flow.md) for the rules file, the v1 prompt and the
+use [file-flow.md](file-flow.md) for the rules file, the v1.1 prompt and the
 runner reference.
 
 ## 1. Load the rules
@@ -60,7 +60,7 @@ blocked items, paused dispatch) and your next steps.
 Claude Code: start with `CronList` on every load, including when resuming a
 session. This skill's jobs are those whose prompt starts with `Periodic
 coordinator check (coordinator-start)`, including the old unversioned prompt.
-The current prompt is the work-app prompt below (after a rollback: the v1
+The current prompt is the work-app prompt below (after a rollback: the v1.1
 prompt in `file-flow.md`); a job whose first line differs from the current
 prompt's first line, the other flow's prompt included, is stale.
 
@@ -80,7 +80,7 @@ handle worker results; scheduled checks fire between turns.
 
 ```text
 Periodic coordinator check (coordinator-start) v4 (work app).
-Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1 prompt in
+Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
 0. Heartbeat: work heartbeat coordinator --note "periodic check" (coord-watchdog reports it after 45 minutes
    without one; never send it without running this check).

@@ -8,7 +8,7 @@ work-app prompt. In the file flow:
 - the standing safety rules for every worker brief are
   `~/workspaces/ws-work-planning/coordination/katharina/_rules-common.txt`
   (a brief references it as binding instead of copying it);
-- section 4 of `SKILL.md` schedules the v1 prompt below instead of the
+- section 4 of `SKILL.md` schedules the v1.1 prompt below instead of the
   work-app prompt (a job with the work-app prompt then counts as stale);
 - the status report also names the autoround pause;
 - the coordination rules of the file flow are in
@@ -18,10 +18,10 @@ The second Claude account (`claude-katharina`, `~/.claude-katharina`) that the
 prompt and the reference below use is a pool of its own again since
 2026-12-09.
 
-## Periodic check prompt v1 (file flow)
+## Periodic check prompt v1.1 (file flow)
 
 ```text
-Periodic coordinator check (coordinator-start) v1.
+Periodic coordinator check (coordinator-start) v1.1.
 0. Heartbeat: touch ~/workspaces/ws-work-planning/coordination/coordinator.heartbeat
    (coord-watchdog reports it after 45 minutes without a touch; never touch it without running this check).
 1. Usage: work usage status --max-age 30m --provider claude. Exit 0: the Studio's usage-collect LaunchAgent keeps
