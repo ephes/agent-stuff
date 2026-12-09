@@ -30,7 +30,7 @@ wins.
 - No deploys, no releases or tags, no host access (ssh/ansible), no work-app writes.
 - Never push anything (each branch push starts CI runs that cost the owner's minutes): no feature branch, no default branch, no tags. Do not run `git ls-remote` for your branch, and do not merge. Never open pull requests, never delete remote branches.
 
-## Review gate (through the runner's review relay)
+## Review gate (through the runner's review relay; overrides every older review rule in the brief)
 - Never run `claude`, `claude-review-loop`, `codex-review-loop` or `pi-review-loop` yourself. The sandbox refuses the reviewer's own sandbox (`sandbox_apply: Operation not permitted`), and a `claude` call from the sandbox revokes the owner's Claude login (seen 4 times on 2026-11-08/09).
 - Review every code slice yourself through the runner, which reviews outside your sandbox: commit first (it reviews committed work only), then `~/projects/agent-stuff/tools/agent-run/bin/agent-run review --repo <clone> --base <the commit your branch started from> --slice-id <slug>`. It waits for the verdict, prints it and exits like claude-review-loop (0 clean, 1 findings, 2 failure or refused, 3 reviewer busy, 4 not converging). Reviewer: claude-review-loop (Claude Opus 5.5, high: the other family); model and effort are the runner's.
 - Round 1 reviews the whole slice (`--base` only). Fix, commit, and re-review the repair with `--baseline-ref <baseline_commit of the previous round>` (printed in the last output line). Rounds: common.md "Review rounds" (until clean, never park, never ask). Hand off only after a clean last round.

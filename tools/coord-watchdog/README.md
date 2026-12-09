@@ -160,16 +160,19 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
 
 ## Daily duties
 
-After the check (not with `--dry-run`, not on a secondary instance while the primary is fresh) a
-cycle runs two jobs once a day each (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
+After the check has released its lock and saved its state (not with `--dry-run`, not on a
+secondary instance while the primary is fresh, and not while the work app cannot say who is
+primary; they stay due then) a cycle runs two jobs once a day each, under their own lock
+`daily.lock` and with their own state `daily.json`, so a slow audit never delays a check (a cycle
+that finds `daily.lock` held skips them) (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
 disables one). Both report only what is new, through stage (c) without the herdr popup (a digest is
 no interruption): `notifications.log` and notes on `NOTIFY_WORK_ITEM`, split into several notes
 when long.
 
 - **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
   problem`; the runner puts them into the report under `## Runner: harness problems`. The job
-  lists runs with `work run list --since` (created up to `PROBLEMS_LOOKBACK_DAYS` before the
-  floor), reads the reports of attempts that ended since the floor and were not read before
+  lists all runs (`work run list`, a few seconds; `--since` filters by creation and would miss a
+  new attempt of an older run), reads the reports of attempts that ended since the floor and were not read before
   (`work run show`), groups the lines by text (case and spacing ignored) and sends one summary:
   `<count>x <text> (runs: …)`, most frequent first. The cursor is the set of attempt ids already
   read (state `harness_problems`, pruned below the floor; the floor is the first run's time minus
@@ -182,7 +185,9 @@ when long.
   `LOCK_AUDIT_PATHS` (missing paths skipped) with `LOCK_AUDIT_EXCLUDE` and the allowlist
   `LOCK_AUDIT_ALLOWLIST` (when the file exists). One line per package version with an advisory
   not reported before: lockfile, package, version, group, number of new advisories, highest
-  severity, the fix that clears them all and the ids. The known findings (state `lock_audit`)
+  severity, the fix that clears every advisory that has one (plus how many have none) and the
+  ids. A finding is keyed by lockfile, package, version and advisory, so the same advisory in a
+  second version of a package is new. The known findings (state `lock_audit`)
   follow each complete run, so a finding that went away and comes back is new again. An error
   (exit 2, no JSON, timeout) is sent as "Lock-Audit unvollständig" and never counts as clean: the
   known findings stay.
@@ -228,7 +233,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `ATLAS_COORD_DIR` | `COORD_DIR` | coordination directory on atlas (`atlas-run.sh` uses the same path on both hosts) |
 | `ATLAS_TIMEOUT_SEC` | 60 | limit of that ssh call |
 | `PROBLEMS_INTERVAL_MIN` | 1440 | harness-problem summary every so often (work-app mode); 0 disables |
-| `PROBLEMS_LOOKBACK_DAYS` | 7 | how far back a late report is still read, and how much older than that a run may be |
+| `PROBLEMS_LOOKBACK_DAYS` | 7 | how far back a late report is still read |
 | `LOCK_AUDIT_INTERVAL_MIN` | 1440 | lock audit every so often; 0 disables |
 | `LOCK_AUDIT_PATHS` | `~/projects/` echoport fastdeploy graphyard homelab mailgun-relay nyxmon ops-control ops-deploy ops-library opsgate voxhelm work-ledger | space-separated paths or globs for `lock-audit` |
 | `LOCK_AUDIT_EXCLUDE` | `*/vault-migration/*` | space-separated `--exclude` globs (the password migration is never sent) |
@@ -241,7 +246,9 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 
 | File | Content |
 |------|---------|
-| `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run, the daily duties (`harness_problems`: cursor and last run; `lock_audit`: known findings and last run) |
+| `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run |
+| `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run) |
+| `daily.lock` | `flock` against overlapping daily duties |
 | `latest.json` | last cycle: info lines and findings |
 | `watchdog.log` | one line per cycle plus new/resolved findings and stage actions (rotated at 1 MB to `.1`) |
 | `notifications.log` | every owner notification |

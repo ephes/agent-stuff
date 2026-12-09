@@ -179,11 +179,13 @@ in the cycle summary.
 - `--stall-timeout` 300 s (keep it: Claude can stay silent for minutes before a
   valid review; shorter values produce false `STALLED`), `--review-deadline`
   1500 s, `--retry-grace` 30 s.
-- `STALLED` with only startup events in `events.jsonl`: rerun once with the
-  default or a longer stall timeout and a fresh run directory before calling
-  the reviewer unavailable. Then the driver uses the alternative the brief or
-  `multi-agent-coordination` (**Quota pacing**, rule 5) names, recorded; the
-  harness itself never substitutes.
+- `STALLED` with only startup events in `events.jsonl`: rerun with the
+  default or a longer stall timeout and a fresh run directory. Like every
+  provider failure or stall this follows `cross-agent-review-cycle`,
+  "Provider and stall failures" (retries after 5, 15 and 45 minutes while the
+  clock allows) before calling the reviewer unavailable. Then the driver uses
+  the alternative the brief or `multi-agent-coordination` (**Quota pacing**,
+  rule 5) names, recorded; the harness itself never substitutes.
 - Ctrl-C, SIGTERM and SIGHUP kill and reap the reviewer's process group, write
   a `CRASHED` result and exit `2`; check the result before retrying.
 

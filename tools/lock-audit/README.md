@@ -16,10 +16,13 @@ vendored tree does not); other directories are searched recursively, skipping `n
 
 ## What it sends and reads
 
-- Only packages from a public registry: uv `source = { registry = … }` (PyPI), Cargo
-  `registry+…`/`sparse+…` sources (crates.io) and npm entries with an `http(s)` `resolved` URL.
-  Path, git, editable and workspace packages are never sent. Only name, version and ecosystem go
-  to `api.osv.dev`; lockfiles hold no secrets.
+- Only packages from the public registries: uv `source = { registry = "https://pypi.org/simple" }`,
+  Cargo `registry+https://github.com/rust-lang/crates.io-index` or `sparse+https://index.crates.io/`,
+  npm entries resolved from `https://registry.npmjs.org/`, and npm entries without `resolved`
+  whose version is a plain version (`omit-lockfile-registry-resolved`: npm omits only registry
+  URLs). A package of another index (a private one) is never sent; the run counts it in a note
+  ("not checked"). Path, git, editable and workspace packages are no registry packages. Only name,
+  version and ecosystem go to `api.osv.dev`; lockfiles hold no secrets.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
@@ -38,8 +41,8 @@ One tab-separated line per finding on stdout:
 - fix: the fixed version of the range the installed version is in, else the lowest fix above it,
   else `-`.
 - group: for `uv.lock` how the project reaches the package: `main` (runtime), a dependency group
-  (`dev`, `docs`, …) or `extra:<name>`, comma-separated when several and not `main`; for npm `main`
-  or `dev`; for Cargo `-` (Cargo.lock does not record dev-dependencies).
+  (`dev`, `docs`, …) or `extra:<name>`, comma-separated when several and not `main`; for npm `dev`
+  for `"dev": true`, else `main` (`devOptional` is also an optional dependency of a runtime package); for Cargo `-` (Cargo.lock does not record dev-dependencies).
 
 A summary line goes to stderr. `--json` prints one document instead: `lockfiles`, `packages`,
 `findings` and `allowed` (each with `aliases`, `summary`, and for `allowed` the reason), `notes`,
