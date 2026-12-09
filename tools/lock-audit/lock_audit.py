@@ -195,8 +195,11 @@ def parse_npm(text: str, label: str) -> list[Package]:
         # Only installed packages (a node_modules path): the root and workspace directories
         # (`packages/x`, the targets of links) are local code.
         parts = key.split("/")
-        if "node_modules" not in parts or not isinstance(p, dict) or p.get("link") or p.get("inBundle") \
-                or not isinstance(p.get("version"), str):
+        if "node_modules" not in parts:
+            continue
+        if not isinstance(p, dict) or not (p.get("link") or isinstance(p.get("version"), str)):
+            raise AuditError(f"package entry {key!r} is malformed")
+        if p.get("link") or p.get("inBundle"):
             continue
         last = len(parts) - 1 - parts[::-1].index("node_modules")
         name = p.get("name") or "/".join(parts[last + 1:])

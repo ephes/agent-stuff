@@ -1072,6 +1072,23 @@ class DailyTest(unittest.TestCase):
         self.assertIn("1x ok line", everything)
         self.assertIn("2 wegen Secret-Verdacht nicht weitergegeben", everything)
 
+    def test_malformed_digest_rows_keep_the_cursor_and_the_audit_still_runs(self):
+        (self.data / "runs.json").write_text(json.dumps({"runs": [{"name": "r1", "last_attempt": [1]}]}))
+        self.audit([self.finding("filelock", "GHSA-a")])
+        self.run_check()
+        state = json.loads((self.tmp / "state" / "daily.json").read_text())
+        self.assertEqual({"retry_at": T0 + 3600}, state["harness_problems"])
+        self.assertIn("lock_audit", state)
+        # a duty that crashes otherwise is logged and retried; the other one still runs
+        (self.tmp / "audit.args").unlink()
+        with mock.patch.object(cw, "daily_problems", side_effect=RuntimeError("boom")):
+            self.run_check(now=T0 + 2 * 86400)
+        state = json.loads((self.tmp / "state" / "daily.json").read_text())
+        self.assertEqual(T0 + 2 * 86400 + 3600, state["harness_problems"]["retry_at"])
+        self.assertTrue((self.tmp / "audit.args").exists())
+        self.assertIn("daily harness_problems failed: RuntimeError: boom",
+                      (self.tmp / "state" / "watchdog.log").read_text())
+
     def test_unreadable_work_app_keeps_the_cursor_and_retries_later(self):
         self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
         (self.data / "runs-down").touch()
@@ -1162,13 +1179,21 @@ class DailyTest(unittest.TestCase):
         self.assertIn("workapp-unreachable", out.getvalue())
         self.assertTrue((self.tmp / "audit.args").exists())
         # other malformed answers: never a crash of the check; a bad primary flag leaves the role unknown
-        cases = [({"flags": [{"name": "watchdog_primary", "value": 42}]}, {"runs": []}, False),
-                 ({"flags": []}, [], True), ({"flags": []}, {"runs": [None]}, True)]
-        for n, (flag_doc, run_doc, daily) in enumerate(cases):
+        bad_flag = [{"name": "watchdog_primary", "value": v} for v in (42, None, False, 0)]
+        bad_flag.append({"name": "watchdog_primary"})
+        cases = [({"flags": [f]}, {"runs": []}, False, {"heartbeats": []}) for f in bad_flag]
+        cases += [({"flags": []}, [], True, {"heartbeats": []}),
+                  ({"flags": []}, {"runs": [None]}, True, {"heartbeats": []}),
+                  ({"flags": []}, {"runs": [{}]}, True, {"heartbeats": []}),
+                  ({"flags": []}, {"runs": [{"name": "r", "current_attempt": [1]}]}, True, {"heartbeats": []}),
+                  ({"flags": []}, {"runs": []}, False, {"heartbeats": [{"last_seen": cw.iso_utc(T0)}]}),
+                  ({"flags": []}, {"runs": []}, False,
+                   {"heartbeats": [{"agent": "watchdog-studio", "last_seen": "soon"}]})]
+        for n, (flag_doc, run_doc, daily, beat_doc) in enumerate(cases):
             (self.tmp / "audit.args").unlink(missing_ok=True)
 
-            def answer(cfg, *a, flag_doc=flag_doc, run_doc=run_doc):
-                doc = ({"heartbeats": []} if a == ("heartbeats",) else flag_doc if a[:2] == ("flag", "list")
+            def answer(cfg, *a, flag_doc=flag_doc, run_doc=run_doc, beat_doc=beat_doc):
+                doc = (beat_doc if a == ("heartbeats",) else flag_doc if a[:2] == ("flag", "list")
                        else run_doc)
                 if not isinstance(doc, dict):
                     raise cw.WorkAppError("the answer is no JSON object")

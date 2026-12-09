@@ -712,9 +712,15 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     try:
         flags = rows(work_json(cfg, "flag", "list"), "flags", "flag list")
         beat_rows = rows(work_json(cfg, "heartbeats"), "heartbeats", "heartbeats")
-        beats = {str(b.get("agent")): parse_iso(b.get("last_seen")) if isinstance(b.get("last_seen"), str)
-                 else None for b in beat_rows}
-        primary = next((f.get("value") for f in flags if f.get("name") == "watchdog_primary"), "") or "studio"
+        beats: dict[str, float] = {}
+        for b in beat_rows:
+            agent, seen = b.get("agent"), b.get("last_seen")
+            ts = parse_iso(seen) if isinstance(seen, str) else None
+            if not isinstance(agent, str) or ts is None:
+                raise WorkAppError("heartbeats: a row without agent name or readable last_seen")
+            beats[agent] = ts
+        flag = next((f for f in flags if f.get("name") == "watchdog_primary"), None)
+        primary = "studio" if flag is None else flag.get("value")  # the default only for an absent flag
         if not isinstance(primary, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", primary):
             raise WorkAppError("flag watchdog_primary: not a host name")
     except WorkAppError as exc:
@@ -724,8 +730,6 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
     if primary != cfg.host:
         seen = beats.get(f"watchdog-{primary}")
-        if seen is None and f"watchdog-{primary}" in beats:
-            res.daily = False  # the primary's heartbeat is there but unreadable: role unknown
         if seen is not None and now - seen <= cfg.f("PRIMARY_STALE_MIN") * 60:
             res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting nothing")
             return False
@@ -739,6 +743,15 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         return True
+    try:
+        check_runs(cfg, now, since, beats, unacked, active, res)
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:  # a row of another shape
+        res.add("workapp", "workapp-unreachable", f"work app answer malformed: {type(exc).__name__} {exc}")
+    return True
+
+
+def check_runs(cfg: Config, now: float, since: float, beats: dict, unacked: list, active: list,
+               res: CheckResult) -> None:
     coord = beats.get(cfg.s("COORDINATOR_AGENT"))
     if coord is None:
         res.add("heartbeat", "heartbeat-stale", f"no work-app heartbeat {cfg.s('COORDINATOR_AGENT')}")
@@ -773,7 +786,6 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
                     f"{where}: progress unchanged for {minutes(now - moved)} ({att.get('progress') or '-'})")
     res.info.append(f"runs active {len(active)}, unacknowledged since switch "
                     f"{sum(1 for k in res.findings if k.kind in ('report-unacked', 'run-unknown'))}")
-    return True
 
 
 def capacity_note(cfg: Config) -> str:
@@ -1138,7 +1150,7 @@ def daily_problems(cfg: Config, state: dict, now: float) -> None:
     backup = json.loads(json.dumps(st))
     try:
         lines, total, reports, withheld = collect_problems(cfg, state, now)
-    except WorkAppError as exc:
+    except (WorkAppError, KeyError, TypeError, AttributeError, ValueError) as exc:  # unreadable or malformed
         state["harness_problems"] = dict(backup, retry_at=now + 3600)
         log_line(cfg, "watchdog.log", f"harness problems: work app not readable: {exc}", now)
         return
@@ -1232,10 +1244,16 @@ def daily_due(cfg: Config, state: dict, now: float) -> bool:
 
 def daily(cfg: Config, state: dict, now: float) -> None:
     """The daily duties of the reporting instance (after the check, under the same lock)."""
-    if cfg.workapp and due(cfg, state, "harness_problems", "PROBLEMS_INTERVAL_MIN", now):
-        daily_problems(cfg, state, now)
-    if due(cfg, state, "lock_audit", "LOCK_AUDIT_INTERVAL_MIN", now):
-        daily_lock_audit(cfg, state, now)
+    duties = [("harness_problems", "PROBLEMS_INTERVAL_MIN", daily_problems)] if cfg.workapp else []
+    duties.append(("lock_audit", "LOCK_AUDIT_INTERVAL_MIN", daily_lock_audit))
+    for name, interval, duty in duties:
+        if not due(cfg, state, name, interval, now):
+            continue
+        try:  # one duty failing never stops the other
+            duty(cfg, state, now)
+        except Exception as exc:  # noqa: BLE001 - logged; the duty stays due an hour later
+            state.setdefault(name, {})["retry_at"] = now + 3600
+            log_line(cfg, "watchdog.log", f"daily {name} failed: {type(exc).__name__}: {exc}", now)
 
 
 # ---------------------------------------------------------------- diag supervisor

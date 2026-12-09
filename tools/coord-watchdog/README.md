@@ -167,7 +167,10 @@ primary; they stay due then) a cycle runs two jobs once a day each, under their 
 output in `daily.log`; `DAILY_DETACH=0` runs them inline), so the check process ends at once and a
 slow audit never makes launchd skip an interval (a child that finds `daily.lock` held does
 nothing). The role comes from the flags and heartbeats alone: a failing run list does not stop
-the primary's daily duties, and an answer without a heartbeat list stops a secondary's (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
+the primary's daily duties, and any malformed flag or heartbeat answer (a `watchdog_primary` that
+is no host name, a heartbeat without agent or readable time) counts as an unreadable work app and
+leaves them due. A malformed run row is reported as `workapp-unreachable` instead of ending the
+check; one daily duty that fails is logged and retried an hour later without stopping the other (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
 disables one). Both report only what is new, through stage (c) without the herdr popup (a digest is
 no interruption): `notifications.log` and notes on `NOTIFY_WORK_ITEM`, split into several notes
 when long.
