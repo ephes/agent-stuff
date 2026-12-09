@@ -1,0 +1,10 @@
+# lock-audit allowlist: advisories that are known and deliberately left open.
+# Each entry needs a reason and an expiry date; after that date it allows nothing again.
+# `package` and `lockfile` (a glob over the path lock-audit prints) narrow an entry.
+#
+# [[allow]]
+# id = "GHSA-xxxx-xxxx-xxxx"        # or an alias (PYSEC-..., CVE-..., RUSTSEC-...)
+# package = "paramiko"
+# lockfile = "*/ops-deploy/uv.lock"
+# reason = "the fix is only in the next major version; planned with the ops-deploy refresh"
+# expires = 2027-03-01

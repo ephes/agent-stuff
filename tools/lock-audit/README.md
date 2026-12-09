@@ -1,0 +1,88 @@
+# lock-audit
+
+Checks lockfiles against [OSV](https://osv.dev) so security updates are found without Dependabot
+(its alerts are off for these repositories). Python 3.11+ stdlib only.
+
+```sh
+python3.14 tools/lock-audit/bin/lock-audit ~/projects/fastdeploy ~/projects/graphyard
+python3.14 tools/lock-audit/bin/lock-audit ~/projects/ops-control --exclude '*/vault-migration/*' --json
+python3.14 tools/lock-audit/bin/lock-audit uv.lock --allowlist tools/lock-audit/allowlist.toml
+```
+
+Arguments are lockfiles or directories. In a directory that is the top of a git checkout only the
+tracked `uv.lock`, `Cargo.lock` and `package-lock.json` files count (an untracked nested copy or a
+vendored tree does not); other directories are searched recursively, skipping `node_modules`,
+`.venv`, `target` and the like. `--exclude GLOB` (repeatable) leaves out matching paths.
+
+## What it sends and reads
+
+- Only packages from a public registry: uv `source = { registry = … }` (PyPI), Cargo
+  `registry+…`/`sparse+…` sources (crates.io) and npm entries with an `http(s)` `resolved` URL.
+  Path, git, editable and workspace packages are never sent. Only name, version and ecosystem go
+  to `api.osv.dev`; lockfiles hold no secrets.
+- `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
+  again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
+- Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
+  package already names is not reported twice (GHSA ids come first).
+
+## Output
+
+One tab-separated line per finding on stdout:
+
+```text
+<lockfile>  <ecosystem>  <package> <version>  <id>  <severity>  fix <version>  <group>
+```
+
+- severity: the advisory's label (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`), `INFO:<kind>` for
+  RustSec notices (`unmaintained`, `unsound`), `CVSS` when only a vector is given, else `UNKNOWN`.
+- fix: the fixed version of the range the installed version is in, else the lowest fix above it,
+  else `-`.
+- group: for `uv.lock` how the project reaches the package: `main` (runtime), a dependency group
+  (`dev`, `docs`, …) or `extra:<name>`, comma-separated when several and not `main`; for npm `main`
+  or `dev`; for Cargo `-` (Cargo.lock does not record dev-dependencies).
+
+A summary line goes to stderr. `--json` prints one document instead: `lockfiles`, `packages`,
+`findings` and `allowed` (each with `aliases`, `summary`, and for `allowed` the reason), `notes`,
+`errors`.
+
+Exit codes: `0` clean, `1` findings, `2` error. An error (a lockfile that cannot be read, a
+network or API failure, a bad allowlist, no lockfile found) always gives `2`, also when nothing was
+found, so an incomplete run never reads as clean. On a network or API failure no finding is
+printed; an unreadable lockfile still lets the other lockfiles report.
+
+## Allowlist
+
+`--allowlist FILE` (TOML; the shipped [`allowlist.toml`](allowlist.toml) is the one coord-watchdog
+uses):
+
+```toml
+[[allow]]
+id = "GHSA-xxxx-xxxx-xxxx"   # or an alias of it
+package = "paramiko"          # optional
+lockfile = "*/ops-deploy/uv.lock"   # optional glob
+reason = "why it stays open"
+expires = 2027-03-01
+```
+
+`id`, `reason` and `expires` are required; an unknown key or a missing field is an error (exit 2).
+An allowed finding moves to `allowed` and does not count. From the day after `expires` the entry
+allows nothing and stderr (`notes` in JSON) names it.
+
+## Daily run
+
+[coord-watchdog](../coord-watchdog/README.md) runs `lock-audit --json` once a day on the reporting
+instance (studio) over `LOCK_AUDIT_PATHS` (the infrastructure repos under `~/projects`;
+`tools/vault-migration` of ops-control is excluded because it belongs to the password migration)
+with this allowlist, and sends one line per package version with a new advisory (`Lock-Audit: neue
+Sicherheitsbefunde`, a note on the work-app item `coord-watchdog`, no herdr popup). A finding
+already reported is not reported again while it stays; an error is reported as "Lock-Audit
+unvollständig" and keeps the known findings.
+
+## Tests
+
+```sh
+cd tools/lock-audit && python3.14 -m unittest discover -s tests -t .
+```
+
+Hermetic: small lockfile fixtures and a fake OSV transport (more than one block, page tokens,
+withdrawn advisories, aliases, network errors, dev groups, the allowlist).

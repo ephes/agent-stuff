@@ -1,0 +1,380 @@
+"""Hermetic tests: small lockfile fixtures and a fake OSV transport (no network)."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import json
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import lock_audit  # noqa: E402
+
+UV_LOCK = textwrap.dedent("""\
+    version = 1
+    revision = 3
+
+    [[package]]
+    name = "demo"
+    version = "0.1.0"
+    source = { editable = "." }
+    dependencies = [
+        { name = "requests" },
+    ]
+
+    [package.optional-dependencies]
+    docs = [
+        { name = "pymdown-extensions" },
+    ]
+
+    [package.dev-dependencies]
+    dev = [
+        { name = "pytest" },
+        { name = "filelock" },
+    ]
+
+    [[package]]
+    name = "requests"
+    version = "2.31.0"
+    source = { registry = "https://pypi.org/simple" }
+    dependencies = [
+        { name = "urllib3" },
+    ]
+
+    [[package]]
+    name = "urllib3"
+    version = "2.0.0"
+    source = { registry = "https://pypi.org/simple" }
+
+    [[package]]
+    name = "pytest"
+    version = "8.0.0"
+    source = { registry = "https://pypi.org/simple" }
+    dependencies = [
+        { name = "urllib3" },
+    ]
+
+    [[package]]
+    name = "filelock"
+    version = "4.2.10"
+    source = { registry = "https://pypi.org/simple" }
+
+    [[package]]
+    name = "pymdown-extensions"
+    version = "10.21.3"
+    source = { registry = "https://pypi.org/simple" }
+
+    [[package]]
+    name = "localpkg"
+    version = "0.0.1"
+    source = { path = "vendor/localpkg" }
+""")
+
+CARGO_LOCK = textwrap.dedent("""\
+    version = 4
+
+    [[package]]
+    name = "agent"
+    version = "0.1.0"
+
+    [[package]]
+    name = "serde_json"
+    version = "1.0.154"
+    source = "registry+https://github.com/rust-lang/crates.io-index"
+
+    [[package]]
+    name = "gitdep"
+    version = "0.2.0"
+    source = "git+https://github.com/example/gitdep#abc"
+""")
+
+NPM_LOCK = json.dumps({
+    "name": "front", "lockfileVersion": 3, "requires": True,
+    "packages": {
+        "": {"name": "front", "version": "1.0.0"},
+        "node_modules/ws": {"version": "8.0.0", "resolved": "https://registry.npmjs.org/ws/-/ws-8.0.0.tgz"},
+        "node_modules/@scope/tool": {"version": "2.0.0", "dev": True,
+                                     "resolved": "https://registry.npmjs.org/@scope/tool/-/tool-2.0.0.tgz"},
+        "node_modules/linked": {"resolved": "../linked", "link": True},
+        "node_modules/gitpkg": {"version": "1.0.0", "resolved": "git+ssh://git@github.com/x/gitpkg.git#abc"},
+    },
+})
+
+
+def vuln(vid, name, eco, introduced="0", fixed=None, sev="HIGH", aliases=(), withdrawn=None):
+    events = [{"introduced": introduced}] + ([{"fixed": fixed}] if fixed else [])
+    v = {"id": vid, "aliases": list(aliases), "summary": f"{vid} in {name}",
+         "database_specific": {"severity": sev},
+         "affected": [{"package": {"ecosystem": eco, "name": name},
+                       "ranges": [{"type": "ECOSYSTEM", "events": events}]}]}
+    if withdrawn:
+        v["withdrawn"] = withdrawn
+    return v
+
+
+class FakeOSV:
+    """Answers querybatch from ``index`` ((ecosystem, name, version) -> ids) and vulns/<id> from
+    ``details``; records every request."""
+
+    def __init__(self, index, details, fail_on=None, pages=None):
+        self.index = index
+        self.details = details
+        self.fail_on = fail_on
+        self.pages = pages or {}
+        self.batches: list[list[dict]] = []
+        self.gets: list[str] = []
+
+    def post(self, path, payload):
+        assert path == "/v1/querybatch"
+        if self.fail_on == "post":
+            raise lock_audit.AuditError("OSV POST: connection refused")
+        self.batches.append(payload["queries"])
+        results = []
+        for q in payload["queries"]:
+            key = (q["package"]["ecosystem"], q["package"]["name"], q["version"])
+            ids = self.index.get(key, [])
+            if key in self.pages and "page_token" not in q:
+                results.append({"vulns": [{"id": i} for i in ids[:1]], "next_page_token": "t1"})
+            elif key in self.pages:
+                results.append({"vulns": [{"id": i} for i in ids[1:]]})
+            else:
+                results.append({"vulns": [{"id": i} for i in ids]} if ids else {})
+        return {"results": results}
+
+    def get(self, path):
+        if self.fail_on == "get":
+            raise lock_audit.AuditError("OSV GET: timed out")
+        vid = path.rsplit("/", 1)[-1]
+        self.gets.append(vid)
+        return self.details[vid]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "py").mkdir()
+        (self.tmp / "py" / "uv.lock").write_text(UV_LOCK)
+        (self.tmp / "rs").mkdir()
+        (self.tmp / "rs" / "Cargo.lock").write_text(CARGO_LOCK)
+        (self.tmp / "js").mkdir()
+        (self.tmp / "js" / "package-lock.json").write_text(NPM_LOCK)
+        (self.tmp / "js" / "node_modules" / "x").mkdir(parents=True)
+        (self.tmp / "js" / "node_modules" / "x" / "package-lock.json").write_text(NPM_LOCK)
+        self.osv = FakeOSV(
+            index={("PyPI", "filelock", "4.2.10"): ["GHSA-22wc-j8c9-7gxg", "PYSEC-2026-1"],
+                   ("PyPI", "urllib3", "2.0.0"): ["GHSA-url3"],
+                   ("PyPI", "pymdown-extensions", "10.21.3"): ["GHSA-gm37-52c6-37mw"],
+                   ("crates.io", "serde_json", "1.0.154"): ["RUSTSEC-2026-0001"],
+                   ("npm", "ws", "8.0.0"): ["GHSA-ws-old"],
+                   ("npm", "@scope/tool", "2.0.0"): ["GHSA-tool"]},
+            details={"GHSA-22wc-j8c9-7gxg": vuln("GHSA-22wc-j8c9-7gxg", "filelock", "PyPI", fixed="4.3.0",
+                                                  sev="MODERATE", aliases=["PYSEC-2026-1"]),
+                     "PYSEC-2026-1": vuln("PYSEC-2026-1", "filelock", "PyPI", fixed="4.3.0",
+                                          aliases=["GHSA-22wc-j8c9-7gxg"]),
+                     "GHSA-url3": vuln("GHSA-url3", "urllib3", "PyPI", introduced="2.0.0", fixed="2.0.7"),
+                     "GHSA-gm37-52c6-37mw": vuln("GHSA-gm37-52c6-37mw", "pymdown-extensions", "PyPI",
+                                                 fixed="11.0.1"),
+                     "RUSTSEC-2026-0001": vuln("RUSTSEC-2026-0001", "serde_json", "crates.io",
+                                               fixed="1.0.160", sev=""),
+                     "GHSA-ws-old": vuln("GHSA-ws-old", "ws", "npm", fixed="8.1.0",
+                                         withdrawn="2026-12-01T00:00:00Z"),
+                     "GHSA-tool": vuln("GHSA-tool", "@scope/tool", "npm", fixed="2.0.1", sev="LOW")})
+
+    def run_cli(self, *args, today=dt.date(2026, 12, 9)):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = lock_audit.main([str(a) for a in args], transport=self.osv, today=today)
+        return rc, out.getvalue(), err.getvalue()
+
+
+class ParseTest(Base):
+    def test_uv_registry_packages_and_groups(self):
+        pkgs = lock_audit.parse_uv(UV_LOCK, "uv.lock")
+        got = {p.name: p.group for p in pkgs}
+        self.assertEqual({"requests": "main", "urllib3": "main", "pytest": "dev", "filelock": "dev",
+                          "pymdown-extensions": "extra:docs"}, got)  # no root, no path package
+
+    def test_cargo_only_registry(self):
+        self.assertEqual(["serde_json"], [p.name for p in lock_audit.parse_cargo(CARGO_LOCK, "c")])
+
+    def test_npm_registry_scoped_and_dev(self):
+        pkgs = lock_audit.parse_npm(NPM_LOCK, "p")
+        self.assertEqual({("ws", "main"), ("@scope/tool", "dev")}, {(p.name, p.group) for p in pkgs})
+
+    def test_lockfiles_found_outside_skipped_dirs(self):
+        found = lock_audit.find_lockfiles([str(self.tmp)], [])
+        self.assertEqual(3, len(found))
+        self.assertFalse(any("node_modules" in str(p) for p in found))
+        found = lock_audit.find_lockfiles([str(self.tmp)], ["*/rs/*"])
+        self.assertEqual(2, len(found))
+
+    def test_git_checkout_reports_tracked_lockfiles_only(self):
+        import subprocess
+        repo = self.tmp / "repo"
+        (repo / "sub").mkdir(parents=True)
+        (repo / "uv.lock").write_text(UV_LOCK)
+        (repo / "sub" / "Cargo.lock").write_text(CARGO_LOCK)
+        (repo / "copy").mkdir()
+        (repo / "copy" / "uv.lock").write_text(UV_LOCK)  # an untracked nested copy
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "uv.lock", "sub/Cargo.lock"], check=True)
+        found = lock_audit.find_lockfiles([str(repo)], [])
+        self.assertEqual([repo / "sub" / "Cargo.lock", repo / "uv.lock"], found)
+
+    def test_version_order_and_fix(self):
+        k = lock_audit.version_key
+        self.assertLess(k("4.2.10"), k("4.3.0"))
+        self.assertLess(k("4.2.9"), k("4.2.10"))
+        self.assertLess(k("1.0.0-rc.1"), k("1.0.0"))
+        self.assertLess(k("2.0rc1"), k("2.0"))
+        self.assertLess(k("1.0"), k("1.0.post1"))
+        self.assertEqual(k("1.0"), k("1.0.0"))
+        v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "Foo_Bar"}, "ranges": [
+            {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.3"},
+                                             {"introduced": "2.0"}, {"fixed": "2.0.5"}]}]}]}
+        pkg = lock_audit.Package("l", "PyPI", "foo-bar", "2.0.1", "main")
+        self.assertEqual("2.0.5", lock_audit.fixed_version(v, pkg))
+        pkg = lock_audit.Package("l", "PyPI", "foo-bar", "1.0", "main")
+        self.assertEqual("1.2.3", lock_audit.fixed_version(v, pkg))
+
+
+class AuditTest(Base):
+    def test_fixture_findings_exactly(self):
+        rc, out, err = self.run_cli(self.tmp, "--json")
+        self.assertEqual(1, rc, err)
+        data = json.loads(out)
+        got = sorted((Path(f["lockfile"]).name, f["package"], f["id"], f["severity"], f["fixed"], f["group"])
+                     for f in data["findings"])
+        self.assertEqual(sorted([
+            ("uv.lock", "filelock", "GHSA-22wc-j8c9-7gxg", "MODERATE", "4.3.0", "dev"),  # PYSEC alias folded
+            ("uv.lock", "urllib3", "GHSA-url3", "HIGH", "2.0.7", "main"),
+            ("uv.lock", "pymdown-extensions", "GHSA-gm37-52c6-37mw", "HIGH", "11.0.1", "extra:docs"),
+            ("Cargo.lock", "serde_json", "RUSTSEC-2026-0001", "UNKNOWN", "1.0.160", "-"),
+            ("package-lock.json", "@scope/tool", "GHSA-tool", "LOW", "2.0.1", "dev"),
+        ]), got)  # the withdrawn ws advisory is not there
+        self.assertEqual([], data["errors"])
+        self.assertNotIn("PYSEC-2026-1", self.osv.gets)  # details only once per advisory, alias skipped
+        self.assertEqual(len(set(self.osv.gets)), len(self.osv.gets))
+
+    def test_text_lines(self):
+        rc, out, _ = self.run_cli(self.tmp / "py" / "uv.lock")
+        self.assertEqual(1, rc)
+        self.assertIn("\tPyPI\tfilelock 4.2.10\tGHSA-22wc-j8c9-7gxg\tMODERATE\tfix 4.3.0\tdev", out)
+        self.assertEqual(3, len(out.splitlines()))
+
+    def test_more_than_one_block(self):
+        rc, out, _ = self.run_cli(self.tmp, "--json", "--batch-size", "2")
+        self.assertEqual(1, rc)
+        self.assertGreater(len(self.osv.batches), 2)
+        self.assertTrue(all(len(b) <= 2 for b in self.osv.batches))
+        self.assertEqual(5, len(json.loads(out)["findings"]))
+
+    def test_next_page_token_is_followed(self):
+        self.osv.pages[("PyPI", "filelock", "4.2.10")] = True
+        self.osv.index[("PyPI", "filelock", "4.2.10")] = ["GHSA-22wc-j8c9-7gxg", "GHSA-second"]
+        self.osv.details["GHSA-second"] = vuln("GHSA-second", "filelock", "PyPI", fixed="4.4.0")
+        rc, out, _ = self.run_cli(self.tmp / "py", "--json")
+        ids = {f["id"] for f in json.loads(out)["findings"] if f["package"] == "filelock"}
+        self.assertEqual({"GHSA-22wc-j8c9-7gxg", "GHSA-second"}, ids)
+
+    def test_clean_is_zero(self):
+        self.osv.index = {}
+        rc, out, err = self.run_cli(self.tmp)
+        self.assertEqual((0, ""), (rc, out), err)
+
+    def test_network_error_is_two_never_clean(self):
+        for where in ("post", "get"):
+            self.osv.fail_on = where
+            rc, out, err = self.run_cli(self.tmp, "--json")
+            self.assertEqual(2, rc, where)
+            data = json.loads(out)
+            self.assertEqual([], data["findings"])
+            self.assertTrue(data["errors"])
+        self.osv.index = {}
+        self.osv.fail_on = "post"
+        rc, _, err = self.run_cli(self.tmp)
+        self.assertEqual(2, rc)
+        self.assertIn("INCOMPLETE", err)
+
+    def test_unreadable_lockfile_is_two(self):
+        (self.tmp / "py" / "uv.lock").write_text("not = [toml")
+        rc, out, err = self.run_cli(self.tmp, "--json")
+        self.assertEqual(2, rc)
+        data = json.loads(out)
+        self.assertEqual(1, len(data["errors"]))
+        self.assertTrue(data["findings"])  # the other lockfiles were still checked
+
+    def test_no_lockfile_is_two(self):
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        self.assertEqual(2, self.run_cli(empty)[0])
+
+
+class AllowlistTest(Base):
+    def write(self, text):
+        p = self.tmp / "allow.toml"
+        p.write_text(textwrap.dedent(text))
+        return p
+
+    def test_allowed_finding_moves_out_and_alias_matches(self):
+        allow = self.write("""\
+            [[allow]]
+            id = "PYSEC-2026-1"
+            package = "filelock"
+            reason = "dev only, bumped with the next refresh"
+            expires = 2026-12-31
+        """)
+        rc, out, _ = self.run_cli(self.tmp / "py", "--json", "--allowlist", allow)
+        data = json.loads(out)
+        self.assertEqual(["GHSA-22wc-j8c9-7gxg"], [f["id"] for f in data["allowed"]])
+        self.assertIn("dev only", data["allowed"][0]["allowed"])
+        self.assertNotIn("filelock", [f["package"] for f in data["findings"]])
+        self.assertEqual(1, rc)  # urllib3 and pymdown stay
+
+    def test_everything_allowed_is_clean(self):
+        allow = self.write("""\
+            [[allow]]
+            id = "RUSTSEC-2026-0001"
+            reason = "waits for the guard rollout"
+            expires = "2027-01-15"
+        """)
+        rc, _, err = self.run_cli(self.tmp / "rs", "--allowlist", allow)
+        self.assertEqual(0, rc, err)
+
+    def test_expired_entry_allows_nothing(self):
+        allow = self.write("""\
+            [[allow]]
+            id = "RUSTSEC-2026-0001"
+            reason = "old"
+            expires = 2026-12-01
+
+            [[allow]]
+            id = "GHSA-gone"
+            reason = "old"
+            expires = 2026-11-01
+        """)
+        rc, out, err = self.run_cli(self.tmp / "rs", "--allowlist", allow)
+        self.assertEqual(1, rc)
+        self.assertIn("RUSTSEC-2026-0001", out)
+        self.assertIn("expired on 2026-12-01", err)
+        self.assertIn("GHSA-gone expired on 2026-11-01 (matches nothing; remove it)", err)
+
+    def test_entry_without_reason_or_date_is_an_error(self):
+        for body in ('[[allow]]\nid = "X"\nexpires = 2027-01-01\n',
+                     '[[allow]]\nid = "X"\nreason = "r"\n',
+                     '[[allow]]\nid = "X"\nreason = "r"\nexpires = "soon"\n',
+                     '[[allow]]\nid = "X"\nreason = "r"\nexpires = 2027-01-01\nwhy = "typo"\n'):
+            allow = self.write(body)
+            rc, _, err = self.run_cli(self.tmp / "rs", "--allowlist", allow)
+            self.assertEqual(2, rc, body)
+
+
+if __name__ == "__main__":
+    unittest.main()
