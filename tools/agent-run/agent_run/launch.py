@@ -214,12 +214,12 @@ ISO_FRACTION = re.compile(r"(T\d\d:\d\d:\d\d)\.(\d{1,6})")
 
 
 def _instant(text):
-    """An ISO time stamp as an aware instant, or None. ``Z`` and a fraction of one to six digits are
-    accepted on every Python the runner uses (3.9's ``fromisoformat`` takes neither)."""
+    """An ISO time stamp as an aware instant, or None. ``t``/``z`` in either case and a fraction of one
+    to six digits are accepted on every Python the runner uses (3.9's ``fromisoformat`` takes none)."""
     if not isinstance(text, str):
         return None
-    text = ISO_FRACTION.sub(lambda m: f"{m.group(1)}.{m.group(2).ljust(6, '0')}", text.strip())
-    if text.endswith(("Z", "z")):
+    text = ISO_FRACTION.sub(lambda m: f"{m.group(1)}.{m.group(2).ljust(6, '0')}", text.strip().upper())
+    if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     try:
         moment = datetime.fromisoformat(text)

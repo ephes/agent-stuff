@@ -576,7 +576,7 @@ class PreviousReportTests(Base):
         got = launch.previous_report(current, {"name": name, "id": 7, "attempts": [server("a", 10)]}, "studio")
         self.assertEqual(str(old / "report.out"), got["path"])
         # Any ISO form of the end works (one fraction digit, Z); one that cannot be ordered: no pointer.
-        a["finished_at"], b["finished_at"] = "2026-12-09T10:00:00.6Z", "2026-12-09T10:00:00.5+00:00"
+        a["finished_at"], b["finished_at"] = "2026-12-09t10:00:00.6z", "2026-12-09T10:00:00.5+00:00"
         self.assertEqual(aid("a"), pick(a, b))
         self.assertIn("ended 2026-12-09 10:00 UTC", launch.PREVIOUS_NOTE.format(
             **launch.previous_report(current, {"name": name, "attempts": [a]}, "studio")))
@@ -678,10 +678,22 @@ class ProblemTests(Base):
         with mock.patch.object(problems.os, "write", short_write), redirect_stdout(io.StringIO()):
             self.assertEqual(0, problems.record(adir, aid, ["slow disk"]))
         self.assertIn("3. slow disk\n", problems.section(adir))
-        with mock.patch.object(problems.os, "write", side_effect=OSError(28, "No space left on device")), \
+        before = problems.path(adir).read_bytes()
+
+        def part_then_full(fd, data):  # some bytes land, then the disk is full
+            if len(data) > 5:
+                return real_write(fd, data[:-5])
+            raise OSError(28, "No space left on device")
+
+        with mock.patch.object(problems.os, "write", part_then_full), \
                 redirect_stderr(io.StringIO()) as err:
             self.assertEqual(1, problems.record(adir, aid, ["full disk"]))
         self.assertIn("not recorded", err.getvalue())
+        self.assertEqual(before, problems.path(adir).read_bytes())
+        with mock.patch.object(problems.os, "fsync", side_effect=OSError(5, "I/O error")), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(1, problems.record(adir, aid, ["no sync"]))
+        self.assertEqual(before, problems.path(adir).read_bytes())
         with redirect_stdout(io.StringIO()):
             for n in range(problems.MAX_ENTRIES - 4):
                 self.assertEqual(0, problems.record(adir, aid, [f"p{n}"]))
