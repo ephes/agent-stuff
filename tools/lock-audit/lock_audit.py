@@ -83,7 +83,7 @@ def git_tracked(top: Path) -> list[Path] | None:
     if not (top / ".git").exists():
         return None
     try:
-        r = subprocess.run(["git", "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60)
+        r = subprocess.run(["git", "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:

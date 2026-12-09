@@ -1284,9 +1284,8 @@ class DailyTest(unittest.TestCase):
                 raise OSError("read-only")
             real_log(cfg, name, text, now)
 
-        with mock.patch.object(cw, "log_line", side_effect=log):
-            with mock.patch.object(cw, "work_note", return_value=True):
-                self.run_check(now=T0 + 3 * 86400, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        with mock.patch.object(cw, "log_line", side_effect=log), mock.patch.object(cw, "work_note", return_value=True):
+            self.run_check(now=T0 + 3 * 86400, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         box = json.loads((self.tmp / "state" / "daily.json").read_text())["outbox"]
         self.assertIn("GHSA-z", box[-1]["body"])  # the work app has it, the log not yet: it stays
         self.assertEqual((False, True), (box[-1]["logged"], box[-1]["noted"]))
