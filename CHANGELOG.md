@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Codex rules (`coordination/rules/codex-common.md`): a worker records harness problems with
+  `agent-run problem "<one line>"`; the runner adds them to its report under
+  `## Runner: harness problems` (agent-run changelog).
+
 - Skill diet (ops-meta `reviews/harness-unhobbling-20261209.md`, findings 13
   and 20): every rule is stated once, in the skill that owns it, plainly and
   with a one-clause reason; other skills point there. Incident background

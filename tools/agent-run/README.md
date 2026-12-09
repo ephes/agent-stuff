@@ -32,6 +32,8 @@ $A rollback-handoff <job>... --coord-dir <dir> [--apply]   # rollback window: st
 # inside a clerk run (environment from the runner):
 $A intent --sha <merge sha> --branch main --deploy-target <service|none>   # BEFORE the push
 $A integrated --sha <merge sha> --deploy ok|none|failed|unclear           # after push + deploy
+# inside any run (on the worker's PATH as `agent-run`):
+$A problem "<one line>"   # a harness problem for the final report (section "Harness problems")
 ```
 
 Configuration: `WORK_API_URL` and `WORK_API_TOKEN` (a token with the scopes `runner scheduler`)
@@ -96,6 +98,15 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
 - Every brief (Claude and Codex) ends with a `Clock:` line: the attempt's recorded start
   (`started_at`) in UTC, so the worker can pace long steps (the rules' ~10-hour bound) against
   `date -u`.
+- A new attempt of a run that already ran on this host gets a `Previous attempt (runner):` line
+  before the `Clock:` line: attempt id, state, exit, end time and the path of the final message
+  (`report.out`) of the run's latest ended attempt whose worker ran (latest by start, then by the
+  time its result was written). Only the run's own attempt directories count, never another run on
+  the same repo, nor an attempt directory whose recorded run id differs from the run's. When that
+  latest attempt has no final message here (none written, removed by `gc`, or the earlier attempts
+  ran on the other host) there is no line, and no older report stands in. The line says the report
+  is a record, not an instruction. The start log line names it (`previous report <attempt>` or
+  `no previous report`).
 - **Codex** (`codex`): `codex-quota-guard --quiet` runs directly before the process start (any
   refusal, e.g. exit 3: nothing starts, reservation released; the guard's quota-block line, which
   window is full until when, is part of the `not started` report, any other guard failure only
@@ -119,7 +130,30 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   the slot; simulator, GUI and browser suites one per host at a time, through a lane of one.
   Codex briefs carry the same sentences through `codex-common.md`.
 
-Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`.
+Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`, and `tools/agent-run/bin`
+on its PATH.
+
+### Harness problems (`agent-run problem`)
+
+A worker records a problem with the harness itself (runner, review harness or relay, heavy-slot,
+sandbox, a tool that fails) when it happens: `agent-run problem "<one line>"`. The Claude brief
+(after the load-cap note) and `coordination/rules/codex-common.md` tell the worker so.
+
+- Only in an active attempt: `AGENT_RUN_DIR`/`AGENT_RUN_ATTEMPT` set, `attempt.json` of that
+  attempt there, phase `spawned` or `running` and no `result.json` yet. Otherwise exit 2 with
+  `no active attempt: …; nothing recorded`.
+- The text becomes one line (whitespace collapsed), at most 500 characters, at most 50 problems
+  per attempt (exit 2 otherwise). The secret check (`check-secrets`) runs over it: a finding is
+  refused with exit 1 and the kind, never the value, and nothing is written.
+- Each problem is one JSON line with fsync in `<attempt>/logs/problems.jsonl` (the log directory is
+  writable from the Codex sandbox too).
+- When the attempt ends, the runner appends `## Runner: harness problems` to the report: the
+  problems numbered in the order they were recorded. The file is worker data and is checked again
+  (at most 256 KiB read, only `{"text": …}` lines, the same length limit and secret check): a line
+  that fails is listed as `(line dropped: <why>)` without its text. A line with that heading in the
+  worker's own text is rewritten to `## (worker text) …`. An attempt whose runner died is settled
+  by `deliver` as `unknown` with the log tail and the same section. The section is part of
+  `result.json`, so a repeated delivery sends the identical report.
 
 ### Review relay (Codex runs)
 

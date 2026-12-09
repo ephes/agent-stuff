@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, handoff, launch, proc, relay, rules, store
+from . import api, handoff, launch, problems, proc, relay, rules, store
 
 HEARTBEAT_S = float(os.environ.get("AGENT_RUN_HEARTBEAT", "60"))
 START_DEADLINE_S = float(os.environ.get("AGENT_RUN_START_DEADLINE", "120"))
@@ -481,9 +481,11 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
     report = spec.report_path.read_text(errors="replace") if spec.report_path.exists() else ""
     if not report.strip():
         report = "(no final message)\n--- log tail ---\n" + store.tail(spec.log_path)
+    report = problems.neutralize(report)
     if review_relay is not None:
         review_relay.stop()  # a review still running when the worker ended does not count
         report = relay.neutralize(report) + relay.summary(adir)
+    report += problems.section(adir)
     extra = {}
     if run.get("kind") == "implement":
         extra["handoff"], note = _finish_implement(run, adir, state)

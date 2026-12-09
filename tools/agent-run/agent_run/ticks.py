@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import api, proc, relay, runner, store
+from . import api, problems, proc, relay, runner, store
 
 STARTING_GRACE_S = 600   # attempts younger than this in "starting" are left alone
 
@@ -23,7 +23,7 @@ def dead_attempt_result(adir, att):
         return runner.write_result(adir, runner.make_result(
             "failed", None, "runner ended before the worker was launched; nothing ran", False))
     report = ("(runner ended without a result; state unknown)\n--- log tail ---\n"
-              + store.tail(adir / "worker.log"))
+              + problems.neutralize(store.tail(adir / "worker.log")) + problems.section(adir))
     return runner.write_result(adir, runner.make_result("unknown", None, report, True))
 
 
