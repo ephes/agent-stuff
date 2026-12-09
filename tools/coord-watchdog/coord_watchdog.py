@@ -88,6 +88,9 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "LOCK_AUDIT_BIN": (str(Path(__file__).resolve().parents[1] / "lock-audit/bin/lock-audit"), "str"),
     "LOCK_AUDIT_ALLOWLIST": (str(Path(__file__).resolve().parents[1] / "lock-audit/allowlist.toml"), "str"),
     "LOCK_AUDIT_TIMEOUT_SEC": ("600", "float"),
+    # 1: the daily duties run in a detached child (`coord-watchdog daily`), so the check process
+    # ends at once and launchd's next interval is never skipped; 0 runs them inline (tests).
+    "DAILY_DETACH": ("1", "bool"),
     # Workers that katharina/atlas-run.sh hands to atlas: progress is read there.
     "ATLAS_SSH": ("ssh -o BatchMode=yes -o ConnectTimeout=10 atlas", "str"),
     "ATLAS_COORD_DIR": ("", "str"),  # default: COORD_DIR (atlas-run.sh uses the same path)
@@ -693,15 +696,16 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     """Runs, coordinator heartbeat and the primary rule from the work app. Returns False when this
     instance is the secondary and the primary watchdog is fresh: then it reports nothing."""
     since = state.setdefault("workapp_since", now)
+    # The role (primary or not) comes from flags and heartbeats alone, validated: it also decides
+    # whether the daily duties may run, which must not depend on the run lists below.
     try:
-        flags = work_json(cfg, "flag", "list").get("flags", [])
-        beats = {b["agent"]: parse_iso(b.get("last_seen"))
-                 for b in work_json(cfg, "heartbeats").get("heartbeats", [])}
-        # Imported runs ended before the switch; the 2-day margin only bounds the list size.
-        recent = iso_utc(since - 2 * 86400)
-        unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs", [])
-        active = work_json(cfg, "run", "list", "--active").get("runs", [])
-    except WorkAppError as exc:
+        flags_doc = work_json(cfg, "flag", "list")
+        beats_doc = work_json(cfg, "heartbeats")
+        if not isinstance(flags_doc.get("flags"), list) or not isinstance(beats_doc.get("heartbeats"), list):
+            raise WorkAppError("flag list or heartbeats: the answer holds no list")
+        flags = flags_doc["flags"]
+        beats = {b["agent"]: parse_iso(b.get("last_seen")) for b in beats_doc["heartbeats"]}
+    except (WorkAppError, KeyError, TypeError, AttributeError) as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         res.daily = False  # who is primary is unknown: no daily duty this cycle (it stays due)
         return True
@@ -714,6 +718,14 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
             return False
         res.add("primary", "primary-stale",
                 f"primary watchdog-{primary} " + (f"last seen {minutes(now - seen)} ago" if seen else "never seen"))
+    try:
+        # Imported runs ended before the switch; the 2-day margin only bounds the list size.
+        recent = iso_utc(since - 2 * 86400)
+        unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs", [])
+        active = work_json(cfg, "run", "list", "--active").get("runs", [])
+    except WorkAppError as exc:
+        res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
+        return True
     coord = beats.get(cfg.s("COORDINATOR_AGENT"))
     if coord is None:
         res.add("heartbeat", "heartbeat-stale", f"no work-app heartbeat {cfg.s('COORDINATOR_AGENT')}")
@@ -1188,14 +1200,19 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
         worst = max((f["severity"] for f in fs), key=lambda s: SEVERITY_RANK.get(s, 0))
         fixes = [f["fixed"] for f in fs if f["fixed"] != "-"]
         unfixed = len(fs) - len(fixes)
-        # the version that clears every advisory with a fix; advisories without one stay open after it
+        # the highest fixed version reported, not a proven upgrade target (ranges can reopen)
         fix = (max(fixes, key=version_key) if fixes else "-") + (
             f" ({unfixed} ohne Fix)" if fixes and unfixed else "")
         label = lockfile.replace(str(HOME), "~", 1)
-        lines.append(f"{label}: {pkg} {version} ({group}) {len(ids)} neu, max {worst}, fix {fix}:"
+        lines.append(f"{label}: {pkg} {version} ({group}) {len(ids)} neu, max {worst}, höchster Fix {fix}:"
                      f" {', '.join(ids[:3])}{f' +{len(ids) - 3}' if len(ids) > 3 else ''}")
     notify_lines(cfg, "Lock-Audit: neue Sicherheitsbefunde",
                  f"{len(lines)} Paketversion(en) mit neuen Advisories", lines, now)
+
+
+def daily_due(cfg: Config, state: dict, now: float) -> bool:
+    return ((cfg.workapp and due(cfg, state, "harness_problems", "PROBLEMS_INTERVAL_MIN", now))
+            or due(cfg, state, "lock_audit", "LOCK_AUDIT_INTERVAL_MIN", now))
 
 
 def daily(cfg: Config, state: dict, now: float) -> None:
@@ -1336,9 +1353,25 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
             print("coord-watchdog: another check is running", file=sys.stderr)
             return 3
         rc, res = check_locked(cfg, args)
-    if not args.dry_run and res.daily:
-        run_daily(cfg, cfg.now())
+    if not args.dry_run and res.daily and daily_due(cfg, load_state(cfg.state_dir / "daily.json"), cfg.now()):
+        if cfg.b("DAILY_DETACH"):
+            spawn_daily(cfg, args.config)
+        else:
+            run_daily(cfg, cfg.now())
     return rc
+
+
+def spawn_daily(cfg: Config, config_file: str | None) -> None:
+    """``coord-watchdog daily`` in its own session (launchd's AbandonProcessGroup keeps it alive);
+    its output goes to ``daily.log``."""
+    cmd = [cfg.s("PYTHON_BIN"), str(TOOL_DIR / "bin" / "coord-watchdog")]
+    cmd += (["--config", config_file] if config_file else []) + ["daily"]
+    try:
+        with open(cfg.state_dir / "daily.log", "a") as log:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+    except OSError as exc:
+        log_line(cfg, "watchdog.log", f"daily duties: start failed: {exc}", cfg.now())
 
 
 def run_daily(cfg: Config, now: float) -> None:
@@ -1400,6 +1433,7 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--json", action="store_true")
     check.add_argument("-v", "--verbose", action="store_true", help="also print info lines")
     sub.add_parser("restart-feeder", help="start a dead Codex feeder detached with FEEDER_ENV")
+    sub.add_parser("daily", help="internal: the daily duties (started detached by a check)")
     dr = sub.add_parser("diag-run", help="internal: supervise one diagnosis run")
     dr.add_argument("--run-dir", required=True)
     parser.set_defaults(dry_run=False, json=False, verbose=False)
@@ -1413,4 +1447,8 @@ def main(argv: list[str] | None = None) -> int:
         return diag_run(cfg, Path(args.run_dir))
     if args.cmd == "restart-feeder":
         return restart_feeder(cfg)
+    if args.cmd == "daily":
+        cfg.state_dir.mkdir(parents=True, exist_ok=True)
+        run_daily(cfg, cfg.now())
+        return 0
     return cmd_check(cfg, args)

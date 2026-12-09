@@ -163,8 +163,11 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
 After the check has released its lock and saved its state (not with `--dry-run`, not on a
 secondary instance while the primary is fresh, and not while the work app cannot say who is
 primary; they stay due then) a cycle runs two jobs once a day each, under their own lock
-`daily.lock` and with their own state `daily.json`, so a slow audit never delays a check (a cycle
-that finds `daily.lock` held skips them) (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
+`daily.lock` and with their own state `daily.json`, in a detached child (`coord-watchdog daily`,
+output in `daily.log`; `DAILY_DETACH=0` runs them inline), so the check process ends at once and a
+slow audit never makes launchd skip an interval (a child that finds `daily.lock` held does
+nothing). The role comes from the flags and heartbeats alone: a failing run list does not stop
+the primary's daily duties, and an answer without a heartbeat list stops a secondary's (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
 disables one). Both report only what is new, through stage (c) without the herdr popup (a digest is
 no interruption): `notifications.log` and notes on `NOTIFY_WORK_ITEM`, split into several notes
 when long.
@@ -185,7 +188,8 @@ when long.
   `LOCK_AUDIT_PATHS` (missing paths skipped) with `LOCK_AUDIT_EXCLUDE` and the allowlist
   `LOCK_AUDIT_ALLOWLIST` (when the file exists). One line per package version with an advisory
   not reported before: lockfile, package, version, group, number of new advisories, highest
-  severity, the fix that clears every advisory that has one (plus how many have none) and the
+  severity, the highest fixed version reported ("höchster Fix", a hint rather than a proven
+  upgrade target: an advisory's ranges can reopen; plus how many advisories have no fix) and the
   ids. A finding is keyed by lockfile, package, version and advisory, so the same advisory in a
   second version of a package is new. The known findings (state `lock_audit`)
   follow each complete run, so a finding that went away and comes back is new again. An error
@@ -239,6 +243,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `LOCK_AUDIT_EXCLUDE` | `*/vault-migration/*` | space-separated `--exclude` globs (the password migration is never sent) |
 | `LOCK_AUDIT_BIN`, `LOCK_AUDIT_ALLOWLIST` | `../lock-audit/bin/lock-audit`, `../lock-audit/allowlist.toml` | run with `PYTHON_BIN` |
 | `LOCK_AUDIT_TIMEOUT_SEC` | 600 | limit of one lock-audit run |
+| `DAILY_DETACH` | 1 | run the daily duties in a detached child; 0 inline after the check (tests) |
 | `CLAUDE_BIN`, `WORK_BIN`, `HERDR_BIN`, `PYTHON_BIN` | `claude`, `work`, `herdr`, this Python | commands |
 | `PS_OUT`, `LOADAVG`, `SWAPUSAGE`, `NOW` | empty | test hooks: `ps -axwwS -o pid=,ppid=,time=,command=` output file, load value, `vm.swapusage` text, epoch |
 
@@ -249,6 +254,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run |
 | `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run) |
 | `daily.lock` | `flock` against overlapping daily duties |
+| `daily.log` | output of the detached daily child |
 | `latest.json` | last cycle: info lines and findings |
 | `watchdog.log` | one line per cycle plus new/resolved findings and stage actions (rotated at 1 MB to `.1`) |
 | `notifications.log` | every owner notification |
