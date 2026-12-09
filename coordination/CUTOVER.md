@@ -288,7 +288,7 @@ Phase 5. To go back:
      `katharina/<name>.out` (or `codex/<name>.out`) and acknowledge it (`touch $C/acks/<name>`).
 5. Remove `stop.flag`, `automerge.off` (and `autoround.off` if the owner wants rounds); start the
    feeder: `cd $C/codex && nohup ./feeder.sh >> feeder.log 2>&1 &`.
-6. Reload `coordinator-start` (v1 check). Leave `dispatch_paused` set until the move back is
+6. Reload `coordinator-start` (file-flow check v1.1 in `codex/skills/coordinator-start/file-flow.md`). Leave `dispatch_paused` set until the move back is
    decided for good.
 
 After the two weeks: Phase 5 removes the file mode and the old runners.

@@ -9,7 +9,7 @@ pre-cutover text, kept unchanged in substance so a rollback can use it.
 The coordination state then lives in `~/workspaces/ws-work-planning/coordination`
 (queue, started/parked/merged/dropped lists, `.out` reports, acks, heartbeat
 file). Briefs reference `katharina/_rules-common.txt` instead of agent-stuff
-`coordination/rules/common.md`. `coordinator-start/file-flow.md` holds the v1
+`coordination/rules/common.md`. `coordinator-start/file-flow.md` holds the v1.1
 periodic check prompt and the file-flow runner reference.
 
 The second Claude account (`claude-katharina`) is described in `SKILL.md`,
