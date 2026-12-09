@@ -1302,8 +1302,16 @@ class DailyTest(unittest.TestCase):
             "outbox": [{"title": "old", "body": "waiting", "retry_at": T0 + 86400},  # cooling down
                        {"title": "older format", "body": "no flags"}]}))
         self.audit([self.finding("filelock", "GHSA-new")])
-        self.run_check(now=T0 + 86400 - 600, extra={"CW_PROBLEMS_INTERVAL_MIN": "0",
-                                                    "CW_LOCK_AUDIT_INTERVAL_MIN": "1"})
+        import builtins
+
+        def ascii_default_open(file, mode="r", *args, **kwargs):  # an ASCII locale's default
+            if "b" not in mode:
+                kwargs.setdefault("encoding", "ascii")
+            return builtins.open(file, mode, *args, **kwargs)
+
+        with mock.patch.object(cw, "open", ascii_default_open, create=True):
+            self.run_check(now=T0 + 86400 - 600, extra={"CW_PROBLEMS_INTERVAL_MIN": "0",
+                                                        "CW_LOCK_AUDIT_INTERVAL_MIN": "1"})
         body = self.calls.read_text()
         self.assertIn("GHSA-new", body)
         self.assertIn("older format", body)
