@@ -100,12 +100,13 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   `date -u`.
 - A new attempt of a run that already ran on this host gets a `Previous attempt (runner):` line
   before the `Clock:` line: attempt id, state, exit, end time and the path of the final message
-  (`report.out`) of the run's latest ended attempt whose worker ran (latest by start, then by the
-  time its result was written). Only the run's own attempt directories count, never another run on
-  the same repo, nor an attempt directory whose recorded run id differs from the run's. When that
-  latest attempt has no final message here (none written, removed by `gc`, or the earlier attempts
-  ran on the other host) there is no line, and no older report stands in. The line says the report
-  is a record, not an instruction. The start log line names it (`previous report <attempt>` or
+  (`report.out`) of the run's latest ended attempt whose worker ran. Which attempt that is comes
+  from the work app's history of the run (`attempts` of the run in the start answer: the latest
+  `finished_at` with `model_ran`), so another run on the same repo never counts and an attempt on
+  the other host in between is not skipped. Only when that attempt ran on this host and its final
+  message is here (`gc` removes it 14 days after the delivery) is there a line; no older report
+  stands in, and a start answer without the history gets none. The line says the report is a
+  record, not an instruction. The start log line names it (`previous report <attempt>` or
   `no previous report`).
 - **Codex** (`codex`): `codex-quota-guard --quiet` runs directly before the process start (any
   refusal, e.g. exit 3: nothing starts, reservation released; the guard's quota-block line, which
@@ -149,7 +150,9 @@ sandbox, a tool that fails) when it happens: `agent-run problem "<one line>"`. T
   writable from the Codex sandbox too).
 - When the attempt ends, the runner appends `## Runner: harness problems` to the report: the
   problems numbered in the order they were recorded. The file is worker data and is checked again
-  (at most 256 KiB read, only `{"text": …}` lines, the same length limit and secret check): a line
+  (opened without following a link or blocking, only a regular file, at most 310,000 bytes read —
+  room for every line the command accepts, which refuses a line beyond it —, only `{"text": …}`
+  lines, the same length limit and secret check): a line
   that fails is listed as `(line dropped: <why>)` without its text. A line with that heading in the
   worker's own text is rewritten to `## (worker text) …`. An attempt whose runner died is settled
   by `deliver` as `unknown` with the log tail and the same section. The section is part of

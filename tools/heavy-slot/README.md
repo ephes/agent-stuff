@@ -72,8 +72,10 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   a slot still counts: the pool is not idle for the closed load gate, `--exclusive` waits for it
   and holds it with the others (it takes every regular `slot-<k>.lock` file of the pool), and
   `--status` lists it after the others (`--json`: `"above": true`, included in `held`) and counts
-  such holders in a `draining <n>` line (`--json`: `draining`, a part of `held`; 0 once they have
-  ended). So `held` above `slots` is no fault: `held` is every real holder, never fewer. A nested
+  such holders in a `held_above <n>` line (`--json`: `held_above`, a part of `held`; 0 once they
+  have ended). An `--exclusive` run that holds such a leftover slot file with the others counts there
+  too, while it holds it. So `held` above `slots` is no fault: `held` is every real holder, never
+  fewer. `held_above` is a diagnosis; nothing admits or places by it. A nested
   call inside a command that holds such a slot reuses it as before.
 - **Queue.** A waiting caller writes an entry `<dir>/waiting/<pid>-<ns>.wait` (holder line: pid,
   start time, label; written under a draft name and published by rename) and removes it before the
@@ -94,12 +96,12 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   single-link file, no descriptor left), the exclusive run gives back what it holds and runs without
   a slot, with the usual `WARNING`.
 - **Status.** `--status` prints a first line `load <load1> max_load <x> gate open|closed|off cores <n>`,
-  then the slot lines, a `draining <n> …` line while slots above a lowered count are held, an
+  then the slot lines, a `held_above <n> …` line while slots above a lowered count are held, an
   `exclusive held …` line while an exclusive run holds the pool and one
   `waiting …` line per waiter. `--status --json` prints `host`, `cores`, `load1`, `max_load`, `gate`,
-  `slots`, `held`, `draining`, `waiting`, `exclusive`, `slot_states` and `waiters`; coord-watchdog sends
-  `load1 cores slots held draining waiting max_load` with its work-app heartbeat (`draining` only when
-  the status has it), and the work app places runs
+  `slots`, `held`, `held_above`, `waiting`, `exclusive`, `slot_states` and `waiters`; coord-watchdog
+  sends `load1 cores slots held held_above waiting max_load` with its work-app heartbeat
+  (`held_above` only when the status has it), and the work app places runs
   with host `any` on the less loaded host (work-ledger `docs/runs-api.md`, "Host placement").
 - **Waiting message.** A caller that has to wait prints a second line: how many other callers
   already wait, and that the wait counts against every time limit around the call. The count

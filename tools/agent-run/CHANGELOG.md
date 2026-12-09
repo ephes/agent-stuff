@@ -5,8 +5,9 @@
 - A new attempt of the same run on the same host finds the previous final message (scout E 1209,
   bundle 6; harness finding 15): the brief gets a `Previous attempt (runner):` line with the path
   of the `report.out` of the run's latest ended attempt whose worker ran (attempt, state, exit, end
-  time). Another run on the same repo never counts; a first start, or a latest attempt without a
-  final message on this host (host change, `gc`), gets no line and starts as before.
+  time), chosen from the work app's attempt history of the run in the start answer. Another run on
+  the same repo never counts; a first start, or a latest attempt that ran on the other host or has
+  no final message here (`gc`), gets no line and starts as before.
 - `agent-run problem "<one line>"` (scout E 1209, bundle 7; harness finding 16): a worker records
   a harness problem in its active attempt (`<attempt>/logs/problems.jsonl`, one line, at most 500
   characters and 50 problems, secret check before writing: a finding is refused and nothing is

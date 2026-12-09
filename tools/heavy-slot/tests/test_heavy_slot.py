@@ -1311,9 +1311,9 @@ class FollowConfigTest(Fixture):
         rc, out, err = self.status_of(self.start("--status"))
         self.assertEqual(out.splitlines(),
                          ["slot-0.lock\tfree", "slot-2.lock\theld\tpid 1 since 00:00:00: test holder",
-                          "draining\t1\theld above the count of 1, until their commands end"])
+                          "held_above\t1\theld above the count of 1 (slot files left from a larger count)"])
         snap = self.snap()
-        self.assertEqual((snap["slots"], snap["held"], snap["draining"]), (1, 1, 1), snap)
+        self.assertEqual((snap["slots"], snap["held"], snap["held_above"]), (1, 1, 1), snap)
         self.assertEqual(snap["slot_states"][1], {"slot": "slot-2.lock", "state": "held",
                                                   "holder": "pid 1 since 00:00:00: test holder", "above": True})
         # Beside it an ordinary caller gets a slot of the count (the gate is off) ...
@@ -1329,15 +1329,15 @@ class FollowConfigTest(Fixture):
         self.hold("slot-1.lock")
         release = self.hold_releasable("slot-2.lock")
         snap = self.snap()
-        self.assertEqual((snap["slots"], snap["held"], snap["draining"]), (2, 3, 1), snap)
+        self.assertEqual((snap["slots"], snap["held"], snap["held_above"]), (2, 3, 1), snap)
         self.assertEqual([s.get("above", False) for s in snap["slot_states"]], [False, False, True])
         rc, out, err = self.status_of(self.start("--status"))
-        self.assertIn("draining\t1\theld above the count of 2, until their commands end", out.splitlines())
+        self.assertIn("held_above\t1\theld above the count of 2 (slot files left from a larger count)", out.splitlines())
         release()
         snap = self.snap()
-        self.assertEqual((snap["slots"], snap["held"], snap["draining"]), (2, 2, 0), snap)
+        self.assertEqual((snap["slots"], snap["held"], snap["held_above"]), (2, 2, 0), snap)
         rc, out, err = self.status_of(self.start("--status"))
-        self.assertNotIn("draining", out)
+        self.assertNotIn("held_above", out)
 
     def test_a_held_slot_above_the_count_keeps_a_closed_gate_closed(self):
         self.config("slots = 1\nmax_load = 0.000001\n")
