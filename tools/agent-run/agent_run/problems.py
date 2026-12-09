@@ -176,8 +176,14 @@ def record(adir, aid, words):
             print(f"agent-run problem: {MAX_ENTRIES} problems (or their size) already recorded for"
                   " this attempt; put the rest in your final message. Nothing recorded", file=sys.stderr)
             return 2
-        os.write(fd, tail + line)
-        os.fsync(fd)
+        data = tail + line
+        try:
+            while data:  # a short write is continued, never reported as recorded
+                data = data[os.write(fd, data):]
+            os.fsync(fd)
+        except OSError as exc:
+            print(f"agent-run problem: could not write ({exc.strerror}); not recorded", file=sys.stderr)
+            return 1
         count = len(_parse(current + tail + line))
     finally:
         os.close(fd)
