@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A waiting caller prints a second line with the number of other waiters and the hint that the
+  wait counts against every time limit around the call (`heavy-slot -- timeout N <command>`
+  instead of `timeout N heavy-slot -- <command>`; long runs in the background). Owner
+  2026-12-09, too many heavy test runs: 19 runs in three days ended at such a limit after
+  waiting in the queue.
 - Load gate (owner 2026-12-09, Studio load 105 on 2026-12-08): a slot is taken only while the 1-minute
   load is below `max_load` (`--max-load`, `HEAVY_SLOT_MAX_LOAD`, config; default the CPU count, 0
   disables it); an idle pool admits one caller whatever the load, so the queue cannot starve.

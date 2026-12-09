@@ -11,6 +11,7 @@ $H --slots 2 --max-wait 600 -- uv run pytest -n 4
 $H --exclusive --label "locust 200u" -- just loadtest   # load test: alone, every slot held
 $H --status                          # load 9.80  max_load 16  gate open  cores 16, then one line per slot
 $H --status --json                   # the same as one JSON object (coord-watchdog heartbeat)
+$H -- timeout 3600 just test         # a time limit goes inside: around heavy-slot it also counts the wait
 ```
 
 What goes through heavy-slot (coordination rules, `coordination/rules/common.md` "Load cap"): every test
@@ -71,6 +72,14 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   `slots`, `held`, `waiting`, `exclusive`, `slot_states` and `waiters`; coord-watchdog sends
   `load1 cores slots held waiting max_load` with its work-app heartbeat, and the work app places runs
   with host `any` on the less loaded host (work-ledger `docs/runs-api.md`, "Host placement").
+- **Waiting message.** A caller that has to wait prints a second line: how many other callers
+  already wait, and that the wait counts against every time limit around the call. The count
+  leaves out the `ps` probe of `--status` (nothing slow on the retry path), so a waiter that
+  exited and is not reaped yet may still be counted. From 2026-12-07 to 2026-12-09, 626 of
+  1,590 slotted commands had the form `timeout N heavy-slot -- <command>`; with a queue of an
+  hour the limit ends the run while it waits or shortly after it started, and the CPU time is
+  lost (19 runs in those three days). The limit belongs inside (`heavy-slot -- timeout N
+  <command>`), and a run that can outlast the caller's own tool limit starts in the background.
 
 ## Behaviour
 
@@ -99,7 +108,8 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   shell inside the slot keeps the slot until it stops; `--status` then shows
   the original holder line.
 - When acquisition needs to retry: one line on stderr (`no free slot, waiting (holders:
-  …)`), then a retry every 2 s (every quarter of `--max-wait` when that is
+  …)`) and one with the number of other waiters and the time-limit hint (see "Waiting message"),
+  then a retry every 2 s (every quarter of `--max-wait` when that is
   shorter). The last sleep is capped at the remaining wait time. A slot
   acquired after `--max-wait` seconds (e.g. by a waiter that was suspended) is given back:
   heavy-slot exits 75 and does not run the command; `--max-wait 0` waits
