@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Test budget (owner 2026-12-09: too many heavy test runs, and: workers run only the tests of the
+  code a change affects, before the merge too; 2026-12-07 to 09 three quarters of the 389
+  suite-level runs came from worker sessions that ran three or more, mostly one per review round):
+  every Claude brief gets the budget after the load-cap note, Codex briefs through
+  `codex-common.md`: the static checks and the affected tests (the test files of the touched code,
+  of the code that uses what changed, and the edited test files) and nothing beyond them, while
+  implementing, between review rounds and as the gate before the merge, on the tree that gets
+  pushed. A whole suite, a whole test directory or a gate chain that contains one runs only when
+  the brief names that run, or once before the merge when the effect of a change cannot be
+  narrowed (shared fixtures, runner or build configuration, dependency versions). No second run
+  on the same tree; time limits inside the slot (`heavy-slot -- timeout 3600 <command>`), one
+  heavy step at a time. A brief names a whole-suite run only by telling the worker to run it and
+  naming the suite, the test directory or the command; "the gates" or "the full gates" mean the
+  gate before the merge (briefs queued before this rule say so). Both kinds of brief also carry
+  the lane of one for simulator, GUI and browser suites. The rules file, the Codex rules and the
+  Claude brief state all this in the same sentences (a test compares them). The clerk and merge
+  templates run that gate before their review and again only when the tree changed afterwards,
+  instead of the repo's full gates before the review and after every repair; the implement and
+  round templates leave the gate to the clerk. `rules/common.md` holds the rule ("Test budget").
 - Review relay for Codex runs (owner 2026-12-09: Codex workers review their own work until
   clean): `agent-run review --base <start>` inside a Codex run hands the review of its committed
   work to the runner, which runs claude-review-loop (Claude Opus 5.5, high) outside the sandbox,

@@ -1,14 +1,15 @@
 
 ## Rules (all slices)
 - Workspace: __W__. Make a fresh SSH clone (git@github.com:ephes/<repo>) there. NEVER write under ~/projects. Use the shared tool caches: ~/.cache/uv, ~/.npm and ~/.cargo are writable for you, so do NOT set UV_CACHE_DIR, npm_config_cache or CARGO_HOME (a per-job cache rebuilds every wheel cold and was a main cause of the Studio load peaks). Only if a write there actually fails with "Operation not permitted", point that one tool into __W__/.cache/<tool> (UV_CACHE_DIR=__W__/.cache/uv, ...) and say so in your report; workspace-gc removes the finished workspace with a uv cache only at .cache/uv.
-- Load cap (Studio load up to 897 when all jobs tested at once, 105 on 2026-12-08): run every test run that may take longer than about a minute (full suites, gate chains and gate scripts, any `pytest -n`, focused selections you expect over a minute) and every cold dependency build through `heavy-slot -- <command>` (on PATH; full path `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot`), e.g. `heavy-slot -- just test`, `heavy-slot -- sh -c 'just lint && just typecheck && just test'`. It waits for a free slot of this host and for the 1-minute load to drop below the host's threshold; exit 75 means nothing ran within 2 h: report it, do not loop. Load tests and benchmarks: `heavy-slot --exclusive -- <command>`. Short focused tests (under a minute) need no slot. pytest: at most `-n 4`, never `-n auto`.
+- Load cap (Studio load up to 897 when all jobs tested at once, 105 on 2026-12-08): run every test run that may take longer than about a minute (full suites, gate chains and gate scripts, any `pytest -n`, focused selections you expect over a minute) and every cold dependency build through `heavy-slot -- <command>` (on PATH; full path `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot`), e.g. `heavy-slot -- just test`, `heavy-slot -- sh -c 'just lint && just typecheck && just test'`. It waits for a free slot of this host and for the 1-minute load to drop below the host's threshold; exit 75 means nothing ran within 2 h: report it, do not loop. Load tests and benchmarks: `heavy-slot --exclusive -- <command>`. Short focused tests (under a minute) need no slot. pytest: at most `-n 4`, never `-n auto`. A heavy run that is cut off was wasted CPU: time limits go inside the slot (`heavy-slot -- timeout 3600 <command>`; around it they also count the wait for a slot), and you queue one heavy step at a time.
+- Test budget (owner 2026-12-09: too many heavy test runs; run the tests of the code your change affects, not all of them, before the merge too): Affected tests are the test files of the code you touched, of the code that uses what you changed, and the test files you edited; they stay affected tests where they add up to a whole directory or most of a suite. While you implement, between review rounds and before the merge, run the static checks (lint, types) and the affected tests and nothing beyond them. A whole suite, a whole test directory or a gate chain that contains one runs only when your brief names that run, or once before the merge when the effect of your change cannot be narrowed (shared test fixtures or conftest, the configuration of the test runner or the build, dependency versions): then the suite that depends on what you changed. The gate before the merge: the static checks, the affected tests of the whole change and, where the effect cannot be narrowed, that suite must have run green on the tree that gets pushed. A brief names a whole-suite run only by telling you to run it and naming the suite, the test directory or the command; "the gates", "the full gates" or "the repo's local gates" mean this gate. The clerk who integrates your work sees to that gate. Never test the same tree twice. Your final message says which tests you ran, which checks the sandbox blocked and, when the effect of your change cannot be narrowed, which suite has to run before the merge. Simulator, GUI and browser suites (`xcodebuild test`, Qt or Playwright end-to-end runs) fill a host on their own: one per host at a time. Start the whole heavy step that contains one (the suite, or the gate chain it belongs to) through a lane of one and then a normal slot: `heavy-slot --dir ~/.cache/heavy-slot/gui --slots 1 --max-load 0 -- heavy-slot -- <command>`. Only from outside any slot: inside a command that already holds a slot the same line waits for a second slot while it keeps the first.
 - Confirm `git remote get-url origin` is under github.com/ephes/. If it isn't, stop.
 - Read AGENTS.md and README for the default branch, conventions and test commands.
 - For each slice:
   - branch from the default branch, or from the previous slice if they touch the same files;
   - implement with tests that fail without the fix;
   - update docs and the changelog under "Unreleased" when the repo has one; no version bumps;
-  - run the CI-equivalent checks (lint, types, tests).
+  - run lint, types and the affected tests ("Test budget" above).
 - Keep the fixes simple: public APIs and allowlists, no home-made frameworks.
 - Delivery: see "Added 2026-11-16" at the end (local handoff; it overrides every older push, park, merge or CI rule in this file).
 - No deploys, no releases or tags, no host access (ssh/ansible), no work-app writes.
@@ -17,7 +18,7 @@
 - Unclear points inside the brief's goal (design, scope, which of two readings): decide on the evidence (code, docs, tests, history) and give your reasoning in the final message (owner 2026-12-09: "nie gefragt, nie geparkt"). Skip a slice only when something outside your control blocks it (an access or tool the sandbox lacks, a real C-class owner decision); name the blocker and continue with the next independent one.
 
 ## Final message (≤12 lines)
-Per slice: the slug, COMMITTED <sha> on your local branch or SKIPPED with the reason, the test results (and blocked gates). Last line: the HANDOFF line (see the end).
+Per slice: the slug, COMMITTED <sha> on your local branch or SKIPPED with the reason, the test results (and blocked checks). Last line: the HANDOFF line (see the end).
 
 ## Added 2026-10-13
 - django-cast: the integration branch is `develop`, not `main` (GitHub shows `main` as default, but it is only the release branch). Branch from `develop`.
@@ -25,7 +26,7 @@ Per slice: the slug, COMMITTED <sha> on your local branch or SKIPPED with the re
 - Never open pull requests.
 
 ## Added 2026-11-07 (owner: no paid GitHub Actions)
-- Do NOT rely on GitHub Actions: run the CI-equivalent checks locally and report them. Do not wait for or re-run Actions, do not add new workflows, do not add matrix entries, schedules or macOS/Windows jobs.
+- Do NOT rely on GitHub Actions: the local checks are the gate (yours as "Test budget" says, the clerk's gate after you); report what you ran. Do not wait for or re-run Actions, do not add new workflows, do not add matrix entries, schedules or macOS/Windows jobs.
 - Do NOT push to GitHub (each branch push starts CI runs that cost the owner's minutes); see the local handoff at the end.
 
 ## Added 2026-11-08 (owner: closeout, logs; applies to rounds launched from now on; revised 2026-11-09)
@@ -43,7 +44,7 @@ Per slice: the slug, COMMITTED <sha> on your local branch or SKIPPED with the re
 
 ## Added 2026-11-16 (owner: local handoff, no branches on GitHub; overrides every older push, park, merge and CI rule above)
 - Never push anything: no feature branch, no default branch, no tags. Do not run `git ls-remote` for your branch, and do not merge.
-- Commit all work on ONE local branch in your clone under __W__ (the brief names it; otherwise `codex-q/<brief name>`), and leave the clone as it is. A Claude merge clerk outside the sandbox fetches the branch from your clone (`git fetch <clone> <branch>`), runs the gates you could not run, reviews, merges locally and pushes only the integration branch.
+- Commit all work on ONE local branch in your clone under __W__ (the brief names it; otherwise `codex-q/<brief name>`), and leave the clone as it is. A Claude merge clerk outside the sandbox fetches the branch from your clone (`git fetch <clone> <branch>`), reviews, runs the gate (the checks you could not run included), merges locally and pushes only the integration branch.
 - Closeout: everything committed on that branch, no uncommitted or untracked files (logs and scratch go to __L__). Never delete the clone; it is removed after the merge. The last line of your final message is `HANDOFF <absolute clone path> <branch> <head sha>` (one line per repo if you used several). With nothing to hand off (every slice skipped), write `HANDOFF none` and say why.
 - Read-only scouts are unchanged: they write their report and create no branch.
 

@@ -114,7 +114,11 @@ With no reading at all (a fresh machine) the guard does not block.
 
    The reviewer works in a throwaway copy of the repository at the reviewed
    state (see **Boundary**), so it can find callers, read unchanged code, check
-   history and run the tests itself. It cannot read anything outside that copy
+   history and run a focused test or a small reproduction itself. Its
+   instructions keep that small (at most the test files a finding is about, no
+   parallel workers, two minutes per run; never a suite, a test directory or an
+   end-to-end, GUI or simulator run): testing the change is the caller's job. It
+   cannot read anything outside that copy
    and the review root. When it needs a file from elsewhere — the backend rule
    a client in another repository mirrors — pass that file with
    `--evidence-file <path>` (repeatable). It is copied, redacted, into the

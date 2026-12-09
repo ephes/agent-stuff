@@ -111,7 +111,13 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
 - heavy-slot: `tools/heavy-slot/bin` comes first on every worker's PATH, so `heavy-slot -- <command>`
   works by name; workers call it themselves for every test run over about a minute, gate chains,
   cold builds and (with `--exclusive`) load tests (rules files, "Load cap"; a Claude brief gets the
-  rule appended after the headless runner note).
+  rule appended after the headless runner note). The same note carries the test budget
+  (`coordination/rules/common.md`, "Test budget"): the static checks and the tests of the code a
+  change affects and nothing beyond them, before the merge too; a whole suite only when the brief
+  names that run or the effect of a change cannot be narrowed ("the gates" in a brief names no
+  run: it means the gate before the merge); no second run on the same tree; time limits inside
+  the slot; simulator, GUI and browser suites one per host at a time, through a lane of one.
+  Codex briefs carry the same sentences through `codex-common.md`.
 
 Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`.
 
