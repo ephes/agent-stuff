@@ -55,7 +55,11 @@ Use this skill when the user asks for things like:
    If the required update is ambiguous, broad, or would require inventing intent, stop and ask the user instead of guessing.
 
 5. Run validation appropriate to the change.
-   Prefer repo-native validation commands when available, such as:
+   The project's own instructions (`AGENTS.md`, `CLAUDE.md`) decide which checks run. Where they limit validation
+   before a merge to the tests a change affects, as the emerge frontend does, run exactly those and not the
+   repo's full check command.
+
+   Otherwise prefer repo-native validation commands when available, such as:
    - `just check`
    - `make check`
    - `npm run check`

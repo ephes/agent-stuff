@@ -48,7 +48,11 @@ If the user explicitly asks to create a commit, use `commit-workflow` instead.
    - generated artifacts, snapshots, codegen output, or lockfiles when relevant
 
 4. Run validation appropriate to the change.
-   Prefer repo-native validation commands when available, such as:
+   The project's own instructions (`AGENTS.md`, `CLAUDE.md`) decide which checks run. Where they limit validation
+   before a merge to the tests a change affects, as the emerge frontend does, run exactly those and not the
+   repo's full check command.
+
+   Otherwise prefer repo-native validation commands when available, such as:
    - `just check`
    - `make check`
    - `npm run check`
