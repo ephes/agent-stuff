@@ -13,7 +13,7 @@ $H --exclusive --label "locust 200u" -- just loadtest   # load test: alone, ever
 $H --status                          # load 9.80  max_load 16  gate open  cores 16, then one line per slot
 $H --status --json                   # the same as one JSON object (coord-watchdog heartbeat)
 $H -- timeout 3600 just test         # a time limit goes inside: around heavy-slot it also counts the wait
-$H --stats                           # the last 7 days: admissions, give-ups, waits, who started most
+$H --stats                           # the last 7 days: admissions, give-ups, waits, slot time, who had most
 $H --stats 3 --json                  # the last 3 days as one JSON object
 ```
 
@@ -99,6 +99,10 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   gives up after `--max-wait` writes the same line with `event` `gave_up` and no `slot`. A nested
   call that reuses its parent's admission is no admission and writes nothing; neither does a
   command that runs without a slot.
+  When the command has ended, a second line closes the admission: `event` `end`, the admission's
+  fields again (so the line stands for itself), `t` the time of the end, `started` the `t` of the
+  admission's line, and `held_s` the seconds in between. The line is in the file of the day on
+  which the command ended. A give-up has no end line.
   `cmd` is the command line with the value of every `NAME=value` word left out (`env TOKEN=... sh`),
   at most 40 words of 80 characters and 400 characters in all. Every other argument is kept as
   typed, so a secret passed as a plain argument would land in the log (as it is visible in `ps`
@@ -116,7 +120,7 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   Mounts are not examined: putting one at the log's path takes root or the user, and then that
   is where the log is.
   The files are JSON Lines: one object per line, nothing else, a few hundred bytes each (a day
-  with 300 admissions is about 0.1 MB, a year about 40 MB). heavy-slot only ever appends: it
+  with 300 admissions and their ends is about 0.3 MB, a year about 100 MB). heavy-slot only ever appends: it
   removes no day file and nothing else in the folder. The files are the user's, like a shell
   history; `find ~/.cache/heavy-slot/log -maxdepth 1 -type f -name '20[0-9][0-9]-[01][0-9]-[0-3][0-9].jsonl'
   -mtime +30 -delete` drops the day files older than a month and nothing else. A write that was cut short (disk full) leaves a record without its
@@ -125,14 +129,28 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   The log is information only, and no caller waits for it. heavy-slot builds the line, and a
   detached process appends it: a first child closes everything it inherited (the slot locks, the
   caller's pipes and terminal), starts the writer and exits, and heavy-slot waits only for that
-  child before it becomes the command or gives up: about 2 ms (medians of 2.1 to 2.3 ms on the
-  two hosts, the longest of 800 calls 5.5 ms). So the writer holds no slot, keeps no pipe open
-  and is nobody's child: an orphan belongs to launchd, and the command never sees it. It is
-  done within milliseconds. A log that hangs costs that line and nothing else: an alarm ends
-  the writer after 10 seconds (SIGALRM; a wait that no signal interrupts lasts as long as it
-  lasts, and delays nobody), the first child, which never touches the log, has the same alarm,
-  and both stay in the caller's process group, so whatever ends that group ends them too. A
-  folder or file that cannot be used (not a directory, a symlink, a FIFO, read-only, disk full)
+  child before it becomes the command or gives up: about 3 ms (on the Studio a median of 2.8 ms
+  and a longest of 4.4 ms in 300 calls; 2.1 ms before the end line had its own process). So the
+  writer holds no slot, keeps no pipe open
+  and is nobody's child: an orphan belongs to launchd, and the command never sees it. The
+  admission's line is done within milliseconds. For the end line the first child starts a
+  second process beside the writer, detached in the same way: it asks the kernel to tell it
+  when the command's process ends (kqueue; the command has heavy-slot's pid), sleeps until then
+  and appends the end line. It sleeps in `/`, so that it keeps no folder or volume busy that
+  the command has left (in the caller's folder only when the pool is given by a relative path). It does not wait for the writer, so an admission's line that is slow
+  to write is no part of `held_s`, and the two lines of a command that ends within milliseconds
+  can stand in either order. That is one more process per running command and no CPU; in `ps`
+  it has heavy-slot's own command line and parent 1, like a caller that waits for a slot, so
+  read the queue from `--status` and not from `ps`. A log that hangs costs that line and nothing
+  else: an alarm ends each of the two processes after 10 seconds of writing its line (SIGALRM; a
+  wait that no signal interrupts lasts as long as it lasts, and delays nobody), and the first
+  child, which never touches the log, has the same alarm. No alarm runs while the second process
+  waits for the command. All of them stay in the caller's process group. A kill of that group
+  (SIGKILL) ends them with the command, and that run then has no end line. What ends a group
+  politely (SIGINT, SIGTERM, SIGHUP, SIGQUIT: Ctrl-C, a tool's time limit, a closed terminal)
+  they let pass, from the first child on, so a run that was cut off has both of its lines; the
+  writer is done within its 10 seconds, and the second process goes as soon as the command has
+  gone. A folder or file that cannot be used (not a directory, a symlink, a FIFO, read-only, disk full)
   is skipped without a message. No line either when no process can be started, or when the
   first child cannot list its descriptors (`/dev/fd`; a full descriptor table): then nobody
   could say that all of them are closed.
@@ -141,8 +159,8 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   builds the line (one `stat`), and the writer creates the folder and writes only below that
   directory. When the path names another directory by then (a symlink in it was pointed
   elsewhere), nothing is created or written.
-  So a line can be missing, and `--stats` then counts one admission less: the log may
-  undercount, and it never holds up or fails a command.
+  So a line can be missing, and `--stats` then counts one admission less, or one end less: the
+  log may undercount, and it never holds up or fails a command.
   Why macOS only: the design rests on orphans going to process 1. On Linux an orphan can come
   back to heavy-slot itself (when it is process 1 of a container, or a child subreaper) and would
   then be a child of the command, and finding that out takes a system call (`prctl`) that a
@@ -152,11 +170,15 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
 - **`--stats [DAYS]`** (default 7, at most 366) reads those files and prints one line per day that
   has a readable one, newest first: `day`, `runs` (admissions), `gave_up`, `wait_median_s` and
   `wait_max_s` (median and longest wait of the admissions), `waited_h` (all waiting of the day
-  added up, give-ups included) and the five names with the most admissions.
+  added up, give-ups included), `held_h` (the time between admission and end, added up over the
+  commands that ended that day), the five names with the most admissions and the five with the
+  most slot time.
   The name is the agent-run name, else the `ws-*` folder of the working directory, else its last
   part. `--stats --json` prints `host` and `days`, each day with `day`, `runs`, `gave_up`,
-  `wait_median_s`, `wait_max_s`, `waited_s` and `by_run` (admissions per name). Lines that are not
-  JSON objects are skipped. A name with far more admissions than it has slices repeats heavy runs.
+  `wait_median_s`, `wait_max_s`, `waited_s`, `by_run` (admissions per name), `ended` (end lines),
+  `held_s` and `held_by_run` (seconds per name). Lines that are not JSON objects are skipped. A
+  name with far more admissions than it has slices repeats heavy runs; a name with hours of slot
+  time and few admissions runs whole suites or long jobs.
 - **Known limits.** The review of the log did not end with a clean round, and the owner took
   it live as it is on 2026-12-09. Three findings are open; none of them occurs on studio or
   atlas, where the pool is a plain folder on the local disk that belongs to the user:
@@ -166,6 +188,13 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   limit: on a file system that hangs it would hold the command back (the slot lock in the same
   folder was taken just before). And the writer opens the pool's folder for reading, so a pool
   the user may enter but not list gets no log.
+  Limits of the end line: it is about the command's first process, not about the slot. A
+  command that ends and leaves children with the lock descriptor keeps the slot longer than
+  `held_s` says, and `--status` shows that. `held_s` does not count time the host was asleep.
+  `held_h` of a day only knows the runs that have an end line: none for a run whose process
+  group was killed, for one that was admitted by a heavy-slot from before this change, or for
+  one that still runs. And a signal to the group in the first instant of an admission, before
+  the first child has set the polite signals aside, can still cost both lines.
 
 ## Slot width (2026-12-09)
 

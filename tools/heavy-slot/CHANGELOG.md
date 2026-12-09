@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- End of a command in the admission log (owner 2026-12-09: watch how the heavy runs develop; the
+  log knew when a command got its slot, not how long it kept it). For an admission a second
+  detached process, started beside the writer of the admission's line, waits until the command's
+  process has ended (kqueue, no polling) and appends a second line: `event` `end`, the
+  admission's fields, `started` and `held_s`. One sleeping process per running command; it holds
+  no slot and no pipe and does not wait for the writer. The detached processes let SIGINT,
+  SIGTERM, SIGHUP and SIGQUIT pass, so a run that was cut off has both of its lines (a kill of
+  the process group ends them with the command: no end line then). In `ps` the waiting process
+  looks like a caller that waits for a slot: read the queue from `--status`. The caller's wait
+  for the log grows from about 2 to about 3 ms. `--stats` adds `held_h` and the five names with
+  the most slot time (`--json`: `ended`, `held_s`, `held_by_run`).
 - Slot width (owner 2026-12-09, after the first look at the admission log): a slot stands for four
   CPUs, and an admitted command is told so. heavy-slot sets `PYTEST_XDIST_AUTO_NUM_WORKERS=4`
   (pytest-xdist's `-n auto`) and `PYTHON_CPU_COUNT=4` (Python 3.13 and later: `os.cpu_count()`,
