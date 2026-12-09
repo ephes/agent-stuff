@@ -252,7 +252,8 @@ Claude account (`~/.claude-katharina`, a pool of its own again since
 `ESCALATION_CONFIG_DIR` may name another account: an empty value means the
 main account. The token file follows the chosen account (main:
 `~/.config/claude-main/oauth-token`, second: `~/.config/claude-katharina/oauth-token`,
-any other directory: none unless `ESCALATION_TOKEN_FILE` names one). The
+any other directory: none unless `ESCALATION_TOKEN_FILE` names one; an empty
+`ESCALATION_TOKEN_FILE` skips the token and uses the directory's login). The
 command calls the real `claude`, not agent-run's token shim
 (`<run dir>/shim/claude`, which would load the worker's own token), clears the
 variables that would replace the login, and loads the chosen account's
@@ -271,7 +272,7 @@ claude_bin="$(PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '/shim$' | pas
     *) tok_file="" ;;
   esac
   if [ -n "$cfg" ]; then export CLAUDE_CONFIG_DIR="$cfg"; else unset CLAUDE_CONFIG_DIR; fi
-  tok="${ESCALATION_TOKEN_FILE:-$tok_file}"
+  tok="${ESCALATION_TOKEN_FILE-$tok_file}"
   if [ -n "$tok" ] && [ -r "$tok" ]; then
     export CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '[:space:]' < "$tok")"
   fi

@@ -28,7 +28,7 @@ Periodic coordinator check (coordinator-start) v1.
    both Claude pools fresh (it runs work usage collect-codex too; a Codex reading is only as new as the last Codex session).
    Otherwise see why in ssh studio 'cat ~/.local/state/usage-collect/latest.txt' (every step's latest outcome and output)
    and report the stale pools by hand on the Studio:
-   ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read --report --pool claude;
+   env -u CLAUDE_CONFIG_DIR ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read --report --pool claude;
    ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read ~/.claude-katharina --report --pool claude-katharina;
    work usage collect-codex.
    Exit 3 / "stale" in latest.txt: /usage printed no windows (the reason names it, e.g. HTTP 429 when many

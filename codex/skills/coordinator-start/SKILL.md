@@ -86,7 +86,8 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    without one; never send it without running this check).
 1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas. Otherwise read
    ~/.local/state/usage-collect/latest.txt on the host ("stale" = /usage printed no windows, e.g. HTTP 429, and the
-   cached reading was sent with its older observed_at, or not sent when no newer) and report by hand:
+   cached reading was sent with its older observed_at, or not sent when no newer) and report by hand from this
+   session (never from an agent-run worker, whose claude token shim answers for the worker's account):
    env -u CLAUDE_CONFIG_DIR ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read --report --pool claude;
    ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read ~/.claude-katharina --report --pool claude-katharina;
    work usage collect-codex.
