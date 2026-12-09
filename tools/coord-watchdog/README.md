@@ -170,13 +170,15 @@ that finds `daily.lock` held does nothing). A duty that fails (an unreadable or 
 answer, an incomplete audit) keeps its previous state (cursor, known findings), is logged and is
 due again an hour later; the other duty still runs. Both report only what is new, through stage
 (c) without the herdr popup (a digest is no interruption): `notifications.log` and notes on
-`NOTIFY_WORK_ITEM`, split into several notes when long. A finished duty commits its result,
-writes its notes to `notifications.log` at once and queues them for the work app in an outbox;
-`daily.json` is saved before anything is sent. The notes go out in order, each one leaves the
-outbox once the work app accepted it and the state is saved again, so a rejected note waits an
-hour and is retried and a work-app outage never hides a later note from the local log. Delivery
-is at least once: a note whose acceptance cannot be confirmed and saved (a crash or a failed save
-right after it, a `work note` that timed out after the work app took it) is sent again.
+`NOTIFY_WORK_ITEM`, split into several notes when long. A finished duty commits its result and
+queues its notes in an outbox; `daily.json` is saved before anything is sent. Each note goes to
+two destinations, tried independently and marked done when they worked: `notifications.log` and
+the work-app note (done at once when `NOTIFY_WORK_ITEM` is empty). A note leaves the outbox when
+both are done; the state is saved after every note, and what is left is tried again an hour later.
+So neither an unwritable log nor a work-app outage loses a note or holds back another one.
+Delivery is at least once: a destination whose success cannot be confirmed and saved (a crash or
+a failed save right after it, a `work note` that timed out after the work app took it) gets the
+note again.
 
 - **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
   problem`; the runner puts them into the report under `## Runner: harness problems`. The job

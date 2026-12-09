@@ -1026,9 +1026,8 @@ def due(cfg: Config, state: dict, name: str, interval_key: str, now: float) -> b
 
 
 def notify_lines(cfg: Config, state: dict, title: str, head: str, lines: list[str], now: float) -> None:
-    """One notification per chunk of whole lines that fits one work-app note: written to
-    ``notifications.log`` at once (independent of the work app) and queued in the outbox of the
-    daily state for the work-app note, which ``deliver`` sends."""
+    """Queue one notification per chunk of whole lines that fits one work-app note in the outbox of
+    the daily state; ``deliver`` sends it to both destinations."""
     chunks: list[list[str]] = [[]]
     for line in lines:
         if chunks[-1] and len(head) + sum(len(x) + 1 for x in chunks[-1]) + len(line) > NOTE_CHARS:
@@ -1036,32 +1035,38 @@ def notify_lines(cfg: Config, state: dict, title: str, head: str, lines: list[st
         chunks[-1].append(line[:NOTE_CHARS - len(head) - 1])
     for n, chunk in enumerate(chunks, 1):
         part = f" ({n}/{len(chunks)})" if len(chunks) > 1 else ""
-        body = head + "\n" + "\n".join(chunk)
-        state.setdefault("outbox", []).append({"title": title + part, "body": body})
-        try:  # best effort: an unwritable log never keeps a note from the outbox
-            log_line(cfg, "notifications.log", f"{title + part} | {body}", now)
-        except OSError:
-            pass
+        state.setdefault("outbox", []).append(
+            {"title": title + part, "body": head + "\n" + "\n".join(chunk), "logged": False, "noted": False})
 
 
 def deliver(cfg: Config, state: dict, now: float, save) -> None:
-    """Send the queued work-app notes in order; each accepted one leaves the outbox and the state
-    is saved right after (``save``), the first rejected one stops the round and the rest waits an
-    hour. At least once: only a crash between an accepted note and that save repeats the note,
-    which beats losing one."""
-    box = state.get("outbox") or []
-    while box:
-        try:
-            ok = work_note(cfg, box[0]["title"], box[0]["body"], now)
-        except Exception:  # noqa: BLE001 - not delivered
-            ok = False
-        if not ok:
-            state["outbox_retry_at"] = now + 3600
-            break
-        box.pop(0)
+    """Every queued note goes to two destinations, each tried on its own and marked done when it
+    worked: ``notifications.log`` and the work-app note (done at once without NOTIFY_WORK_ITEM). A
+    note leaves the outbox when both are done; the state is saved after every note, and what is
+    left is tried again an hour later. Neither destination holds back the other or a later note.
+    At least once: a destination whose success cannot be saved (a crash, a failed save, a
+    `work note` that timed out after the work app took it) gets the note again."""
+    box, left = list(state.get("outbox") or []), []
+    for k, note in enumerate(box):
+        if not note.get("logged"):
+            try:
+                log_line(cfg, "notifications.log", f"{note['title']} | {note['body']}", now)
+                note["logged"] = True
+            except OSError:
+                pass
+        if not note.get("noted"):
+            try:
+                note["noted"] = work_note(cfg, note["title"], note["body"], now)
+            except Exception:  # noqa: BLE001 - not delivered
+                pass
+        if not (note["logged"] and note["noted"]):
+            left.append(note)
+        state["outbox"] = left + box[k + 1:]
         save()
-    state["outbox"] = box
-    if not box:
+    if left:
+        state["outbox"] = left
+        state["outbox_retry_at"] = now + 3600
+    else:
         state.pop("outbox", None)
         state.pop("outbox_retry_at", None)
 
