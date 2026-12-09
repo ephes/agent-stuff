@@ -102,9 +102,9 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   before the `Clock:` line: attempt id, state, exit, end time and the path of the final message
   (`report.out`) of the run's latest ended attempt whose worker ran. Which attempt that is comes
   from the work app's history of the run (`attempts` of the run in the start answer: the latest
-  `finished_at` with `model_ran`, compared as instants), so another run on the same repo never counts and an attempt on
+  `finished_at` with `model_ran`, compared as instants; when an end cannot be read there is no line), so another run on the same repo never counts and an attempt on
   the other host in between is not skipped. Only when that attempt ran on this host and its final
-  message is here (and its local `attempt.json` names no other run id) (`gc` removes it 14 days after the delivery) is there a line; no older report
+  message is here (`gc` removes it 14 days after the delivery) is there a line; no older report
   stands in, and a start answer without the history gets none. The line says the report is a
   record, not an instruction. The start log line names it (`previous report <attempt>` or
   `no previous report`).

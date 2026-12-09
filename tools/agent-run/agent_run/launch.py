@@ -210,10 +210,20 @@ PREVIOUS_NOTE = ("\n\nPrevious attempt (runner): this run already ran on this ho
                  " of the work app take precedence over it.\n")
 
 
+ISO_FRACTION = re.compile(r"(T\d\d:\d\d:\d\d)\.(\d{1,6})")
+
+
 def _instant(text):
+    """An ISO time stamp as an aware instant, or None. ``Z`` and a fraction of one to six digits are
+    accepted on every Python the runner uses (3.9's ``fromisoformat`` takes neither)."""
+    if not isinstance(text, str):
+        return None
+    text = ISO_FRACTION.sub(lambda m: f"{m.group(1)}.{m.group(2).ljust(6, '0')}", text.strip())
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
     try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except (AttributeError, ValueError):
+        moment = datetime.fromisoformat(text)
+    except ValueError:
         return None
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
@@ -226,7 +236,8 @@ def previous_report(adir, run, host):
     start answer), not from the local directories: an attempt on the other host in between would
     otherwise leave an older local report looking like the latest. Only when that attempt ran on
     this host and its final message is here is there a pointer; never an older report instead, and
-    never one of another run (the history is this run's)."""
+    never one of another run (the history is this run's, and an attempt id is a random UUID: the
+    local directory of that id is that attempt, also after ``resync`` gave the run a new id)."""
     history = run.get("attempts")
     if not isinstance(history, list):
         return None
@@ -237,11 +248,10 @@ def previous_report(adir, run, host):
     if not ended:
         return None
     stamped = [(_instant(a["finished_at"]), a) for a in ended]
-    stamped = [(t, a) for t, a in stamped if t is not None]
-    if not stamped:
-        return None
+    if any(t is None for t, _ in stamped):
+        return None  # an end that cannot be ordered: which attempt is the latest is unknown
     # newest first in the history: on a tie the first (newest) one wins
-    last = max(stamped, key=lambda pair: pair[0])[1]
+    ended_at, last = max(stamped, key=lambda pair: pair[0])
     if last.get("host") != host or not store.ATTEMPT_RE.match(last["attempt_id"]):
         return None
     prior = adir.parent / last["attempt_id"]
@@ -250,9 +260,6 @@ def previous_report(adir, run, host):
         att = store.read_json(prior / "attempt.json")
         if not isinstance(att, dict) or att.get("attempt_id") != last["attempt_id"]:
             return None
-        local_run = att.get("run") if isinstance(att.get("run"), dict) else {}
-        if local_run.get("id") is not None and run.get("id") is not None and local_run["id"] != run["id"]:
-            return None  # a directory of another run's attempt
         if report.is_symlink() or not report.is_file() or report.stat().st_size == 0:
             return None
     except (OSError, ValueError):
@@ -260,7 +267,8 @@ def previous_report(adir, run, host):
     exit_code = last.get("exit_code")
     return {"attempt": last["attempt_id"], "state": str(last.get("state") or "unknown"),
             "exit": "-" if exit_code is None else exit_code,
-            "ended": f"{clock(last['finished_at'])} UTC", "path": str(report)}
+            "ended": ended_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "path": str(report)}
 
 
 def previous_note(previous):
