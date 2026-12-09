@@ -1138,6 +1138,7 @@ class DailyTest(unittest.TestCase):
                 break
             _time.sleep(0.05)
         self.assertIn("lock_audit", json.loads(daily_json.read_text()))
+        self.assertNotIn("outbox", json.loads(daily_json.read_text()))  # drained: the note was accepted
         self.assertIn("GHSA-a", self.calls.read_text())
         # not due any more: the next cycle starts no child
         (self.tmp / "audit.args").unlink()
@@ -1273,7 +1274,8 @@ class DailyTest(unittest.TestCase):
         for n, titles in enumerate(seen_on_disk):  # at send n the n accepted notes are already gone
             self.assertEqual(total - n, len(titles), n)
 
-        # an unwritable local log never keeps a note from the outbox
+        # an unwritable local log keeps the note in the outbox until the log takes it, also when the
+        # work-app note is not configured or already accepted
         self.audit([self.finding("filelock", "GHSA-z")])
         real_log = cw.log_line
 
@@ -1283,10 +1285,14 @@ class DailyTest(unittest.TestCase):
             real_log(cfg, name, text, now)
 
         with mock.patch.object(cw, "log_line", side_effect=log):
-            with mock.patch.object(cw, "work_note", return_value=False):
+            with mock.patch.object(cw, "work_note", return_value=True):
                 self.run_check(now=T0 + 3 * 86400, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         box = json.loads((self.tmp / "state" / "daily.json").read_text())["outbox"]
-        self.assertIn("GHSA-z", box[-1]["body"])
+        self.assertIn("GHSA-z", box[-1]["body"])  # the work app has it, the log not yet: it stays
+        self.assertEqual((False, True), (box[-1]["logged"], box[-1]["noted"]))
+        self.run_check(now=T0 + 3 * 86400 + 3700, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        self.assertNotIn("outbox", json.loads((self.tmp / "state" / "daily.json").read_text()))
+        self.assertIn("GHSA-z", (self.tmp / "state" / "notifications.log").read_text())
 
     def test_accepted_parts_are_not_sent_again(self):
         self.audit([self.finding(f"pkg{n:02d}", f"GHSA-{n:02d}") for n in range(40)])
