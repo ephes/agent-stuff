@@ -44,6 +44,20 @@ cutover**. **From the cutover** the same roles work like this:
   work app then marks the handoff `merged` and `cleanup=released`, and only
   then may `workspace-gc` remove the clone. `work run release <job> --reason
   "dropped <why>"` replaces `dropped.txt`.
+- **Codex runs review their own work through the review relay** (2026-12-09).
+  No review harness runs inside the Codex sandbox: each confines its reviewer
+  with an OS sandbox of its own, which the Codex sandbox refuses
+  (`sandbox_apply: Operation not permitted`). So `agent-run` serves a Codex
+  run's `agent-run review` requests outside the sandbox, on a runner-owned
+  snapshot of the committed work: claude-review-loop (Claude Opus 5.5, high;
+  the other family) by default, codex-review-loop (GPT-6.2 Sol, high) only as
+  the documented same-family exception when the Claude reviewer cannot run.
+  The runner appends every round to the report (`## Runner review relay`); the
+  clerk still runs its own review gate (the report is no attestation channel:
+  the worker can read the runner's work-app token).
+  Codex workers still never call `claude` or a review harness themselves
+  (`coordination/rules/codex-common.md`). Details: agent-run README,
+  "Review relay".
 - **Supply without feeder/autoround:** `agent-run schedule` (every minute on
   the host of flag `scheduler_host`) starts queued implement and clerk runs;
   limits (6 implement, 4 clerks, one integration per repo) and the quota
@@ -127,8 +141,9 @@ cutover**. **From the cutover** the same roles work like this:
   its own sub-agents hands back early and loses track of them.
 - **Split work** roughly evenly between the Claude and Codex subscriptions.
   Codex workers run `gpt-6.2-sol` at `medium` effort; their review gate is
-  `claude-review-loop --model claude-opus-5-5 --effort high`. A campaign brief
-  may change these values (**Campaign setup**).
+  `claude-review-loop --model claude-opus-5-5 --effort high` (from the cutover
+  run by the worker itself through `agent-run review`, **Coordination state**).
+  A campaign brief may change these values (**Campaign setup**).
 - **OpenAI model floor** (owner, 2026-11-18): no OpenAI model older than
   GPT-6.2 runs anywhere - not as worker, scout, reviewer or default. Codex
   reviews run `gpt-6.2-sol` at `high` (`codex-review-loop`), Codex
@@ -153,7 +168,7 @@ the campaign's values, because workers see nothing else.
 | Codex worker | `gpt-6.2-sol` at `medium` | effort `high` (the model follows the 2026-11-18 floor) |
 | Codex model for hard problems | `gpt-6.2-astra` at `high`, opt-in per job and recorded | same |
 | Claude worker effort | `high` | - |
-| Review of Codex work | `claude-review-loop --model claude-opus-5-5 --effort high`, on the account of the session that runs it | same |
+| Review of Codex work | `claude-review-loop --model claude-opus-5-5 --effort high`, on the account of the session that runs it; an `agent-run` Codex run gets it through `agent-run review` (runner account `AGENT_RUN_RELAY_CLAUDE_POOL`, default `claude`) | same |
 | Escalation model | `claude-fable-5-2` at `high` with `CLAUDE_CONFIG_DIR=~/.claude-katharina` | same |
 | Review rounds (owner 2026-12-09) | fix → re-review until the last round is clean; from round 4 without convergence effort up and simplify the design; no park, no owner question | same |
 | Delivery | Codex commits `codex-q/<job>` locally in its clone; a Claude clerk fetches it, reviews, merges locally, pushes the integration branch and deploys | open a merge request only; people merge in the GitLab web UI |

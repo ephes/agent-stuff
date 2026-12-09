@@ -33,9 +33,13 @@ Per slice: the slug, COMMITTED <sha> on your local branch or SKIPPED with the re
 - Logs: do not scatter check/test/review logs, `*.out` and scratch files in the root of `__W__`. Put them in `__L__/` (writable for you). The runner writes your transcript (`.log`) and your final message (`.out`) to `~/workspaces/ws-work-planning/coordination/codex/`. Your final message must carry everything the coordinator needs.
 - Scouts (read-only briefs that only write a report): write the report to `__W__/<report-name>.md` as the brief says. Do not delete your clones; the runner removes them after you exit. Never remove the report.
 
-## Added 2026-11-09 evening (overrides the review gate above)
-- Do NOT run claude-review-loop or any `claude` CLI command. Calling Claude from the Codex sandbox revokes the owner's Claude login (seen 4 times on 2026-11-08/09).
-- Review gate instead: run `codex-review-loop` (GPT-6.2 Sol, high) only when the brief explicitly says so. A Claude clerk outside the sandbox does the cross-family review and the merge.
+## Added 2026-11-09 evening, revised 2026-12-09 (review gate through the runner's review relay; overrides every older review rule in this file and the brief)
+- Never run `claude`, `claude-review-loop`, `codex-review-loop` or `pi-review-loop` yourself. The sandbox refuses the reviewer's own sandbox (`sandbox_apply: Operation not permitted`), and a `claude` call from the sandbox revokes the owner's Claude login (seen 4 times on 2026-11-08/09).
+- Review every code slice yourself through the runner, which reviews outside your sandbox: commit first (it reviews committed work only), then `~/projects/agent-stuff/tools/agent-run/bin/agent-run review --repo <clone> --base <the commit your branch started from> --slice-id <slug>`. It waits for the verdict, prints it and exits like claude-review-loop (0 clean, 1 findings, 2 failure or refused, 3 reviewer busy, 4 not converging). Reviewer: claude-review-loop (Claude Opus 5.5, high: the other family); model and effort are the runner's.
+- Round 1 reviews the whole slice (`--base` only). Fix, commit, and re-review the repair with `--baseline-ref <baseline_commit of the previous round>` (printed in the last output line). Rounds: common.md "Review rounds" (until clean, never park, never ask). Hand off only after a clean last round.
+- Only if the Claude reviewer cannot run (exit 2 with `PROVIDER_ERROR`, e.g. its quota is used up), add `--reviewer codex` (GPT-6.2 Sol, high) and name it in your final message as the documented same-family exception.
+- Exit 2 with "this run has no review relay" means an older runner: say so in your final message; the clerk then reviews.
+- Final message: per slice the reviewer, the last round's verdict and head. The runner appends `## Runner review relay` with every round itself; do not write that heading. The clerk still runs its own review gate.
 
 ## Added 2026-11-16 (owner: local handoff, no branches on GitHub; overrides every older push, park, merge and CI rule above)
 - Never push anything: no feature branch, no default branch, no tags. Do not run `git ls-remote` for your branch, and do not merge.

@@ -52,6 +52,22 @@ command or model is unavailable, report the blocker. For Pi, fail closed if
 the approved model or authentication is unavailable; never make an automatic
 model, provider, or transport fallback.
 
+Inside the Codex sandbox no review harness runs: each one confines its
+reviewer with an OS sandbox of its own, and the Codex sandbox refuses a nested
+one (`sandbox-exec: sandbox_apply: Operation not permitted`) however many paths
+it may write, and a `claude` call from there revokes the owner's Claude login.
+A Codex worker that `agent-run` started reviews through the runner instead:
+it commits, then `~/projects/agent-stuff/tools/agent-run/bin/agent-run review
+--repo <clone> --base <start commit> --slice-id <id> [--baseline-ref
+<previous baseline_commit>]` runs `claude-review-loop` (Opus 5.5, high) outside
+the sandbox on a runner-owned snapshot of those commits, prints its output and
+exits with its status; `--reviewer codex` (`codex-review-loop`, GPT-6.2 Sol,
+high) is the documented same-family exception for when the Claude reviewer
+cannot run. Model, effort and run directory are the runner's; the worker
+cannot pick others, and only committed work is reviewed. Every other rule here
+(rounds, baselines, until clean) applies unchanged. A Codex session without that runner has no in-sandbox
+reviewer: its coordinator or clerk reviews outside the sandbox.
+
 Do not add `--max-budget-usd`, `--dangerously-skip-permissions`, or equivalent
 ad hoc permission/budget flags to Claude review commands. Subscription usage
 should not be represented as a per-run budget cap. Do not use write-capable
