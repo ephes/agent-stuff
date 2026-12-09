@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Read all pages of pipeline jobs. Frontend jobs after the first 100 now
+  count toward readiness, failure reports, recurrence and later status
+  updates. An unreadable page in the current pipeline triggers the usual
+  read-error handling. In an earlier pipeline it marks the comparison incomplete.
+  A full page that brings no new job, or 50 full pages, counts as
+  unreadable, so a server that ignores the page parameter cannot loop forever;
+  a job that shifts between pages while they are read is counted once.
+
 - First version: reads the newest scheduled emerge pipeline on git.coreso.eu
   through glab, collects the failing frontend tests from the job logs (crash,
   timeout, error, assertion; new or recurring against the 7 earlier scheduled

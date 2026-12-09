@@ -21,7 +21,13 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    (`glab api projects/<id>/pipelines?source=schedule`, with
    `GITLAB_HOST=git.coreso.eu` — outside a checkout glab would ask gitlab.com —
    and `HTTPS_PROXY=socks5://127.0.0.1:21443`).
-2. The newest one is judged as soon as all its frontend jobs have finished,
+2. Read the newest pipeline's jobs in pages of 100 until a short or empty
+   page confirms the list is complete. Use all pages to check frontend job
+   states and detect changes since the previous report. If any page cannot
+   be read, follow the unreadable-pipeline procedure in step 6. A full page
+   without new jobs, or 50 full pages, also counts as unreadable; jobs
+   are de-duplicated by id across pages.
+   The newest pipeline is judged as soon as all its frontend jobs have finished,
    even while the pipeline still runs: the frontend jobs end about 04:50, the
    backend jobs keep the pipeline running until about 06:30 (CET, measured
    24.–30.11.2026). Then the backend list in the report is provisional. A
@@ -48,10 +54,10 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    its log). A frontend job that neither passed nor failed (canceled, skipped,
    manual), or a pipeline without frontend jobs, is "nicht durchgelaufen",
    never green.
-4. The same for the 7 scheduled pipelines before it: a test is "neu" or
-   "auch in N früheren". An earlier pipeline that cannot be read (an erased
-   log) is skipped and the comparison marked incomplete; the current outcome
-   is still published.
+4. Read every job page for each of the 7 preceding scheduled pipelines to
+   classify a failed test as "neu" or "auch in N früheren". If a job page or
+   log cannot be read, skip that earlier pipeline, mark the comparison
+   incomplete and publish the current outcome.
 5. Writes `reports/<pipeline id>.md` and keeps the work item `emerge-daily-run`
    (project emerge) current:
    - frontend jobs failed or did not finish: stage `blocked`, owner `claude`,

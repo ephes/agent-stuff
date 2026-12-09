@@ -80,6 +80,11 @@ def arg(call: list[str], flag: str) -> str:
     return call[call.index(flag) + 1]
 
 
+def full_job_page(first_id: int) -> list[dict]:
+    return [{"id": first_id - i, "name": f"frontend-shard-{i}", "status": "success"}
+            for i in range(100)]
+
+
 def red_responses(latest_status: str = "failed") -> dict[str, object]:
     listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
     return {
@@ -125,6 +130,78 @@ class Run(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_exactly_100_jobs_needs_an_empty_second_page(self):
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        jobs = full_job_page(300)
+        fake = Fake({path: jobs, path + "&page=2": []})
+        self.assertEqual(w._jobs(fake.deps(self.state), 3), jobs)
+        self.assertEqual(fake.glab_calls, [path, path + "&page=2"])
+
+    def test_a_page_that_repeats_earlier_jobs_is_a_read_error(self):
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        jobs = full_job_page(300)
+        fake = Fake({path: jobs, path + "&page=2": jobs})
+        with self.assertRaisesRegex(w.ReadError, "repeats earlier jobs"):
+            w._jobs(fake.deps(self.state), 3)
+        self.assertEqual(fake.glab_calls, [path, path + "&page=2"])
+
+    def test_a_job_that_shifts_onto_the_next_page_is_counted_once(self):
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        first = full_job_page(300)
+        fake = Fake({path: first, path + "&page=2": [first[-1], {"id": 1, "name": "frontend-x", "status": "failed"}]})
+        jobs = w._jobs(fake.deps(self.state), 3)
+        self.assertEqual(len(jobs), 101)
+        self.assertEqual(len({job["id"] for job in jobs}), 101)
+
+    def test_job_pages_stop_at_a_limit(self):
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        responses = {path: full_job_page(100_000)}
+        for page in range(2, 52):
+            responses[f"{path}&page={page}"] = full_job_page(100_000 - 100 * (page - 1))
+        fake = Fake(responses)
+        with self.assertRaisesRegex(w.ReadError, "50 full pages"):
+            w._jobs(fake.deps(self.state), 3)
+        self.assertEqual(len(fake.glab_calls), 50)
+
+    def test_page_two_controls_readiness_recurrence_and_later_updates(self):
+        responses = red_responses("running")
+        current = f"{API}/pipelines/3/jobs?per_page=100"
+        earlier = f"{API}/pipelines/2/jobs?per_page=100"
+        responses[current] = full_job_page(300)
+        responses[earlier] = full_job_page(150)
+        last_job = {"id": 31, "name": "frontend-last", "status": "running"}
+        responses[current + "&page=2"] = [last_job]
+        responses[earlier + "&page=2"] = [{"id": 21, "name": "frontend-last", "status": "failed"}]
+        fake = Fake(responses)
+        self.assertEqual(w.run(fake.deps(self.state)), 0)
+        self.assertEqual(fake.work_calls, [])
+
+        last_job["status"] = "failed"
+        self.assertEqual(w.run(fake.deps(self.state)), 0)
+        self.assertEqual(arg(fake.upserts()[-1], "--stage"), "blocked")
+        report = (self.state / "reports" / "3.md").read_text()
+        self.assertIn("Job `frontend-last`", report)
+        self.assertIn("`tests/ui/test_a.py::test_one` [assertion, auch in 1 früheren", report)
+
+        last_job["status"] = "success"
+        self.assertEqual(w.run(fake.deps(self.state)), 0)
+        self.assertEqual(arg(fake.upserts()[-1], "--stage"), "installed")
+        self.assertTrue(fake.notes()[-1][2].startswith("Aktualisiert:"))
+
+    def test_unreadable_second_job_page_cannot_publish_green(self):
+        responses = red_responses()
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        responses[path] = full_job_page(300)
+        responses[path + "&page=2"] = w.ReadError("second page unavailable")
+        fake = Fake(responses)
+        fake.hour = 7
+        self.assertEqual(w.run(fake.deps(self.state)), 1)
+        [alert] = fake.upserts()
+        self.assertEqual(arg(alert, "--stage"), "blocked")
+        self.assertIn("second page unavailable", arg(alert, "--blocked-reason"))
+        self.assertFalse((self.state / "handled" / "3.json").exists())
+        self.assertFalse((self.state / "reports" / "3.md").exists())
 
     def test_red_frontend_blocks_the_item_for_claude_once(self):
         fake = Fake(red_responses())

@@ -206,7 +206,28 @@ def _job_failures(deps: Deps, job: dict) -> tuple[list[Failure], str]:
 
 
 def _jobs(deps: Deps, pipeline_id: int) -> list[dict]:
-    return _json(deps, f"{API_PROJECT}/pipelines/{pipeline_id}/jobs?per_page=100")
+    page_size = 100
+    max_pages = 50
+    base = f"{API_PROJECT}/pipelines/{pipeline_id}/jobs?per_page={page_size}"
+    path = base
+    page_number = 1
+    jobs = []
+    seen = set()
+    while True:
+        page = _json(deps, path)
+        if not isinstance(page, list):
+            raise ReadError(f"{path}: expected a list of jobs")
+        new = [job for job in page if job.get("id") not in seen]
+        if len(page) >= page_size and not new:
+            raise ReadError(f"{path}: page repeats earlier jobs")
+        seen.update(job.get("id") for job in new)
+        jobs.extend(new)
+        if len(page) < page_size:
+            return jobs
+        if page_number >= max_pages:
+            raise ReadError(f"{path}: {max_pages} full pages of jobs, stopped reading")
+        page_number += 1
+        path = f"{base}&page={page_number}"
 
 
 def _frontend(job: dict) -> bool:
