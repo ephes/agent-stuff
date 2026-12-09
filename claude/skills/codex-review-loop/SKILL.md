@@ -100,14 +100,18 @@ round (below).
   - `ledger`: the review ran but its round could not be recorded under
     `--slice-id`; the findings stay in `items`, but a round missing from the
     history cannot close a cycle.
+  - `provider`, `stall`: retried in a fresh `--run-dir` after 5, 15 and 45
+    minutes while the clock allows, then the documented fallback
+    (`cross-agent-review-cycle`, "Provider and stall failures").
   - `model_mismatch`, `model_unproven`, `forbidden_tool`, `provider`, `stall`,
     `deadline`, `crash`, `verdict`, `preflight`, `interrupted`: see
     reference.md.
   An invalid invocation (rejected `--model`, a model that does not match
   `--cyber-access-program`, `--cumulative` without a baseline) also writes an
   `INVALID` result into a new or empty run directory; a used one is never
-  written to. Retry once with a fresh `--run-dir`; if it fails again the gate
-  is blocked and the driver continues as above.
+  written to. Retry once with a fresh `--run-dir` (a `provider` or `stall`
+  failure: the waited retries above); if it fails again the gate is blocked
+  and the driver continues as above.
 - `3` every slot is busy (default ten, its own per-user pool). Check the slot
   metadata under `--lock-dir` and report the contention and its holder rather
   than looping; retry later with a fresh run directory.

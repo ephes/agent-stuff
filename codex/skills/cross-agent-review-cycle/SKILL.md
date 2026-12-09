@@ -115,6 +115,24 @@ ends `failure_kind` `quota`) names; with none, report the gate as blocked and
 resume when the reviewer is back. A blocked gate pauses on tooling; it is never
 a reason to park the slice or to ask the owner.
 
+**Provider and stall failures: retry after 5, 15 and 45 minutes** (scout G
+1209, bundle 8: one immediate retry hit the same provider outage again). A
+review that ends exit `2` because of the provider or a stall (codex-review-loop
+`failure_kind` `provider` or `stall`; pi-review-loop and claude-review-loop
+`PROVIDER_ERROR` other than the quota guard, `STALLED` or `STALLED_RETRY`) is
+retried in a fresh run directory after a wait of 5 minutes, then 15, then 45
+(three retries, about an hour in all). A retry is due only while the clock
+leaves room for the wait plus one whole review (`--review-deadline`) before
+the end of your run: the `Clock:` line of the brief plus your time limit
+(about 10 hours, `coordination/rules/common.md`). Wait without load: a shell
+`sleep 300`, or, where your harness refuses a foreground sleep, a background
+`sleep` that notifies you; never a polling loop. A quota failure
+(`failure_kind` `quota`, the quota guard) does not wait; it takes its
+alternative at once. After the third failed retry, or when the clock leaves
+no room, the documented fallback above applies (the brief's alternative, else
+a blocked gate). Every other exit `2` (an invalid invocation, an oversized
+bundle, a crash) is fixed by its cause and retried once, without waiting.
+
 **Clean.** A round is clean when no Critical or Warning of the whole gate is
 unresolved, counting accepted findings of earlier rounds whose repair no round
 has verified yet (a repair verified once stays verified). Resolved means:
