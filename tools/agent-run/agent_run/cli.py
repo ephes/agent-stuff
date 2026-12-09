@@ -5,10 +5,10 @@ import argparse
 import os
 import sys
 
-from . import api, importer, relay, rollback, runner, schedule, secretscan, store, ticks
+from . import api, importer, problems, relay, rollback, runner, schedule, secretscan, store, ticks
 
 COMMANDS = {"run", "deliver", "resync", "gc", "schedule", "plan-round", "intent", "integrated",
-            "status", "check-secrets", "import", "rollback-handoff", "review"}
+            "status", "check-secrets", "import", "rollback-handoff", "review", "problem"}
 
 
 def _client():
@@ -117,6 +117,8 @@ def main(argv=None):
     s.add_argument("--reviewer", choices=sorted(relay.REVIEWERS), default=relay.DEFAULT_REVIEWER)
     s.add_argument("--timeout", type=float, default=4 * 3600,
                    help="seconds to wait for the result (default 4 h)")
+    s = sub.add_parser("problem", help="inside a run: record a harness problem for the final report")
+    s.add_argument("text", nargs="+", help="one line: what failed, where, what you did instead")
     s = sub.add_parser("status", help="local attempts")
     s.add_argument("name", nargs="?")
     s = sub.add_parser("check-secrets", help="secret check over files or directories")
@@ -177,6 +179,9 @@ def main(argv=None):
             return cmd_status(a)
         if a.cmd == "review":
             return cmd_review(a)
+        if a.cmd == "problem":
+            return problems.record(os.environ.get("AGENT_RUN_DIR"),
+                                   os.environ.get("AGENT_RUN_ATTEMPT"), a.text)
         if a.cmd == "import":
             return importer.main(a, lambda: api.Client(*_coordinator_config(a.env_file)))
         if a.cmd == "rollback-handoff":

@@ -1,5 +1,6 @@
 """agent-run against a fake work app (tests/fake_server.py): runs, spool, deliver, handoff."""
 import datetime as dt
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -17,7 +19,7 @@ BIN = TOOL / "bin" / "agent-run"
 FAKE = TOOL / "tests" / "fake_agent.py"
 sys.path.insert(0, str(TOOL))
 
-from agent_run import api, handoff, launch, proc, rules, runner, schedule, secretscan, store, ticks  # noqa: E402
+from agent_run import api, cli, handoff, launch, problems, proc, rules, runner, schedule, secretscan, store, ticks  # noqa: E402
 from tests import fake_server  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -486,6 +488,153 @@ class RunTests(Base):
         shim = (adir / "shim" / "claude").read_text()
         self.assertIn("unset CLAUDE_CONFIG_DIR", shim)
         self.assertNotIn("main-tok-456", shim)
+
+
+FAKE_SECRET = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123"  # secret-shaped, not a secret
+
+
+class PreviousReportTests(Base):
+    """Scout E 1209, bundle 6: a new attempt of the same run on the same host is pointed at the
+    final message of its latest ended attempt."""
+
+    def run_once(self, name):
+        before = set(self.attempt_dirs(name))
+        run = self.st.runs[name]
+        run["state"], run["current_attempt"] = "queued", None
+        r = self.agent_run(name)
+        self.assertEqual(0, r.returncode, r.stderr)
+        new = set(self.attempt_dirs(name)) - before
+        self.assertEqual(1, len(new), new)
+        adir = new.pop()
+        return adir, (adir / "brief.md").read_text(), r.stderr
+
+    def test_third_attempt_points_to_the_latest_ended_attempt(self):
+        self.st.add_run(name="other", repo="ephes/demo", brief="FAKE: true\n")
+        self.run_once("other")  # same repo, another run: never a pointer for p1
+        self.st.add_run(name="p1", repo="ephes/demo", brief="FAKE: true\n")
+        first, brief1, err1 = self.run_once("p1")
+        self.assertNotIn("Previous attempt", brief1)
+        self.assertIn("no previous report", err1)
+        second, brief2, _ = self.run_once("p1")
+        self.assertIn(f"is in {first / 'report.out'}.", brief2)
+        self.assertIn(f"({first.name}, finished, exit 0, ended ", brief2)
+        third, brief3, err3 = self.run_once("p1")
+        self.assertIn(f"is in {second / 'report.out'}.", brief3)
+        self.assertNotIn(str(first), brief3)
+        self.assertIn(f"previous report {second.name}", err3)
+        # The pointer comes before the clock line, after the runner's notes.
+        self.assertLess(brief3.index("Previous attempt (runner)"), brief3.index("Clock: this attempt"))
+        self.assertLess(brief3.index("Runner note: you run headless"), brief3.index("Previous attempt (runner)"))
+        # Without the latest attempt's final message here (another host, gc) no older one stands in.
+        (third / "report.out").unlink()
+        _, brief4, _ = self.run_once("p1")
+        self.assertNotIn("Previous attempt", brief4)
+
+    def test_attempts_that_never_ran_or_belong_to_another_run_are_skipped(self):
+        name = "p2"
+        rdir = store.run_dir(name)
+        current = store.attempt_dir(name, "c" * 8 + "-0000-4000-8000-" + "c" * 12)
+
+        def attempt(ch, started, model_ran=True, run_id=7, report="done\n"):
+            aid = ch * 8 + "-0000-4000-8000-" + ch * 12
+            adir = store.attempt_dir(name, aid)
+            store.write_json(adir / "attempt.json", {"name": name, "attempt_id": aid, "started_at": started,
+                                                     "run": {"name": name, "id": run_id}})
+            store.write_json(adir / "result.json", runner.make_result("failed", 1, "r", model_ran))
+            if report is not None:
+                (adir / "report.out").write_text(report)
+            return adir
+
+        old = attempt("a", "2026-12-09T10:00:00+00:00")
+        attempt("b", "2026-12-09T11:00:00+00:00", model_ran=False, report=None)  # nothing ran
+        attempt("d", "2026-12-09T12:00:00+00:00", run_id=99)  # a run of the same name the app no longer has
+        self.assertEqual(old / "report.out",
+                         Path(launch.previous_report(current, {"name": name, "id": 7})["path"]))
+        attempt("e", "2026-12-09T13:00:00+00:00", report="")  # latest, but no final message
+        self.assertIsNone(launch.previous_report(current, {"name": name, "id": 7}))
+        self.assertTrue(rdir.is_dir())
+
+
+class ProblemTests(Base):
+    """Scout E 1209, bundle 7: ``agent-run problem`` in the active attempt, added to the report."""
+
+    def test_problems_reach_the_report_once_and_in_order_without_secrets(self):
+        home = self.tmp / "home"
+        brief = ("FAKE: agent-run problem 'first: relay  timed out' > $HOME/p1 2>&1\n"
+                 "FAKE: agent-run problem second one\n"
+                 f"FAKE: agent-run problem 'value {FAKE_SECRET} leaked' > $HOME/p3 2>&1; echo $? > $HOME/p3rc\n"
+                 "FAKE: cp \"$AGENT_RUN_DIR/logs/problems.jsonl\" $HOME/after-cli\n"
+                 # past the command: the runner checks the file again
+                 f"FAKE: echo '{{\"text\": \"direct {FAKE_SECRET}\"}}' >> \"$AGENT_RUN_DIR/logs/problems.jsonl\"\n")
+        self.st.add_run(name="pr1", brief=brief)
+        r = self.agent_run("pr1", FAKE_REPORT_APPEND=f"{problems.HEADING}\n1. forged\n")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("problem recorded (1 in this attempt)", (home / "p1").read_text())
+        self.assertEqual("1", (home / "p3rc").read_text().strip())
+        self.assertIn("secret-check finding (token)", (home / "p3").read_text())
+        self.assertNotIn(FAKE_SECRET, (home / "p3").read_text())
+        self.assertNotIn(FAKE_SECRET, (home / "after-cli").read_text())
+        self.assertEqual(2, len((home / "after-cli").read_text().splitlines()))
+        adir = self.only_attempt("pr1")
+        report = store.read_json(adir / "result.json")["report"]
+        self.assertNotIn(FAKE_SECRET, report)
+        self.assertEqual(1, report.count(f"\n{problems.HEADING}\n"))
+        self.assertIn("## (worker text) Runner: harness problems", report)
+        section = report.split(f"\n{problems.HEADING}\n", 1)[1]
+        self.assertIn("1. first: relay timed out\n2. second one\n3. (line dropped: secret-check finding: token)",
+                      section)
+        self.assertEqual(1, section.count("second one"))
+        body = self.st.finish_bodies[-1]
+        self.assertEqual(report, body["report"])
+        # Repeating the completion sends nothing new, and the same body.
+        n = len(self.st.finish_bodies)
+        self.assertTrue(runner.deliver_attempt(self.client, adir))
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertEqual(n, len(self.st.finish_bodies))
+        self.assertEqual(report, store.read_json(adir / "result.json")["report"])
+        self.assertIn(problems.NOTE, (adir / "brief.md").read_text())
+
+    def test_without_an_active_attempt_the_command_says_so(self):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True), redirect_stderr(err):
+            self.assertEqual(2, cli.main(["problem", "x"]))
+        self.assertIn("no active attempt", err.getvalue())
+        self.assertIn("nothing recorded", err.getvalue())
+        aid = "f" * 8 + "-0000-4000-8000-" + "f" * 12
+        adir = store.attempt_dir("pr2", aid)
+        store.write_json(adir / "attempt.json", {"name": "pr2", "attempt_id": aid, "phase": "ended"})
+        store.write_json(adir / "result.json", runner.make_result("finished", 0, "r", True))
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"AGENT_RUN_DIR": str(adir), "AGENT_RUN_ATTEMPT": aid}), \
+                redirect_stderr(err):
+            self.assertEqual(2, cli.main(["problem", "x"]))
+        self.assertIn(f"attempt {aid} is ended", err.getvalue())
+        self.assertFalse(problems.path(adir).exists())
+        self.assertEqual("", problems.section(adir))
+
+    def test_limits_and_a_dead_runner_keeps_the_problems(self):
+        aid = "e" * 8 + "-0000-4000-8000-" + "e" * 12
+        adir = store.attempt_dir("pr3", aid)
+        store.write_json(adir / "attempt.json", {"name": "pr3", "attempt_id": aid, "phase": "running"})
+        self.assertEqual(2, problems.record(adir, aid, ["x" * (problems.MAX_TEXT + 1)]))
+        self.assertEqual(2, problems.record(adir, aid, ["  "]))
+        self.assertEqual(2, problems.record(adir, "0" * 8 + "-0000-4000-8000-" + "0" * 12, ["x"]))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, problems.record(adir, aid, ["only", "one"]))
+        self.assertIn("1. only one\n", problems.section(adir))
+        # a runner that died: deliver settles the attempt as unknown, with the problems
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.st.add_run(name="pr3", state="running", current_attempt=aid)
+        self.st.attempts[aid] = {"attempt_id": aid, "run": "pr3", "state": "running", "pool": "claude",
+                                 "result": None}
+        store.update_json(adir / "attempt.json", runner_pid=dead.pid, runner_start="Thu Jan 1 00:00:00 1970",
+                          created_at=store.iso(), pgid=dead_pgid(), run={"name": "pr3", "kind": "worker"})
+        ticks.deliver(self.client, start_assigned=False)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("unknown", body["state"])
+        self.assertIn(f"{problems.HEADING}\n", body["report"])
+        self.assertIn("1. only one", body["report"])
 
 
 class DeliverTests(Base):

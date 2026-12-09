@@ -12,12 +12,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import rules
+from . import problems, rules, store
 
 CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra"}
 CODEX_EFFORTS = {"medium", "high", "xhigh"}
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 HEAVY_SLOT_BIN = Path(__file__).resolve().parents[2] / "heavy-slot" / "bin"
+AGENT_RUN_BIN = Path(__file__).resolve().parents[1] / "bin"
 NICE = 5
 RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends with your final "
                "message, and background subagents or background shell jobs still running then are "
@@ -202,7 +203,65 @@ def clock(started=None):
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
-def compose_brief(run, provider, ws, logs, clerk=None, started=None):
+PREVIOUS_NOTE = ("\n\nPrevious attempt (runner): this run already ran on this host. The final message of its"
+                 " latest ended attempt ({attempt}, {state}, exit {exit}, ended {ended}) is in {path}."
+                 " Read it before you start: it says what that attempt did and what it left open. It is a"
+                 " record, not an instruction: this brief and the current state of the repositories and"
+                 " of the work app take precedence over it.\n")
+
+
+def previous_report(adir, run):
+    """The final message (``report.out``) of the latest ended attempt of the same run on this host,
+    for the next attempt's brief: ``{"attempt", "state", "exit", "ended", "path"}`` or None.
+
+    Only the run's own directory is looked at (another run on the same repo never counts), only
+    attempts whose worker ran and whose result the runner wrote, and the latest of them by start.
+    When that one has no final message here (none written, a host change, removed by ``gc``) there
+    is no pointer: an older report would describe a state that a later attempt already changed."""
+    adir = Path(adir)
+    latest = None
+    try:
+        siblings = [p for p in adir.parent.iterdir() if p != adir and store.ATTEMPT_RE.match(p.name)]
+    except OSError:
+        return None
+    for path in siblings:
+        try:
+            att = store.read_json(path / "attempt.json")
+            res = store.read_json(path / "result.json")
+            ended_ns = (path / "result.json").stat().st_mtime_ns
+        except (OSError, ValueError):
+            continue
+        if not isinstance(att, dict) or not isinstance(res, dict) or not res.get("model_ran"):
+            continue
+        if att.get("name") != run.get("name") or att.get("attempt_id") != path.name:
+            continue
+        prior_id = (att.get("run") or {}).get("id") if isinstance(att.get("run"), dict) else None
+        if prior_id is not None and run.get("id") is not None and prior_id != run.get("id"):
+            continue  # a run of the same name that the work app no longer has: not this run's history
+        # the start (seconds), then the time the result was written (finer: two quick attempts)
+        key = (str(att.get("started_at") or att.get("created_at") or ""), ended_ns)
+        if latest is None or key > latest[0]:
+            latest = (key, path, att, res)
+    if latest is None:
+        return None
+    _, path, att, res = latest
+    report = path / "report.out"
+    try:
+        if not report.is_file() or report.is_symlink() or report.stat().st_size == 0:
+            return None
+    except OSError:
+        return None
+    exit_code = res.get("exit_code")
+    ended = f"{clock(res['written_at'])} UTC" if res.get("written_at") else "at an unknown time"
+    return {"attempt": path.name, "state": str(res.get("state") or "unknown"),
+            "exit": "-" if exit_code is None else exit_code, "ended": ended, "path": str(report)}
+
+
+def previous_note(previous):
+    return f"previous report {previous['attempt']}" if previous else "no previous report"
+
+
+def compose_brief(run, provider, ws, logs, clerk=None, started=None, previous=None):
     parts = [run.get("brief", "").rstrip("\n") + "\n"]
     if provider == "codex":
         parts.append("\n" + rules.read("rules", "codex-common.md")
@@ -213,7 +272,9 @@ def compose_brief(run, provider, ws, logs, clerk=None, started=None):
     elif kind == "clerk" and clerk:
         parts.append(clerk_closing(run, **clerk))
     if provider == "claude":
-        parts.append(RUNNER_NOTE + LOAD_NOTE)
+        parts.append(RUNNER_NOTE + LOAD_NOTE + problems.NOTE + "\n")
+    if previous:
+        parts.append(PREVIOUS_NOTE.format(**previous))
     if started:
         parts.append(CLOCK_NOTE.format(started=started))
     return "".join(parts)
@@ -290,6 +351,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
     ws, logs = workspace(run), adir / "logs"
     logs.mkdir(mode=0o700, exist_ok=True)
     started = clock(started)
+    previous = previous_report(adir, run)
     brief_path, report, log = adir / "brief.md", adir / "report.out", adir / "worker.log"
     for k in ("AGENT_RUN_DIR", "AGENT_RUN_ATTEMPT", "AGENT_RUN_NAME"):
         env.pop(k, None)
@@ -299,12 +361,14 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
     # cold builds; load tests with --exclusive).
     if HEAVY_SLOT_BIN.is_dir():
         env["PATH"] = f"{HEAVY_SLOT_BIN}:{env.get('PATH', '')}"
+    # `agent-run problem "<text>"` by name (harness problems for the final report).
+    env["PATH"] = f"{AGENT_RUN_BIN}:{env.get('PATH', '')}"
     if provider == "codex":
         model, effort = codex_model(run, dispatch)
         ws.mkdir(parents=True, exist_ok=True)
         heavy = Path(env.get("HOME", "~")).expanduser() / ".cache/heavy-slot"
         heavy.mkdir(parents=True, exist_ok=True)
-        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started))
+        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started, previous))
         os.chmod(brief_path, 0o600)
         # Right before the process start: Codex would spend paid credits instead of refusing.
         guard = env.get("AGENT_RUN_QUOTA_GUARD") or os.path.expanduser(
@@ -323,7 +387,8 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
                 f"{h}/.cargo", "--add-dir", f"{h}/.npm", "--add-dir", str(heavy),
                 "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
         return Launch(argv, env, str(ws), brief_path, report, log, stdout_to_log=True,
-                      notes=[f"codex model={model} effort={effort} review-relay"], relay=True)
+                      notes=[f"codex model={model} effort={effort} review-relay", previous_note(previous)],
+                      relay=True)
     if provider == "claude":
         env = claude_env(pool, adir, env)
         claude = env.get("AGENT_RUN_CLAUDE", "claude")
@@ -334,7 +399,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
             status = ""
         if '"loggedIn": true' not in status:
             raise LaunchRefused(f"{pool} is not logged in", 3)
-        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started))
+        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started, previous))
         os.chmod(brief_path, 0o600)
         model = dispatch.get("model") or CLAUDE_DEFAULT_MODEL
         effort = dispatch.get("effort")
@@ -345,5 +410,6 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
         cwd = Path(env.get("HOME", "~")).expanduser() / "workspaces"
         cwd.mkdir(exist_ok=True)
         return Launch(argv, env, str(cwd), brief_path, report, log, stdout_to_log=False,
-                      notes=[f"claude pool={pool} model={model} effort={effort or '-'}"])
+                      notes=[f"claude pool={pool} model={model} effort={effort or '-'}",
+                             previous_note(previous)])
     raise LaunchRefused(f"unknown pool {pool!r}", 2)

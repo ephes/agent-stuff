@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A new attempt of the same run on the same host finds the previous final message (scout E 1209,
+  bundle 6; harness finding 15): the brief gets a `Previous attempt (runner):` line with the path
+  of the `report.out` of the run's latest ended attempt whose worker ran (attempt, state, exit, end
+  time). Another run on the same repo never counts; a first start, or a latest attempt without a
+  final message on this host (host change, `gc`), gets no line and starts as before.
+- `agent-run problem "<one line>"` (scout E 1209, bundle 7; harness finding 16): a worker records
+  a harness problem in its active attempt (`<attempt>/logs/problems.jsonl`, one line, at most 500
+  characters and 50 problems, secret check before writing: a finding is refused and nothing is
+  written). At the end the runner appends `## Runner: harness problems` with the problems in their
+  order, read again with the same checks (a dropped line shows why, not its text); also for an
+  attempt `deliver` settles as `unknown`. Without an active attempt the command says so (exit 2).
+  `tools/agent-run/bin` is on every worker's PATH; the Claude brief and `codex-common.md` name the
+  command.
 - Codex briefs (`codex-common.md`): browser, end-to-end, simulator and database-server tests are
   left out of every run in the sandbox instead of being tried there. On 2026-12-09 the Codex run
   `sb-a7c-1209` ran work-ledger's whole suite in the sandbox, which blocked 165 browser starts
