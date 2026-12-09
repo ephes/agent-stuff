@@ -5,6 +5,19 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Codex rules (`coordination/rules/codex-common.md`) are one current version again (scout G 1209,
+  bundle 8): the seven dated addenda, several of which overrode older ones, are merged into
+  sections (Setup, Load and tests, Each slice, Limits, Review gate, Handoff and closeout, Final
+  message). No rule was dropped; the old text and where each rule went:
+  `docs/archive/rule-history/codex-common.md`. The stale path of the runner's transcript (the file
+  flow before the cutover) is gone.
+- Review skills: a review that fails because of the provider or a stall is retried after 5, 15 and
+  45 minutes while the clock allows, then the documented fallback applies
+  (`cross-agent-review-cycle`, "Provider and stall failures"; codex-review-loop and pi-review-loop
+  point there, the pipy-durable campaign add-on follows it). Before, it was retried once at once.
+- New `tools/lock-audit` (scout G 1209, bundle 5): lockfiles against OSV, run daily by
+  coord-watchdog (its changelog), which now also sums up the harness problems of each day.
+
 - Codex rules (`coordination/rules/codex-common.md`): a worker records harness problems with
   `agent-run problem "<one line>"`; the runner adds them to its report under
   `## Runner: harness problems` (agent-run changelog).
