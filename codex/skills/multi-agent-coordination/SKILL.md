@@ -121,7 +121,7 @@ campaign's values, because workers see nothing else.
 | Codex model for hard problems | `gpt-6.2-astra` at `high`, opt-in per job, recorded | same |
 | Claude worker effort | `high` | - |
 | Review of Codex work | `claude-review-loop --model claude-opus-5-5 --effort high`; an agent-run Codex run gets it through `agent-run review` (runner pool `AGENT_RUN_RELAY_CLAUDE_POOL`, default `claude`) | same |
-| Escalation model | `claude-fable-5-2` at `high` on the main Claude account | same |
+| Escalation model | `claude-fable-5-2` at `high`, account per `cross-agent-review-cycle` **Hard-case escalation** (default: the second Claude account) | same |
 | Delivery | implement run hands off a bundle; a Claude clerk reviews, merges locally, pushes the integration branch and deploys | open a merge request only; people merge in the GitLab web UI |
 
 - An override changes a value, never a rule: the different-family review gate,

@@ -159,7 +159,12 @@ calls are allowed only under `<run-dir>/workspace`.
 - Do not add `--max-budget-usd`, permission bypasses or other launch flags;
   the harness owns limits and safety settings.
 
-Accounts: the reviewer inherits the caller's environment and Claude login. To
+Accounts: the reviewer inherits the caller's environment and Claude login. In
+an agent-run worker on a host with the long-lived token file, `claude` on PATH
+is the runner's token shim (`<run dir>/shim/claude`), which loads the worker's
+own token for every call: the review runs on the worker's account and the
+switch below does not apply (for an explicit switch there, use the shim-free
+launch of `cross-agent-review-cycle` **Hard-case escalation**). Elsewhere, to
 review on another account (e.g. the second account `~/.claude-katharina`),
 set `CLAUDE_CONFIG_DIR=<dir>` (kept
 under the home directory, so the sandbox's home read-deny covers it) and clear

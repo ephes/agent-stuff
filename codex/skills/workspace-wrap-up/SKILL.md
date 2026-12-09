@@ -49,10 +49,11 @@ push everything", "merge this workspace back", "promote the workspace",
    (class A, `multi-agent-coordination` **Decision classes**) needs no owner
    approval: agents deploy themselves through ops-control, dry run first
    (`just pyinfra-check <service> [host]`, then `just deploy-one <service>`),
-   then verify live. A new deploy path, a migration, a change to a shared
-   service or a retirement is class B: get the independent plan review
-   (`coordination/rules/common.md`) before the live step; never remove a
-   protected service.
+   then verify live. Every other live step (a new deploy path, a migration, a
+   shared-service change, removing or retiring anything) is classified by
+   **Decision classes** before it runs: class B needs the independent plan
+   review first; removing a running service needs C-class owner intent; vital
+   and protected services are never removed by agents.
 
 ## Output Contract
 
