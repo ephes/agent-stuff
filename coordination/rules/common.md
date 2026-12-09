@@ -6,7 +6,7 @@
 - Review of your code (cross-family default): `codex-review-loop` (GPT-6.2 Sol, high). If a round ends `PROVIDER_ERROR` with `failure_kind` `quota`, use `claude-review-loop --model claude-opus-5-5 --effort high` and record it as the same-family exception (multi-agent-coordination "Quota pacing", rule 5). A clerk uses the reviewer its closing section names. See "Review rounds" below.
 - Pushing:
   - Run ~/projects/agent-stuff/tools/guard-projects/bin/check-push-remote first.
-  - Merge order: ops-deploy first, then the ops-control pin (ops-library is archived since 2026-11-17).
+  - Merge order: ops-deploy first, then the ops-control pin (ops-library is archived since 2026-11-17). An ops-control commit that moves the pin is pushed only as a tested pair: after the last rebase, on exactly that commit, run `env -u OPS_DEPLOY_PATH scripts/ops-deploy-pair.sh test -- <contract tests via scripts/pyinfra-uv.sh>`, then `git fetch origin && scripts/ops-deploy-pair.sh check HEAD`, and put the printed `ops-deploy-pair ...` line into your report (ops-control docs/AI_ASSISTANT_WORKFLOW.md, "Handing off a pin change").
   - Several other workers push to the same repos in parallel today. Fetch and rebase right before every push, and keep both CHANGELOG entries on a conflict. Pin ops-control to the NEWEST ops-deploy main that contains your change.
   - Never force-push, and never delete remote branches.
 - Commit messages must not mention AI or tools. Docs and CHANGELOG go in the same change.
