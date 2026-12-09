@@ -188,7 +188,10 @@ def parse_npm(text: str, label: str) -> list[Package]:
     out = []
     if isinstance(data.get("packages"), dict):  # lockfileVersion 2 and 3
         for key, p in data["packages"].items():
-            if not key or p.get("link") or p.get("inBundle") or not isinstance(p.get("version"), str):
+            # Only installed packages (a node_modules path): the root and workspace directories
+            # (`packages/x`, the targets of links) are local code.
+            if "node_modules/" not in key or p.get("link") or p.get("inBundle") \
+                    or not isinstance(p.get("version"), str):
                 continue
             name = p.get("name") or key.rsplit("node_modules/", 1)[-1]
             # devOptional: also an optional dependency of a runtime package, so not dev-only.
@@ -207,20 +210,16 @@ def parse_npm(text: str, label: str) -> list[Package]:
 
 
 def add_npm(out: list[Package], label: str, name: str, version: str, resolved, group: str) -> None:
-    """A registry tarball of registry.npmjs.org is checked, one of another registry is counted as
-    not public. Without ``resolved`` (``omit-lockfile-registry-resolved``) the version is a plain
-    registry version (git and file dependencies keep their spec in ``version`` or ``resolved``):
-    npm omits only registry URLs, so it counts as the public registry."""
-    if resolved is None:
-        if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?", version):
-            out.append(Package(label, "npm", name, version, group))
-        return
-    resolved = str(resolved)
+    """Only a tarball of registry.npmjs.org is checked. Another registry, and an entry without
+    ``resolved`` (``omit-lockfile-registry-resolved`` drops the URL of any registry, a private one
+    too, so the origin is unknown), are counted as not checked and never sent; git, file and link
+    entries are no registry packages."""
+    resolved = "" if resolved is None else str(resolved)
     if resolved.startswith(NPM_REGISTRY):
         out.append(Package(label, "npm", name, version, group))
-    elif resolved.startswith(("https://", "http://")):
+    elif not resolved and re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?", version) \
+            or resolved.startswith(("https://", "http://")):
         out.append(Package(label, "npm", name, version, PRIVATE))
-    # git+, file:, link: no registry package
 
 
 PARSERS = {"uv.lock": parse_uv, "Cargo.lock": parse_cargo, "package-lock.json": parse_npm}

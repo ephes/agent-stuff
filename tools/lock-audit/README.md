@@ -18,10 +18,11 @@ vendored tree does not); other directories are searched recursively, skipping `n
 
 - Only packages from the public registries: uv `source = { registry = "https://pypi.org/simple" }`,
   Cargo `registry+https://github.com/rust-lang/crates.io-index` or `sparse+https://index.crates.io/`,
-  npm entries resolved from `https://registry.npmjs.org/`, and npm entries without `resolved`
-  whose version is a plain version (`omit-lockfile-registry-resolved`: npm omits only registry
-  URLs). A package of another index (a private one) is never sent; the run counts it in a note
-  ("not checked"). Path, git, editable and workspace packages are no registry packages. Only name,
+  and installed npm entries (`node_modules/…`) resolved from `https://registry.npmjs.org/`. A
+  package of another index (a private one), and an npm entry without `resolved`
+  (`omit-lockfile-registry-resolved` drops the URL of any registry, so its origin is unknown), is
+  never sent; the run counts it in a note ("not checked"). Path, git, link, editable and workspace
+  packages are no registry packages. Only name,
   version and ecosystem go to `api.osv.dev`; lockfiles hold no secrets.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
@@ -39,7 +40,8 @@ One tab-separated line per finding on stdout:
 - severity: the advisory's label (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`), `INFO:<kind>` for
   RustSec notices (`unmaintained`, `unsound`), `CVSS` when only a vector is given, else `UNKNOWN`.
 - fix: the fixed version of the range the installed version is in, else the lowest fix above it,
-  else `-`.
+  else `-`. The daily digest of coord-watchdog shows the highest of these per package version
+  ("höchster Fix"): a hint, not a proven upgrade target (an advisory's ranges can reopen later).
 - group: for `uv.lock` how the project reaches the package: `main` (runtime), a dependency group
   (`dev`, `docs`, …) or `extra:<name>`, comma-separated when several and not `main`; for npm `dev`
   for `"dev": true`, else `main` (`devOptional` is also an optional dependency of a runtime package); for Cargo `-` (Cargo.lock does not record dev-dependencies).

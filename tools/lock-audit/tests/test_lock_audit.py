@@ -342,14 +342,17 @@ class ReviewRoundOneTest(Base):
         ids = {f["id"] for f in json.loads(out)["findings"] if f["package"] == "filelock"}
         self.assertEqual({"PYSEC-2026-1"}, ids)
 
-    def test_npm_without_resolved_and_dev_optional(self):
+    def test_npm_unknown_origin_workspaces_and_dev_optional(self):
         lock = json.loads(NPM_LOCK)
-        del lock["packages"]["node_modules/ws"]["resolved"]  # omit-lockfile-registry-resolved
+        del lock["packages"]["node_modules/ws"]["resolved"]  # omit-lockfile-registry-resolved: origin unknown
         tool = lock["packages"]["node_modules/@scope/tool"]
         del tool["dev"]
         tool["devOptional"] = True  # also optional below a runtime package
+        lock["packages"]["node_modules/@example/internal"] = {"resolved": "packages/internal", "link": True}
+        lock["packages"]["packages/internal"] = {"name": "@example/internal", "version": "1.0.0"}
         pkgs = lock_audit.parse_npm(json.dumps(lock), "p")
-        self.assertEqual({("ws", "main"), ("@scope/tool", "main")}, {(p.name, p.group) for p in pkgs})
+        self.assertEqual({("ws", lock_audit.PRIVATE), ("@scope/tool", "main")},
+                         {(p.name, p.group) for p in pkgs})
 
     def test_broken_response_body_is_an_error(self):
         import http.client
