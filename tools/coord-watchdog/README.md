@@ -193,8 +193,12 @@ what is new, through stage (c) without the herdr popup (a digest is no interrupt
   ids. A finding is keyed by lockfile, package, version and advisory, so the same advisory in a
   second version of a package is new. The known findings (state `lock_audit`)
   follow each complete run, so a finding that went away and comes back is new again. An error
-  (exit 2, no JSON, timeout) is sent as "Lock-Audit unvollständig" and never counts as clean: the
-  known findings stay.
+  (exit 2, no JSON, timeout) is sent as "Lock-Audit unvollständig" (once, until a complete run) and
+  never counts as clean: the known findings stay and the audit is retried every hour.
+
+A notification counts as delivered only when its work-app note was accepted (with
+`NOTIFY_WORK_ITEM` set); a rejected note is a failed duty: cursor and known findings stay as they
+were and the duty retries in an hour, keeping the digest's first window.
 
 ## Settings
 

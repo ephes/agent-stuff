@@ -842,9 +842,9 @@ def send_message(cfg: Config, findings: list[Finding], now: float) -> bool:
     return rc == 0
 
 
-def notify(cfg: Config, title: str, body: str, now: float, herdr: bool = True) -> None:
+def notify(cfg: Config, title: str, body: str, now: float, herdr: bool = True) -> bool:
     """Stage (c): file always, herdr and the work-app note best effort. The daily digests pass
-    ``herdr=False``: they are no interruption."""
+    ``herdr=False``: they are no interruption. False when the work-app note failed."""
     log_line(cfg, "notifications.log", f"{title} | {body}", now)
     if herdr and cfg.b("NOTIFY_HERDR"):
         rc, out = run_quiet([cfg.s("HERDR_BIN"), "notification", "show", title,
@@ -856,6 +856,8 @@ def notify(cfg: Config, title: str, body: str, now: float, herdr: bool = True) -
                              f"{title}: {body}"[:1500]], 60)
         if rc != 0:
             log_line(cfg, "watchdog.log", f"work note failed rc={rc} {out}", now)
+            return False
+    return True
 
 
 def render_brief(cfg: Config, findings: list[Finding], run_dir: Path) -> str:
@@ -1018,8 +1020,13 @@ def due(cfg: Config, state: dict, name: str, interval_key: str, now: float) -> b
     return now >= st.get("retry_at", 0) and now - st.get("last_run", 0) >= cfg.f(interval_key) * 60
 
 
+class NotDelivered(Exception):
+    """A daily notification did not reach the work-app note: the duty keeps its state and retries."""
+
+
 def notify_lines(cfg: Config, title: str, head: str, lines: list[str], now: float) -> None:
-    """One notification (no herdr) per chunk of whole lines that fits one work-app note."""
+    """One notification (no herdr) per chunk of whole lines that fits one work-app note; raises
+    NotDelivered when a note failed."""
     chunks: list[list[str]] = [[]]
     for line in lines:
         if chunks[-1] and len(head) + sum(len(x) + 1 for x in chunks[-1]) + len(line) > NOTE_CHARS:
@@ -1027,7 +1034,8 @@ def notify_lines(cfg: Config, title: str, head: str, lines: list[str], now: floa
         chunks[-1].append(line[:NOTE_CHARS - len(head) - 1])
     for n, chunk in enumerate(chunks, 1):
         part = f" ({n}/{len(chunks)})" if len(chunks) > 1 else ""
-        notify(cfg, title + part, head + "\n" + "\n".join(chunk), now, herdr=False)
+        if not notify(cfg, title + part, head + "\n" + "\n".join(chunk), now, herdr=False):
+            raise NotDelivered(f"work note {title}{part} failed")
 
 
 def report_problems(report: str) -> list[str]:
@@ -1104,10 +1112,11 @@ def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], i
         detail = work_json(cfg, "run", "show", run["name"])
         for att in rows(detail, "attempts", "run show"):
             aid, fin = att.get("attempt_id"), finished(att)
+            if not isinstance(aid, str) or not aid or not (att.get("report") is None
+                                                           or isinstance(att.get("report"), str)):
+                raise WorkAppError(f"run show {run['name']}: an attempt without id or with a non-text report")
             if fin is None or fin < floor or aid in seen:
                 continue
-            if not isinstance(aid, str) or not isinstance(att.get("report") or "", str):
-                raise WorkAppError(f"run show {run['name']}: an attempt without id or with a non-text report")
             seen[aid] = fin
             texts = report_problems(att.get("report") or "")
             reports += bool(texts)
@@ -1157,8 +1166,9 @@ def lock_audit_cmd(cfg: Config) -> list[str]:
 
 def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
     """``lock-audit --json`` over LOCK_AUDIT_PATHS: one line per package version with a new advisory
-    (the ids, highest severity, the fix that clears them, the group). An error (exit 2, a network
-    failure) is reported once per run and never counts as clean: the known findings stay."""
+    (the ids, highest severity, the highest fix, the group). An error (exit 2, a network failure)
+    never counts as clean: it is reported once (until a complete run) and raised, so ``daily``
+    keeps the known findings and retries in an hour."""
     st = state.setdefault("lock_audit", {})
     st["last_run"] = now
     cmd = lock_audit_cmd(cfg)
@@ -1174,9 +1184,11 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         data, errors = {}, [f"{type(exc).__name__}: {str(exc)[:200]}"]
     if errors:
-        log_line(cfg, "watchdog.log", f"lock audit failed: {errors[0]}", now)
-        notify_lines(cfg, "Lock-Audit unvollständig", "Kein Ergebnis, nicht sauber:", errors[:5], now)
-        return
+        if not st.get("error_notified"):
+            notify_lines(cfg, "Lock-Audit unvollständig", "Kein Ergebnis, nicht sauber:", errors[:5], now)
+            st["error_notified"] = True
+        raise RuntimeError(f"lock audit incomplete: {errors[0]}")
+    st.pop("error_notified", None)
     findings = data.get("findings") or []
     known: dict = st.get("known") or {}
     current = {}
@@ -1211,6 +1223,9 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
                  f"{len(lines)} Paketversion(en) mit neuen Advisories", lines, now)
 
 
+DAILY_KEEP = ("first", "error_notified")
+
+
 def daily_due(cfg: Config, state: dict, now: float) -> bool:
     return ((cfg.workapp and due(cfg, state, "harness_problems", "PROBLEMS_INTERVAL_MIN", now))
             or due(cfg, state, "lock_audit", "LOCK_AUDIT_INTERVAL_MIN", now))
@@ -1230,7 +1245,10 @@ def daily(cfg: Config, state: dict, now: float) -> None:
             duty(cfg, state, now)
             state[name].pop("retry_at", None)
         except Exception as exc:  # noqa: BLE001 - logged; the duty is due again in an hour
-            state[name] = dict(before, retry_at=now + 3600)
+            # Back to the state before the run, but the digest's first window and "error already
+            # reported" stay, so a retry neither shrinks the window nor reports the error again.
+            kept = {k: v for k, v in (state.get(name) or {}).items() if k in DAILY_KEEP}
+            state[name] = dict(before, **kept, retry_at=now + 3600)
             log_line(cfg, "watchdog.log", f"daily {name} failed: {type(exc).__name__}: {exc}", now)
 
 
@@ -1460,6 +1478,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "restart-feeder":
         return restart_feeder(cfg)
     if args.cmd == "daily":
+        if cfg.host != cfg.s("DAILY_HOST").lower():
+            print(f"coord-watchdog: daily duties run only on {cfg.s('DAILY_HOST')}", file=sys.stderr)
+            return 1
         cfg.state_dir.mkdir(parents=True, exist_ok=True)
         run_daily(cfg, cfg.now())
         return 0
