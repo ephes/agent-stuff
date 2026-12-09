@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+if sys.version_info < (3, 11):
+    print("lock-audit: needs Python 3.11+ (tomllib); run it with python3.14 or the Homebrew python",
+          file=sys.stderr)
+    sys.exit(2)  # 1 would read as "findings"
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from lock_audit import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())
