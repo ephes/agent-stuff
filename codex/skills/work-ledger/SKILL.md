@@ -68,8 +68,11 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
 - **Usage**, weekly windows only. The LaunchAgent `de.wersdoerfer.usage-collect`
   reports every 15 minutes on the Studio and atlas (both Claude accounts, pools
   `claude` and `claude-katharina`, and Codex). By
-  hand, when that is stale: `agent-stuff/tools/claude-usage-read/bin/claude-usage-read
-  [config dir] --report --pool claude|claude-katharina`, or per window `work usage report
+  hand, when that is stale, one call per account with its own pool: main
+  `env -u CLAUDE_CONFIG_DIR agent-stuff/tools/claude-usage-read/bin/claude-usage-read
+  --report --pool claude`, second `claude-usage-read ~/.claude-katharina
+  --report --pool claude-katharina` (never another directory under a pool's
+  name), or per window `work usage report
   --provider claude --pool claude --window "<e.g. Weekly · all models>" --used
   <pct> --resets-at <iso> --observed-at now --source "claude-desktop
   get_usage"`; `work usage collect-codex`. Before relying on numbers run
