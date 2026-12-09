@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Status counts the holders above a lowered count separately (scout E 1209, bundle 10:
+  `se-c4-heavyslot` saw more held than configured slots): `--status` prints a `draining <n>` line
+  while such slots are held, `--status --json` has `draining` (a part of `held`, 0 once they have
+  ended). `held`, `slots` and the other fields keep their meaning; `held` stays the real total.
 - A caller that already waits follows the per-host config file (owner 2026-12-09, after a caller
   still waited with three slots once the Studio had five): before each retry it looks at the file
   (one `stat`) and reads it again when it changed, so a raised `slots` or `max_load` admits it

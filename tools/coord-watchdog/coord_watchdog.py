@@ -734,7 +734,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
 
 
 def capacity_note(cfg: Config) -> str:
-    """``load1=… cores=… slots=… held=… waiting=… max_load=…`` of this host for the work app's host
+    """``load1=… cores=… slots=… held=… draining=… waiting=… max_load=…`` of this host for the work app's host
     placement. Best effort: without a readable heavy-slot status only the load and the core count."""
     try:
         r = subprocess.run([cfg.s("PYTHON_BIN"), cfg.s("HEAVY_SLOT_BIN"), "--status", "--json"],
@@ -752,7 +752,10 @@ def capacity_note(cfg: Config) -> str:
             return ""
     cores = snap.get("cores") if isinstance(snap.get("cores"), int) else (os.cpu_count() or 1)
     parts = [f"load1={load:.2f}", f"cores={cores}"]
-    parts += [f"{key}={snap[key]}" for key in ("slots", "held", "waiting") if isinstance(snap.get(key), int)]
+    # ``held`` is every real holder; ``draining`` (heavy-slot since 2026-12-09, missing in an older status)
+    # is the part of it above a lowered count, so held > slots reads as a lowered count, not a fault.
+    parts += [f"{key}={snap[key]}" for key in ("slots", "held", "draining", "waiting")
+              if isinstance(snap.get(key), int) and not isinstance(snap.get(key), bool)]
     if isinstance(snap.get("max_load"), (int, float)):
         parts.append(f"max_load={snap['max_load']:g}")
     return " ".join(parts)

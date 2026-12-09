@@ -856,6 +856,23 @@ class WorkAppMode(unittest.TestCase):
         self.assertEqual(self.keys(out), ["heartbeat"])
         self.assertIn("work heartbeat watchdog-atlas", self.calls.read_text())
 
+    def test_heartbeat_names_holders_above_a_lowered_slot_count(self):
+        # Scout E 1209, bundle 10: held above slots is explained by the draining count; held stays the
+        # real total. (The clean-cycle test above is the old status without the field: no token.)
+        write_exe(self.bin / "heavy-slot",
+                  'print(\'{"load1": 3.5, "cores": 16, "slots": 2, "held": 3, "draining": 1, "waiting": 0,'
+                  ' "max_load": 16}\')\n')
+        self.run_check()
+        note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
+        self.assertEqual(note, "findings 0 load1=3.50 cores=16 slots=2 held=3 draining=1 waiting=0 max_load=16")
+        write_exe(self.bin / "heavy-slot",
+                  'print(\'{"load1": 3.5, "cores": 16, "slots": 2, "held": 2, "draining": 0, "waiting": 0,'
+                  ' "max_load": 16}\')\n')
+        self.calls.write_text("")
+        self.run_check()
+        note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
+        self.assertEqual(note, "findings 0 load1=3.50 cores=16 slots=2 held=2 draining=0 waiting=0 max_load=16")
+
     def test_heartbeat_falls_back_to_load_and_cores_without_heavy_slot(self):
         write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         self.run_check()
