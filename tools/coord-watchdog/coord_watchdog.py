@@ -1037,8 +1037,11 @@ def notify_lines(cfg: Config, state: dict, title: str, head: str, lines: list[st
     for n, chunk in enumerate(chunks, 1):
         part = f" ({n}/{len(chunks)})" if len(chunks) > 1 else ""
         body = head + "\n" + "\n".join(chunk)
-        log_line(cfg, "notifications.log", f"{title + part} | {body}", now)
         state.setdefault("outbox", []).append({"title": title + part, "body": body})
+        try:  # best effort: an unwritable log never keeps a note from the outbox
+            log_line(cfg, "notifications.log", f"{title + part} | {body}", now)
+        except OSError:
+            pass
 
 
 def deliver(cfg: Config, state: dict, now: float, save) -> None:

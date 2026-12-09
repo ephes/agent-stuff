@@ -175,7 +175,8 @@ writes its notes to `notifications.log` at once and queues them for the work app
 `daily.json` is saved before anything is sent. The notes go out in order, each one leaves the
 outbox once the work app accepted it and the state is saved again, so a rejected note waits an
 hour and is retried and a work-app outage never hides a later note from the local log. Delivery
-is at least once: only a crash between an accepted note and that save repeats it.
+is at least once: a note whose acceptance cannot be confirmed and saved (a crash or a failed save
+right after it, a `work note` that timed out after the work app took it) is sent again.
 
 - **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
   problem`; the runner puts them into the report under `## Runner: harness problems`. The job
