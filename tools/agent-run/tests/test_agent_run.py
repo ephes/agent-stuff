@@ -593,6 +593,9 @@ class ProblemTests(Base):
         self.assertEqual(n, len(self.st.finish_bodies))
         self.assertEqual(report, store.read_json(adir / "result.json")["report"])
         self.assertIn(problems.NOTE, (adir / "brief.md").read_text())
+        codex = launch.compose_brief({"name": "x", "kind": "worker", "brief": "B"}, "codex",
+                                     Path("/ws"), Path("/logs"))
+        self.assertEqual(1, codex.count(problems.NOTE))
 
     def test_without_an_active_attempt_the_command_says_so(self):
         err = io.StringIO()
