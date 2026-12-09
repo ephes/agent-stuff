@@ -12,9 +12,9 @@ file). Briefs reference `katharina/_rules-common.txt` instead of agent-stuff
 `coordination/rules/common.md`. `coordinator-start/file-flow.md` holds the v1
 periodic check prompt and the file-flow runner reference.
 
-Note: the second Claude account (`claude-katharina`) has been out of service
-since 2026-12-03 (owner). A rollback does not bring it back by itself; a clerk
-then runs on the account the owner names.
+The second Claude account (`claude-katharina`) is described in `SKILL.md`,
+**Quota pacing**, "Two Claude accounts"; in the file flow its workers ran
+through `coordination/katharina/run.sh`.
 
 ## Codex workers hand off locally
 
@@ -130,18 +130,3 @@ minutes and a report unacknowledged for 30 minutes; notifications go to
 `coordination/watchdog/notifications.log`, herdr and work-app item
 `coord-watchdog`. Touch the heartbeat and acks only for checks and reports
 actually done.
-
-## Second Claude account (out of service since 2026-12-03)
-
-`claude-katharina` (auto permission mode) and `claude-katharina-yolo` (chezmoi
-fish/bash functions) ran the CLI with `CLAUDE_CONFIG_DIR=~/.claude-katharina`:
-own login, history and memory; `CLAUDE.md`, `settings.json` (herdr hooks),
-skills, commands, agents and hooks symlinked from `~/.claude`. When one
-account had weekly quota left that would expire unused, the coordinator
-proposed adding workers on the other account (never moving running ones), in
-herdr panes on a fast, always-awake machine (atlas or studio, not the
-CPU-bound claascraft laptop). Its workers did not see the main account's
-memory, so their brief carried the rules, including the decision classes. The
-usage collector reported it as its own pool `claude-katharina` (account
-`katharina`, never mixed into the main account); without a fresh reading it
-counted as "unknown" unless the owner gave the number.

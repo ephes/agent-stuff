@@ -47,10 +47,14 @@ Testing the change stays the caller's job.
 Foreground only; do not background and poll.
 
 ```bash
+slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
 python3 ~/projects/agent-stuff/claude/skills/codex-review-loop/bin/codex-review-loop \
   --repo "$PWD" --run-dir "$(mktemp -d /tmp/codex-review.XXXXXX)/run" \
-  --slice-id "<slice>" --record-baseline [--baseline-ref "$baseline_commit"]
+  --slice-id "$slice_id" --record-baseline
 ```
+
+On a re-review add `--baseline-ref "$baseline_commit"` from the previous
+round (below).
 
 - Keep the run directory under `/tmp` as shown: a plain macOS `mktemp -d`
   lands in the per-user temporary directory, which drops the PyPowSyBl

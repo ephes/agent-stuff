@@ -48,10 +48,14 @@ caller's job.
    may run concurrently, each with its own run directory.
 
    ```bash
+   slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
    python3 ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop \
      --repo "$PWD" --run-dir "$(mktemp -d)/claude-review" \
-     --slice-id "<slice>" --record-baseline [--context-file <path>] [--model sonnet]
+     --slice-id "$slice_id" --record-baseline
    ```
+
+   Optional: `--context-file <path>`, `--model <model>` (default Opus 5.5),
+   and on a re-review `--baseline-ref "$baseline_commit"` (below).
 
    - `--run-dir` must be new or empty (enforced with an atomic claim marker);
      use a fresh one for every attempt, including retries after exits `1`-`3`,
@@ -155,9 +159,9 @@ calls are allowed only under `<run-dir>/workspace`.
 - Do not add `--max-budget-usd`, permission bypasses or other launch flags;
   the harness owns limits and safety settings.
 
-Accounts: the reviewer inherits the caller's environment and Claude login (the
-main account; the second account `~/.claude-katharina` is out of service since
-2026-12-03). To review on another account, set `CLAUDE_CONFIG_DIR=<dir>` (kept
+Accounts: the reviewer inherits the caller's environment and Claude login. To
+review on another account (e.g. the second account `~/.claude-katharina`),
+set `CLAUDE_CONFIG_DIR=<dir>` (kept
 under the home directory, so the sandbox's home read-deny covers it) and clear
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` with
 `env -u`, because each replaces that directory's login. A directory without a

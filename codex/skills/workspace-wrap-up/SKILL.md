@@ -45,9 +45,14 @@ push everything", "merge this workspace back", "promote the workspace",
    outside the workspace promotion is pushed with normal git after checking
    branch and upstream state.
 7. **Deploy** when the change alters runtime behavior on a host and the local
-   definition of done asks for it: agents deploy themselves through
-   ops-control, dry run first (`just pyinfra-check <service> [host]`, then
-   `just deploy-one <service>`), then verify live. No owner approval is needed.
+   definition of done asks for it. A routine deploy of an existing service
+   (class A, `multi-agent-coordination` **Decision classes**) needs no owner
+   approval: agents deploy themselves through ops-control, dry run first
+   (`just pyinfra-check <service> [host]`, then `just deploy-one <service>`),
+   then verify live. A new deploy path, a migration, a change to a shared
+   service or a retirement is class B: get the independent plan review
+   (`coordination/rules/common.md`) before the live step; never remove a
+   protected service.
 
 ## Output Contract
 

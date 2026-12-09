@@ -31,5 +31,4 @@ Moved out of the skill on 2026-12-09 (skill diet); the rules themselves stay in
   stronger model must not silently raise effort too.
 - **Account selection.** A `CLAUDE_CONFIG_DIR` without a valid login ended as
   `PROVIDER_ERROR` "Not logged in" (observed), not as a review on another
-  account. The owner's second account `~/.claude-katharina` was the example
-  until it went out of service on 2026-12-03.
+  account. The owner's second account `~/.claude-katharina` is the example.

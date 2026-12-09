@@ -41,10 +41,14 @@ load test or benchmark; testing the change stays the caller's job.
 Foreground only; do not background and poll.
 
 ```bash
+slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
 python3 ~/projects/agent-stuff/claude/skills/pi-review-loop/bin/pi-review-loop \
   --repo "$PWD" --run-dir "$(mktemp -d)/pi-review" \
-  --slice-id "<slice>" --record-baseline [--baseline-ref "$baseline_commit"]
+  --slice-id "$slice_id" --record-baseline
 ```
+
+On a re-review add `--baseline-ref "$baseline_commit"` from the previous
+round (below).
 
 Pi takes no `--context-file`: nothing in a Pi bundle is caller-authored (the
 harness passes `--no-context-files`), so there is no trusted region for

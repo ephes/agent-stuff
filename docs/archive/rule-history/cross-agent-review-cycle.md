@@ -17,10 +17,13 @@ diet of 2026-12-09 (ops-meta `reviews/harness-unhobbling-20261209.md`, findings
   wird bitte nie geparkt. Das mit dem parken ist eine Unsitte."): replaced the
   value-driven stopping rule, the 2-round park and every "ask before another
   round" rule.
-- **Second Claude account.** The Fable escalation originally ran on the owner's
-  second account (`CLAUDE_CONFIG_DIR=~/.claude-katharina`). That account is out
-  of service since 2026-12-03 (`coordination/CUTOVER.md`, 0.9), so the
-  escalation runs on the main account by default.
+- **Second Claude account.** The Fable escalation runs on the owner's second
+  account (`~/.claude-katharina`). That account was out of service from
+  2026-12-03 and is a pool of its own again since 2026-12-09 (agent-run
+  CHANGELOG). Inside an agent-run worker the runner's `claude` token shim
+  loaded the worker's own token after `env -u`, so the escalation call ran on
+  the worker's account (review of the skill diet, 2026-12-09); the call now
+  bypasses the shim and loads the chosen account's token itself.
 
 ## Supervising implementers
 

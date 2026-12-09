@@ -246,23 +246,35 @@ change, the check that proves it).
 
 Run it from the worktree in the foreground, read-only and without
 customizations (the review harness's flags: no hooks, MCP servers, skills or
-settings, three read tools, no edits or commands), on the owner's main Claude
-account; `claude-katharina` is out of service since 2026-12-03, and
-`ESCALATION_CONFIG_DIR` may name another account's config directory. `env -u`
-removes variables that would replace the account's login; `timeout` is
-coreutils (Homebrew on macOS).
+settings, three read tools, no edits or commands), on the owner's second
+Claude account (`~/.claude-katharina`, a pool of its own again since
+2026-12-09), so the escalation does not draw on the account doing the work.
+`ESCALATION_CONFIG_DIR` and `ESCALATION_TOKEN_FILE` may name another account;
+for the main account set `ESCALATION_CONFIG_DIR=` (empty) and
+`ESCALATION_TOKEN_FILE=~/.config/claude-main/oauth-token`. The
+command calls the real `claude`, not agent-run's token shim
+(`<run dir>/shim/claude`, which would load the worker's own token), clears the
+variables that would replace the login, and loads the chosen account's
+long-lived token where it is readable (headless hosts cannot read the
+keychain). `timeout` is coreutils (Homebrew on macOS).
 
 ```bash
 escalation_model="${ESCALATION_MODEL:-claude-fable-5-2}"
-env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN \
-  -u CLAUDE_CONFIG_DIR ${ESCALATION_CONFIG_DIR:+CLAUDE_CONFIG_DIR="$ESCALATION_CONFIG_DIR"} \
-  timeout 1800 claude -p --model "$escalation_model" --effort high \
-  --tools "Read,Grep,Glob" --safe-mode --setting-sources "" \
-  --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
-  --disable-slash-commands --no-session-persistence \
-  < "$escalation_file" > "$answer_file"
+claude_bin="$(PATH="$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '/shim$' | paste -sd: -)" command -v claude)"
+(
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+  cfg="${ESCALATION_CONFIG_DIR-$HOME/.claude-katharina}"
+  if [ -n "$cfg" ]; then export CLAUDE_CONFIG_DIR="$cfg"; else unset CLAUDE_CONFIG_DIR; fi
+  tok="${ESCALATION_TOKEN_FILE-$HOME/.config/claude-katharina/oauth-token}"
+  if [ -n "$tok" ] && [ -r "$tok" ]; then
+    export CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '[:space:]' < "$tok")"
+  fi
+  exec timeout 1800 "$claude_bin" -p --model "$escalation_model" --effort high \
+    --tools "Read,Grep,Glob" --safe-mode --setting-sources "" \
+    --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
+    --disable-slash-commands --no-session-persistence
+) < "$escalation_file" > "$answer_file"
 ```
-
 Read the cited lines, then follow the answer: `implementer` → reject the finding
 with the answer's evidence (it no longer blocks the gate); `reviewer` → repair
 it; `alternative` or a repair plan → the implementer applies it, and the primary
