@@ -820,7 +820,7 @@ def log_line(cfg: Config, name: str, text: str, now: float) -> None:
     except OSError:
         pass
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))
-    with open(path, "a") as fh:
+    with open(path, "a", encoding="utf-8", errors="replace") as fh:
         fh.write(f"{stamp} {text}\n")
 
 
@@ -1042,33 +1042,34 @@ def notify_lines(cfg: Config, state: dict, title: str, head: str, lines: list[st
 def deliver(cfg: Config, state: dict, now: float, save) -> None:
     """Every queued note goes to two destinations, each tried on its own and marked done when it
     worked: ``notifications.log`` and the work-app note (done at once without NOTIFY_WORK_ITEM). A
-    note leaves the outbox when both are done; the state is saved after every note, and what is
-    left is tried again an hour later. Neither destination holds back the other or a later note.
+    note leaves the outbox when both are done; the state is saved after every note, and a note that
+    is left waits an hour (its own ``retry_at``; a new note is tried at once). Neither destination
+    holds back the other or another note.
     At least once: a destination whose success cannot be saved (a crash, a failed save, a
     `work note` that timed out after the work app took it) gets the note again."""
     box, left = list(state.get("outbox") or []), []
     for k, note in enumerate(box):
+        if now < note.get("retry_at", 0):
+            left.append(note)
+            continue
         if not note.get("logged"):
             try:
                 log_line(cfg, "notifications.log", f"{note['title']} | {note['body']}", now)
                 note["logged"] = True
-            except OSError:
+            except Exception:  # noqa: BLE001 - not written; tried again
                 pass
         if not note.get("noted"):
             try:
-                note["noted"] = work_note(cfg, note["title"], note["body"], now)
-            except Exception:  # noqa: BLE001 - not delivered
+                note["noted"] = bool(work_note(cfg, note["title"], note["body"], now))
+            except Exception:  # noqa: BLE001 - not delivered; tried again
                 pass
-        if not (note["logged"] and note["noted"]):
+        if not (note.get("logged") and note.get("noted")):
+            note["retry_at"] = now + 3600
             left.append(note)
         state["outbox"] = left + box[k + 1:]
         save()
-    if left:
-        state["outbox"] = left
-        state["outbox_retry_at"] = now + 3600
-    else:
+    if not left:
         state.pop("outbox", None)
-        state.pop("outbox_retry_at", None)
 
 
 def report_problems(report: str) -> list[str]:
@@ -1263,7 +1264,7 @@ DAILY_KEEP = ("first", "error_notified")
 def daily_due(cfg: Config, state: dict, now: float) -> bool:
     return ((cfg.workapp and due(cfg, state, "harness_problems", "PROBLEMS_INTERVAL_MIN", now))
             or due(cfg, state, "lock_audit", "LOCK_AUDIT_INTERVAL_MIN", now)
-            or bool(state.get("outbox")) and now >= state.get("outbox_retry_at", 0))
+            or any(now >= n.get("retry_at", 0) for n in state.get("outbox") or []))
 
 
 def daily(cfg: Config, state: dict, now: float, save=lambda: None) -> None:
@@ -1287,7 +1288,7 @@ def daily(cfg: Config, state: dict, now: float, save=lambda: None) -> None:
             state[name] = dict(before, **kept, retry_at=now + 3600)
             log_line(cfg, "watchdog.log", f"daily {name} failed: {type(exc).__name__}: {exc}", now)
     save()  # results and queued notes are durable before anything is sent
-    if state.get("outbox") and now >= state.get("outbox_retry_at", 0):
+    if state.get("outbox"):
         deliver(cfg, state, now, save)
 
 

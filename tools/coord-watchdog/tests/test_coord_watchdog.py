@@ -1218,7 +1218,7 @@ class DailyTest(unittest.TestCase):
         with mock.patch.object(cw, "work_note", side_effect=OSError("disk full")):
             self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         state = json.loads((self.tmp / "state" / "daily.json").read_text())
-        self.assertEqual(T0 + 3600, state["outbox_retry_at"])
+        self.assertEqual({T0 + 3600}, {n["retry_at"] for n in state["outbox"]})
         self.assertIn("GHSA-a", state["outbox"][0]["body"])
         self.run_check(now=T0 + 3700, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         self.assertIn("GHSA-a", self.calls.read_text())
@@ -1234,7 +1234,7 @@ class DailyTest(unittest.TestCase):
         self.assertIn("/p/repo-a/uv.lock|filelock|1.0|GHSA-a", state["lock_audit"]["known"])
         self.assertEqual(["Harness-Meldungen (Tag)", "Lock-Audit: neue Sicherheitsbefunde"],
                          [n["title"] for n in state["outbox"]])
-        self.assertEqual(T0 + 3600, state["outbox_retry_at"])
+        self.assertEqual({T0 + 3600}, {n["retry_at"] for n in state["outbox"]})
         (self.data / "note-down").unlink()
         self.calls.unlink()
         self.run_check(now=T0 + 600)  # not yet: nothing is sent
@@ -1293,6 +1293,24 @@ class DailyTest(unittest.TestCase):
         self.run_check(now=T0 + 3 * 86400 + 3700, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         self.assertNotIn("outbox", json.loads((self.tmp / "state" / "daily.json").read_text()))
         self.assertIn("GHSA-z", (self.tmp / "state" / "notifications.log").read_text())
+
+    def test_a_new_note_is_not_held_back_by_an_older_one_and_old_entries_are_read(self):
+        state_dir = self.tmp / "state"
+        state_dir.mkdir()
+        (state_dir / "daily.json").write_text(json.dumps({
+            "lock_audit": {"last_run": T0, "known": {}},
+            "outbox": [{"title": "old", "body": "waiting", "retry_at": T0 + 86400},  # cooling down
+                       {"title": "older format", "body": "no flags"}]}))
+        self.audit([self.finding("filelock", "GHSA-new")])
+        self.run_check(now=T0 + 86400 - 600, extra={"CW_PROBLEMS_INTERVAL_MIN": "0",
+                                                    "CW_LOCK_AUDIT_INTERVAL_MIN": "1"})
+        body = self.calls.read_text()
+        self.assertIn("GHSA-new", body)
+        self.assertIn("older format", body)
+        self.assertNotIn("waiting", body)
+        self.assertNotIn("old:", body.replace("older format", ""))
+        # a log line that cannot be encoded in an ASCII locale is still written as UTF-8
+        self.assertIn("höchster Fix", (state_dir / "notifications.log").read_text(encoding="utf-8"))
 
     def test_accepted_parts_are_not_sent_again(self):
         self.audit([self.finding(f"pkg{n:02d}", f"GHSA-{n:02d}") for n in range(40)])
