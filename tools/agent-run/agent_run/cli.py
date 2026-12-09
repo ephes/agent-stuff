@@ -5,10 +5,10 @@ import argparse
 import os
 import sys
 
-from . import api, importer, rollback, runner, schedule, secretscan, store, ticks
+from . import api, importer, relay, rollback, runner, schedule, secretscan, store, ticks
 
 COMMANDS = {"run", "deliver", "resync", "gc", "schedule", "plan-round", "intent", "integrated",
-            "status", "check-secrets", "import", "rollback-handoff"}
+            "status", "check-secrets", "import", "rollback-handoff", "review"}
 
 
 def _client():
@@ -61,6 +61,15 @@ def cmd_integrated(a):
     return 0
 
 
+def cmd_review(a):
+    adir = os.environ.get("AGENT_RUN_DIR")
+    if not adir:
+        print("agent-run review: AGENT_RUN_DIR not set (only inside a Codex run)", file=sys.stderr)
+        return 2
+    return relay.request(adir, a.repo, a.base, baseline_ref=a.baseline_ref, slice_id=a.slice_id,
+                         reviewer=a.reviewer, timeout=a.timeout)
+
+
 def cmd_status(a):
     for name, aid, adir in store.attempts():
         if a.name and name != a.name:
@@ -98,6 +107,16 @@ def main(argv=None):
     s.add_argument("--sha", required=True)
     s.add_argument("--deploy", required=True, choices=["ok", "none", "failed", "unclear"])
     s.add_argument("--note", default="")
+    s = sub.add_parser("review", help="inside a Codex run: review the committed work base..HEAD"
+                       " through the runner's relay (outside the sandbox)")
+    s.add_argument("--repo", default=".", help="the clone (committed work only)")
+    s.add_argument("--base", required=True,
+                   help="the commit the slice started from (a ref is resolved in the clone)")
+    s.add_argument("--baseline-ref", help="re-review: the previous round's baseline_commit")
+    s.add_argument("--slice-id")
+    s.add_argument("--reviewer", choices=sorted(relay.REVIEWERS), default=relay.DEFAULT_REVIEWER)
+    s.add_argument("--timeout", type=float, default=4 * 3600,
+                   help="seconds to wait for the result (default 4 h)")
     s = sub.add_parser("status", help="local attempts")
     s.add_argument("name", nargs="?")
     s = sub.add_parser("check-secrets", help="secret check over files or directories")
@@ -156,6 +175,8 @@ def main(argv=None):
             return cmd_integrated(a)
         if a.cmd == "status":
             return cmd_status(a)
+        if a.cmd == "review":
+            return cmd_review(a)
         if a.cmd == "import":
             return importer.main(a, lambda: api.Client(*_coordinator_config(a.env_file)))
         if a.cmd == "rollback-handoff":

@@ -52,6 +52,7 @@ class Launch:
     stdout_to_log: bool
     nice: int = NICE
     notes: list = field(default_factory=list)
+    relay: bool = False   # serve the worker's review requests outside its sandbox (relay.py)
 
 
 def provider_of(pool):
@@ -295,7 +296,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
                 f"{h}/.cargo", "--add-dir", f"{h}/.npm", "--add-dir", str(heavy),
                 "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
         return Launch(argv, env, str(ws), brief_path, report, log, stdout_to_log=True,
-                      notes=[f"codex model={model} effort={effort}"])
+                      notes=[f"codex model={model} effort={effort} review-relay"], relay=True)
     if provider == "claude":
         env = claude_env(pool, adir, env)
         claude = env.get("AGENT_RUN_CLAUDE", "claude")

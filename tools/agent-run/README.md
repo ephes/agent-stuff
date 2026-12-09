@@ -106,12 +106,78 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o <attempt>/report.out -`, nice 5. Any
   other model or effort is refused (no model below GPT-6.2). `coordination/rules/codex-common.md`
   is appended with its `__W__`/`__L__` placeholders filled.
+- **Review relay** (Codex only): the runner serves the worker's review gate outside the sandbox
+  (next section).
 - heavy-slot: `tools/heavy-slot/bin` comes first on every worker's PATH, so `heavy-slot -- <command>`
   works by name; workers call it themselves for every test run over about a minute, gate chains,
   cold builds and (with `--exclusive`) load tests (rules files, "Load cap"; a Claude brief gets the
   rule appended after the headless runner note).
 
 Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`.
+
+### Review relay (Codex runs)
+
+No review harness runs inside the Codex sandbox: claude-review-loop and codex-review-loop both
+confine their reviewer with an OS sandbox of their own, and the Codex Seatbelt sandbox refuses a
+nested one (`sandbox-exec: sandbox_apply: Operation not permitted`, exit 71, also when every path
+is writable; `codex sandbox -- sandbox-exec -p '(version 1)(allow default)' /usr/bin/true`
+shows it). Opening more paths to the sandbox cannot fix that, and `claude` from the sandbox
+revokes the owner's Claude login. So the runner reviews for the worker:
+
+```sh
+# inside a Codex run (coordination/rules/codex-common.md tells the worker), committed work only:
+$A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous baseline_commit>] \
+   [--slice-id <slug>] [--reviewer claude|codex] [--timeout <s>]
+```
+
+- `agent-run review` (in the sandbox) refuses a clone with uncommitted changes, resolves `--base`
+  and `HEAD` to commit ids, writes a request to `<attempt>/logs/review-relay/<id>.json` (the
+  worker's writable log directory), waits for `<attempt>/relay/<id>/done.json`, prints the
+  harness output and exits with the harness's status (0 clean, 1 findings, 2 failure or refused,
+  3 lock busy, 4 not converging). Without `<attempt>/relay/ready.json` (no relay: an older
+  runner) it gives up after 15 s with exit 2. On its own timeout it only stops waiting: the
+  review of those fixed commits may still run and its result still lands there.
+- A thread of the runner (started for every Codex attempt, stopped when the worker's group ends)
+  serves the requests one at a time. Reviewer, model and effort are fixed:
+  `claude` = `codex/skills/claude-review-loop` `--model claude-opus-5-5 --effort high` (default,
+  the other family), `codex` = `claude/skills/codex-review-loop` `--model gpt-6.2-sol --effort
+  high` (the documented same-family exception when the Claude reviewer cannot run); always
+  `--record-baseline`. Run directory `<attempt>/relay/<id>/run` and ledger
+  `<attempt>/relay/ledger` are the runner's, outside the sandbox's writable paths, so the worker
+  cannot edit a verdict. The Claude review runs on the account of pool
+  `AGENT_RUN_RELAY_CLAUDE_POOL` (default `claude`, with its token file where readable, as for
+  Claude workers; `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` are dropped), outside the sandbox,
+  so its login is refreshed normally.
+- The runner never runs git in the worker's clone (its configuration is the worker's to write:
+  `core.fsmonitor`, filters or hooks there would run outside the sandbox). It fetches the clone's
+  `HEAD`, branches and remote-tracking refs into a runner-owned snapshot repository
+  (`<attempt>/relay/snap/<hash>`; `git fetch` runs upload-pack, which executes nothing from the
+  source repository's configuration), checks out `base` there and puts `head`'s tree in place as
+  the uncommitted change, and runs the harness on the snapshot. Baselines of earlier rounds live
+  in that snapshot, so `--baseline-ref` takes only a previous round's `baseline_commit`.
+- The request is worker data and checked, never passed through: only the known fields
+  (`reviewer`, `repo`, `base`, `head`, `baseline_ref`, `slice_id`); `repo` a clone inside
+  `~/workspaces/ws-<name>` with a `.git` directory and a path of plain characters; SHA-1 commit
+  ids only (the snapshot is a SHA-1 repository); `baseline_ref` only a baseline an earlier round
+  of this attempt recorded for that repo; at most 40 requests per attempt. The relay reads each
+  request once, relative to the queue directory (opened without following a link), as a regular
+  file of at most 4 KiB actually read (`O_NOFOLLOW|O_NONBLOCK`, so a link, FIFO or directory is
+  refused without stalling the queue), and keeps only the checked values (`request.json`);
+  nothing else the worker wrote is kept in the results. A refused
+  request gets `REFUSED`, exit 2 and the reason. No context files: both harnesses treat context
+  as the caller's trusted scope, which the author of the change must not set for this gate.
+- A running review's process group is recorded in `<attempt>/relay/child.json`; `deliver` does
+  not settle an attempt whose runner is gone while that group still runs. (The harnesses start
+  their reviewer in a session of their own and end it at their review deadline; a harness killed
+  by force can leave its reviewer running past that, untracked.)
+- After the worker exits, the runner appends `## Runner review relay` to the report (a line with
+  that heading in the worker's own text is rewritten to `## (worker text) ...`; values are
+  reduced to plain characters): per round, in the order the runner ran them, reviewer and fixed
+  arguments, exit, state, repo, base, head, `full` or `since <baseline>`, the recorded
+  `baseline`, the harness's `reviewed tree` (`= head tree` or `NOT the head tree`) and `scope
+  limits` (skipped, truncated, redacted or excluded paths). It is information, not an
+  attestation: the worker can read the runner's work-app token, so the report is a channel it can
+  also write. The clerk still runs its own review gate.
 
 ### Implementation runs (`kind=implement`)
 
@@ -266,7 +332,8 @@ the work app changes. Dry run by default.
 
 `~/.local/state/agent-run/<name>/<attempt_id>/`: `attempt.json`, `brief.md`, `worker.log`,
 `report.out`, `result.json`, `delivered.json`, `journal.jsonl` (clerks), `handoff.bundle`,
-`logs/` (Codex `__L__`), `shim/` (atlas). 0700/0600. disk-hygiene measures this directory.
+`logs/` (Codex `__L__`; `logs/review-relay/` holds review requests), `relay/` (review relay:
+results, snapshot repositories, ledger), `shim/` (atlas). 0700/0600. disk-hygiene measures this directory.
 
 ## Deviations from the plan (documented)
 

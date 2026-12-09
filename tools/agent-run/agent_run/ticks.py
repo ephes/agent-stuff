@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import api, proc, runner, store
+from . import api, proc, relay, runner, store
 
 STARTING_GRACE_S = 600   # attempts younger than this in "starting" are left alone
 
@@ -63,6 +63,8 @@ def deliver(client, start_assigned=True):
         if not (adir / "result.json").exists():
             if att.get("pgid") and not proc.group_empty(att["pgid"]):
                 continue  # runner gone, worker still busy: not ours to judge yet
+            if relay.live_review_group(adir):
+                continue  # runner gone, a relay review it started still runs
             if phase == "starting" and store.age_s(att.get("created_at")) < STARTING_GRACE_S:
                 continue
             # also a start that was never confirmed: the server may hold the attempt (lost

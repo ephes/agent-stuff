@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Review relay for Codex runs (owner 2026-12-09: Codex workers review their own work until
+  clean): `agent-run review --base <start>` inside a Codex run hands the review of its committed
+  work to the runner, which runs claude-review-loop (Claude Opus 5.5, high) outside the sandbox,
+  or codex-review-loop (GPT-6.2 Sol, high) with `--reviewer codex` as the documented same-family
+  exception. Neither harness can run inside the Codex sandbox (it refuses their nested OS
+  sandbox, `sandbox_apply: Operation not permitted`; writable lock or temporary paths do not
+  change that). The runner never runs git in the worker's clone: it fetches the commits into a
+  runner-owned snapshot and reviews there. Requests have a fixed shape (commit ids, fixed model
+  and effort, no context files); results land outside the worker's writable paths; the report
+  gets `## Runner review relay` with every round's verdict, head, reviewed tree and scope limits
+  (information for coordinator and clerk; the clerk still reviews); `deliver` waits for a review
+  group a dead runner left. `codex-common.md`, the implement and clerk templates and the
+  multi-agent-coordination and cross-agent-review-cycle skills say how workers use it.
+
 - Every worker gets `tools/heavy-slot/bin` first on its PATH (`heavy-slot -- <command>` by name; the
   load-cap rules of 2026-12-09 send every test run over about a minute through it). Claude briefs get
   the load-cap rule appended after the runner note (`LOAD_NOTE`); Codex has it in `codex-common.md`.

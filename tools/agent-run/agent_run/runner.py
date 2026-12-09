@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, handoff, launch, proc, rules, store
+from . import api, handoff, launch, proc, relay, rules, store
 
 HEARTBEAT_S = float(os.environ.get("AGENT_RUN_HEARTBEAT", "60"))
 START_DEADLINE_S = float(os.environ.get("AGENT_RUN_START_DEADLINE", "120"))
@@ -445,7 +445,15 @@ def run_attempt(name, client=None):
     except (OSError, ValueError) as exc:
         return _abort_before_model(client, adir, 2, f"not started: {exc}")
     log(f"{name}/{aid}: " + "; ".join(spec.notes))
+    review_relay = relay.Relay(adir, launch.workspace(run)).start() if spec.relay else None
+    try:
+        return _run_worker(client, run, name, aid, adir, spec, review_relay)
+    finally:
+        if review_relay is not None:
+            review_relay.stop()
 
+
+def _run_worker(client, run, name, aid, adir, spec, review_relay):
     with open(spec.brief_path, "rb") as stdin, open(spec.log_path, "ab") as logf, \
             open(spec.report_path, "wb") as outf:
         os.chmod(spec.log_path, 0o600)
@@ -473,6 +481,9 @@ def run_attempt(name, client=None):
     report = spec.report_path.read_text(errors="replace") if spec.report_path.exists() else ""
     if not report.strip():
         report = "(no final message)\n--- log tail ---\n" + store.tail(spec.log_path)
+    if review_relay is not None:
+        review_relay.stop()  # a review still running when the worker ended does not count
+        report = relay.neutralize(report) + relay.summary(adir)
     extra = {}
     if run.get("kind") == "implement":
         extra["handoff"], note = _finish_implement(run, adir, state)
