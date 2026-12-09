@@ -77,8 +77,8 @@ allows nothing and stderr (`notes` in JSON) names it.
 
 ## Daily run
 
-[coord-watchdog](../coord-watchdog/README.md) runs `lock-audit --json` once a day on the reporting
-instance (studio) over `LOCK_AUDIT_PATHS` (the infrastructure repos under `~/projects`;
+[coord-watchdog](../coord-watchdog/README.md) runs `lock-audit --json` once a day on studio
+(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos under `~/projects`;
 `tools/vault-migration` of ops-control is excluded because it belongs to the password migration)
 with this allowlist, and sends one line per package version with a new advisory (`Lock-Audit: neue
 Sicherheitsbefunde`, a note on the work-app item `coord-watchdog`, no herdr popup). A finding
