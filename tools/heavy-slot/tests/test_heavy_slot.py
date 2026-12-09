@@ -1310,14 +1310,34 @@ class FollowConfigTest(Fixture):
         (self.dir / "slot-07.lock").touch()  # not a name heavy-slot writes
         rc, out, err = self.status_of(self.start("--status"))
         self.assertEqual(out.splitlines(),
-                         ["slot-0.lock\tfree", "slot-2.lock\theld\tpid 1 since 00:00:00: test holder"])
+                         ["slot-0.lock\tfree", "slot-2.lock\theld\tpid 1 since 00:00:00: test holder",
+                          "draining\t1\theld above the count of 1, until their commands end"])
         snap = self.snap()
-        self.assertEqual((snap["slots"], snap["held"]), (1, 1), snap)
+        self.assertEqual((snap["slots"], snap["held"], snap["draining"]), (1, 1, 1), snap)
         self.assertEqual(snap["slot_states"][1], {"slot": "slot-2.lock", "state": "held",
                                                   "holder": "pid 1 since 00:00:00: test holder", "above": True})
         # Beside it an ordinary caller gets a slot of the count (the gate is off) ...
         rc, out, err = self.finish(self.start("--max-wait", "5", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"'))
         self.assertEqual((rc, out), (0, "slot-0.lock\n"), err)
+
+    def test_status_counts_a_holder_above_a_lowered_count_until_it_ends(self):
+        # Scout E 1209, bundle 10: two slots configured and a third still held from a larger count. The
+        # status shows the real total (never fewer: that would fake free capacity) and the holder left
+        # over, and the extra count drops to zero once it has ended.
+        self.config("slots = 2\nmax_load = 0\n")
+        self.hold("slot-0.lock")
+        self.hold("slot-1.lock")
+        release = self.hold_releasable("slot-2.lock")
+        snap = self.snap()
+        self.assertEqual((snap["slots"], snap["held"], snap["draining"]), (2, 3, 1), snap)
+        self.assertEqual([s.get("above", False) for s in snap["slot_states"]], [False, False, True])
+        rc, out, err = self.status_of(self.start("--status"))
+        self.assertIn("draining\t1\theld above the count of 2, until their commands end", out.splitlines())
+        release()
+        snap = self.snap()
+        self.assertEqual((snap["slots"], snap["held"], snap["draining"]), (2, 2, 0), snap)
+        rc, out, err = self.status_of(self.start("--status"))
+        self.assertNotIn("draining", out)
 
     def test_a_held_slot_above_the_count_keeps_a_closed_gate_closed(self):
         self.config("slots = 1\nmax_load = 0.000001\n")
