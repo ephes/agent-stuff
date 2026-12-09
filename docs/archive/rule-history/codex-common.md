@@ -22,7 +22,7 @@ table says where each one went. The text before the rewrite follows below the ta
 | Added 2026-11-08: closeout (clone not removed, nothing uncommitted, runner closeout) | Handoff and closeout. "Applies to rounds launched from now on" dropped (every run since is later) |
 | Added 2026-11-08: logs in `__L__` | Handoff and closeout. The path of the transcript and final message (`ws-work-planning/coordination/codex/`) was the file flow before the 2026-12-03 cutover; the runner keeps both in its attempt directory now, so the bullet says "the runner keeps" without the stale path |
 | Added 2026-11-08: scouts | Handoff and closeout, merged with "read-only scouts are unchanged" of 2026-11-16 |
-| Added 2026-11-09/2026-12-09: review gate through the relay | Review gate, word for word; its final-message bullet moved to Final message |
+| Added 2026-11-09/2026-12-09: review gate through the relay | Review gate, word for word, with its precedence over older review rules in the brief in the heading; its final-message bullet moved to Final message |
 | Added 2026-11-16: local handoff (never push, one local branch, clerk fetches, closeout, HANDOFF line) | Limits (never push, no merge, no ls-remote), Handoff and closeout, Final message (HANDOFF line) |
 | Added 2026-11-25: dependencies and simplicity | Each slice |
 | Added 2026-12-09: harness problems | Handoff and closeout, word for word |

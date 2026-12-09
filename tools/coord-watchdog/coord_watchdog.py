@@ -396,6 +396,7 @@ class CheckResult:
     findings: list[Finding] = field(default_factory=list)
     info: list[str] = field(default_factory=list)
     reporting: bool = True  # False: the secondary instance while the primary is fresh
+    daily: bool = True  # the daily duties may run: file mode, the primary, or a secondary with a stale primary
 
     def add(self, key: str, kind: str, detail: str) -> None:
         self.findings.append(Finding(key, kind, detail))
@@ -702,6 +703,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
         active = work_json(cfg, "run", "list", "--active").get("runs", [])
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
+        res.daily = False  # who is primary is unknown: no daily duty this cycle (it stays due)
         return True
     primary = next((f.get("value") for f in flags if f.get("name") == "watchdog_primary"), "") or "studio"
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
@@ -796,6 +798,7 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         if not report:
             res.findings = []
             res.reporting = False
+            res.daily = False
         return res
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)
@@ -1058,15 +1061,17 @@ def secret_kinds(text: str) -> list[str] | None:
 
 def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], int, int, int]:
     """New harness-problem lines since the cursor: (summary lines, problems counted, reports with
-    problems, lines withheld by the secret check). The cursor is the set of attempts already read (pruned below the
-    floor); runs come from ``work run list --since`` (creation time, LOOKBACK_DAYS before the floor),
-    reports from ``work run show``. State changes only when every read worked."""
+    problems, lines withheld by the secret check). The cursor is the set of attempts already read
+    (pruned below the floor). Runs come from the whole ``work run list`` (its ``--since`` filters by
+    creation time and would miss a new attempt of an older run; a few seconds once a day), reports
+    from ``work run show`` only for runs whose newest attempt ended since the floor and was not read.
+    State changes only when every read worked."""
     st = state.setdefault("harness_problems", {})
     lookback = cfg.f("PROBLEMS_LOOKBACK_DAYS") * 86400
     first = st.setdefault("first", now - cfg.f("PROBLEMS_INTERVAL_MIN") * 60)
     floor = max(first, now - lookback)
     seen: dict = dict(st.get("seen") or {})
-    listing = work_json(cfg, "run", "list", "--since", iso_utc(floor - lookback))
+    listing = work_json(cfg, "run", "list")
     if listing.get("truncated"):
         raise WorkAppError("run list truncated")
     groups: dict[str, list] = {}
@@ -1164,7 +1169,7 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
     current = {}
     fresh: dict[tuple, list[dict]] = {}
     for f in findings:
-        key = "|".join((f["lockfile"], f["package"], f["id"]))
+        key = "|".join((f["lockfile"], f["package"], f["version"], f["id"]))
         current[key] = known.get(key, now)
         if key not in known:
             fresh.setdefault((f["lockfile"], f["package"], f["version"], f["group"]), []).append(f)
@@ -1182,7 +1187,10 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
         ids = sorted(f["id"] for f in fs)
         worst = max((f["severity"] for f in fs), key=lambda s: SEVERITY_RANK.get(s, 0))
         fixes = [f["fixed"] for f in fs if f["fixed"] != "-"]
-        fix = max(fixes, key=version_key) if fixes else "-"
+        unfixed = len(fs) - len(fixes)
+        # the version that clears every advisory with a fix; advisories without one stay open after it
+        fix = (max(fixes, key=version_key) if fixes else "-") + (
+            f" ({unfixed} ohne Fix)" if fixes and unfixed else "")
         label = lockfile.replace(str(HOME), "~", 1)
         lines.append(f"{label}: {pkg} {version} ({group}) {len(ids)} neu, max {worst}, fix {fix}:"
                      f" {', '.join(ids[:3])}{f' +{len(ids) - 3}' if len(ids) > 3 else ''}")
@@ -1327,10 +1335,28 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
         except OSError:
             print("coord-watchdog: another check is running", file=sys.stderr)
             return 3
-        return check_locked(cfg, args)
+        rc, res = check_locked(cfg, args)
+    if not args.dry_run and res.daily:
+        run_daily(cfg, cfg.now())
+    return rc
 
 
-def check_locked(cfg: Config, args: argparse.Namespace) -> int:
+def run_daily(cfg: Config, now: float) -> None:
+    """The daily duties after the check released its lock (a slow audit never delays a check or
+    its state), under their own lock and in their own state file ``daily.json``. A running daily
+    job makes a later cycle skip them; they stay due."""
+    with open(cfg.state_dir / "daily.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        path = cfg.state_dir / "daily.json"
+        state = load_state(path)
+        daily(cfg, state, now)
+        save_state(path, state)
+
+
+def check_locked(cfg: Config, args: argparse.Namespace) -> tuple[int, CheckResult]:
     now = cfg.now()
     state_path = cfg.state_dir / "state.json"
     state = load_state(state_path)
@@ -1342,8 +1368,6 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
         escalate(cfg, state, res, now)
         if cfg.workapp:
             report_alive(cfg, res, now)
-        if res.reporting:
-            daily(cfg, state, now)
         state["last_check"] = now
         save_state(state_path, state)
         state_after = state
@@ -1364,7 +1388,7 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
         if args.verbose:
             for line in res.info:
                 print(f"# {line}")
-    return 1 if res.findings else 0
+    return (1 if res.findings else 0), res
 
 
 def main(argv: list[str] | None = None) -> int:

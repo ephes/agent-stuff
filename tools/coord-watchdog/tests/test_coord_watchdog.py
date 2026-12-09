@@ -933,7 +933,7 @@ class DailyTest(unittest.TestCase):
                   f'  "heartbeats --json") cat {self.data}/heartbeats.json ;;\n'
                   '  "run list")\n'
                   '    case "$*" in *--active*|*--unacknowledged*) echo \'{"runs": []}\' ;;'
-                  f' *) cat {self.data}/runs.json ;; esac ;;\n'
+                  f' *) [ -e {self.data}/runs-down ] && exit 1; cat {self.data}/runs.json ;; esac ;;\n'
                   f'  "run show") cat {self.data}/show/$3.json ;;\n'
                   'esac\nexit 0\n')
         write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
@@ -1067,16 +1067,54 @@ class DailyTest(unittest.TestCase):
 
     def test_unreadable_work_app_keeps_the_cursor_and_retries_later(self):
         self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
-        (self.data / "down").touch()
+        (self.data / "runs-down").touch()
         self.run_check(extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
-        state = json.loads((self.tmp / "state" / "state.json").read_text())
+        state = json.loads((self.tmp / "state" / "daily.json").read_text())
         self.assertEqual({"retry_at": T0 + 3600}, state["harness_problems"])
-        (self.data / "down").unlink()
+        (self.data / "runs-down").unlink()
         self.calls.unlink()
         self.run_check(now=T0 + 600, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
         self.assertEqual([], self.notes())
         self.run_check(now=T0 + 3700, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
         self.assertIn("1x x failed", self.calls.read_text())
+
+    def test_no_daily_duty_while_the_primary_is_unknown(self):
+        # the secondary cannot read the flags (who is primary?): it runs no daily duty, they stay due
+        self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
+        (self.data / "down").touch()
+        self.run_check(extra={"CW_HOST": "atlas"})
+        self.assertNotIn("run show", self.calls.read_text())
+        self.assertFalse((self.tmp / "audit.args").exists())
+        self.assertFalse((self.tmp / "state" / "daily.json").exists())
+
+    def test_daily_duties_run_after_the_check_released_its_lock(self):
+        import fcntl
+        seen = {}
+        real = cw.daily
+
+        def probe(cfg, state, now):
+            with open(self.tmp / "state" / "lock", "w") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    seen["check_lock_free"] = True
+                except OSError:
+                    seen["check_lock_free"] = False
+            seen["check_state_saved"] = (self.tmp / "state" / "state.json").exists()
+            real(cfg, state, now)
+
+        with mock.patch.object(cw, "daily", probe):
+            self.run_check()
+        self.assertEqual({"check_lock_free": True, "check_state_saved": True}, seen)
+        self.assertNotIn("lock_audit", json.loads((self.tmp / "state" / "state.json").read_text()))
+        self.assertIn("lock_audit", json.loads((self.tmp / "state" / "daily.json").read_text()))
+        # a daily run still holding its lock makes the next cycle skip the duties; they stay due
+        with open(self.tmp / "state" / "daily.lock", "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            (self.tmp / "audit.args").unlink()
+            self.run_check(now=T0 + 2 * 86400)
+            self.assertFalse((self.tmp / "audit.args").exists())
+        self.run_check(now=T0 + 2 * 86400 + 300)
+        self.assertTrue((self.tmp / "audit.args").exists())
 
     def finding(self, pkg, fid, version="1.0", sev="HIGH", fixed="1.1", lockfile="/p/repo-a/uv.lock"):
         return {"lockfile": lockfile, "ecosystem": "PyPI", "package": pkg, "version": version, "id": fid,
@@ -1096,16 +1134,29 @@ class DailyTest(unittest.TestCase):
         self.assertIn("2 Paketversion(en) mit neuen Advisories", body)
         self.assertIn("/p/repo-a/uv.lock: filelock 1.0 (main) 2 neu, max MODERATE, fix 4.3.0: GHSA-a, GHSA-b", body)
         self.assertIn("nbconvert 1.0 (main) 1 neu, max HIGH, fix 7.17.2: GHSA-c", body)
+        # the same advisory in a second version of the package is new
+        self.calls.unlink()
+        self.audit([self.finding("filelock", "GHSA-a"), self.finding("filelock", "GHSA-b"),
+                    self.finding("nbconvert", "GHSA-c"), self.finding("nbconvert", "GHSA-c", version="2.0")])
+        self.run_check(now=T0 + 600, extra=dict(extra, CW_LOCK_AUDIT_INTERVAL_MIN="1"))
+        self.assertIn("nbconvert 2.0 (main) 1 neu", self.calls.read_text())
+        self.audit([self.finding("filelock", "GHSA-a"), self.finding("filelock", "GHSA-b"),
+                    self.finding("nbconvert", "GHSA-c"), self.finding("nbconvert", "GHSA-c", version="2.0")])
         # the next day: the same findings report nothing, a new advisory one line
         self.calls.unlink()
         self.audit([self.finding("filelock", "GHSA-a"), self.finding("filelock", "GHSA-b"),
                     self.finding("nbconvert", "GHSA-c"), self.finding("nbconvert", "GHSA-d")])
-        self.run_check(now=T0 + 86400, extra=extra)
+        self.run_check(now=T0 + 600 + 86400, extra=extra)
         notes = self.notes()
         self.assertEqual(1, len(notes))
         self.assertIn("1 Paketversion(en)", notes[0])
         self.assertIn("GHSA-d", notes[0])
         self.assertNotIn("GHSA-a", notes[0])
+
+    def test_fix_label_names_advisories_without_a_fix(self):
+        self.audit([self.finding("chrono", "RUSTSEC-1", fixed="-"), self.finding("chrono", "RUSTSEC-2", fixed="2.0")])
+        self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        self.assertIn("fix 2.0 (1 ohne Fix)", self.calls.read_text())
 
     def test_lock_audit_error_is_reported_and_never_clean(self):
         extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}

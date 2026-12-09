@@ -317,6 +317,54 @@ class AuditTest(Base):
         self.assertEqual(2, self.run_cli(empty)[0])
 
 
+class ReviewRoundOneTest(Base):
+    def test_non_public_sources_are_never_sent(self):
+        pin = 'name = "urllib3"\nversion = "2.0.0"\nsource = { registry = "https://'
+        uv = UV_LOCK.replace(pin + 'pypi.org/simple" }', pin + 'pypi.corp.example/simple" }')
+        self.assertNotEqual(uv, UV_LOCK)
+        (self.tmp / "py" / "uv.lock").write_text(uv)
+        (self.tmp / "rs" / "Cargo.lock").write_text(CARGO_LOCK.replace(
+            "registry+https://github.com/rust-lang/crates.io-index", "sparse+https://cargo.corp.example/"))
+        lock = json.loads(NPM_LOCK)
+        lock["packages"]["node_modules/ws"]["resolved"] = "https://npm.corp.example/ws/-/ws-8.0.0.tgz"
+        (self.tmp / "js" / "package-lock.json").write_text(json.dumps(lock))
+        rc, out, err = self.run_cli(self.tmp, "--json")
+        sent = {q["package"]["name"] for b in self.osv.batches for q in b}
+        self.assertFalse({"urllib3", "serde_json", "ws"} & sent, sent)
+        self.assertIn("filelock", sent)
+        notes = json.loads(out)["notes"]
+        self.assertEqual(3, len(notes), notes)
+        self.assertTrue(all("non-public index not checked" in n for n in notes))
+
+    def test_withdrawn_advisory_does_not_hide_a_live_alias(self):
+        self.osv.details["GHSA-22wc-j8c9-7gxg"]["withdrawn"] = "2026-12-05T00:00:00Z"
+        rc, out, _ = self.run_cli(self.tmp / "py", "--json")
+        ids = {f["id"] for f in json.loads(out)["findings"] if f["package"] == "filelock"}
+        self.assertEqual({"PYSEC-2026-1"}, ids)
+
+    def test_npm_without_resolved_and_dev_optional(self):
+        lock = json.loads(NPM_LOCK)
+        del lock["packages"]["node_modules/ws"]["resolved"]  # omit-lockfile-registry-resolved
+        tool = lock["packages"]["node_modules/@scope/tool"]
+        del tool["dev"]
+        tool["devOptional"] = True  # also optional below a runtime package
+        pkgs = lock_audit.parse_npm(json.dumps(lock), "p")
+        self.assertEqual({("ws", "main"), ("@scope/tool", "main")}, {(p.name, p.group) for p in pkgs})
+
+    def test_broken_response_body_is_an_error(self):
+        import http.client
+        from unittest import mock
+        t = lock_audit.UrllibTransport("https://osv.invalid")
+        with mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"{")):
+            with self.assertRaises(lock_audit.AuditError):
+                t.get("/v1/vulns/X")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("urllib.request.urlopen", side_effect=http.client.IncompleteRead(b"{")), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = lock_audit.main([str(self.tmp / "py"), "--osv-url", "https://osv.invalid"])
+        self.assertEqual(2, rc)
+
+
 class AllowlistTest(Base):
     def write(self, text):
         p = self.tmp / "allow.toml"
@@ -370,7 +418,8 @@ class AllowlistTest(Base):
         for body in ('[[allow]]\nid = "X"\nexpires = 2027-01-01\n',
                      '[[allow]]\nid = "X"\nreason = "r"\n',
                      '[[allow]]\nid = "X"\nreason = "r"\nexpires = "soon"\n',
-                     '[[allow]]\nid = "X"\nreason = "r"\nexpires = 2027-01-01\nwhy = "typo"\n'):
+                     '[[allow]]\nid = "X"\nreason = "r"\nexpires = 2027-01-01\nwhy = "typo"\n',
+                     'allow = 1\n'):
             allow = self.write(body)
             rc, _, err = self.run_cli(self.tmp / "rs", "--allowlist", allow)
             self.assertEqual(2, rc, body)

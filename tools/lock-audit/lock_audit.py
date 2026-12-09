@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fnmatch
+import http.client
 import json
 import os
 import re
@@ -29,9 +30,15 @@ from pathlib import Path
 
 OSV_API = "https://api.osv.dev"
 BATCH_SIZE = 1000  # OSV's limit per querybatch request
+PRIVATE = "(not public)"  # group marker of a package from another index: counted, never sent
 LOCKFILES = {"uv.lock": "PyPI", "Cargo.lock": "crates.io", "package-lock.json": "npm"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "target", ".tox", ".nox", "dist", "build",
              "__pycache__", ".cache", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
+# Only these public sources are sent to OSV; a package from any other index (a private one) is
+# counted as not checked, never sent.
+PYPI_INDEXES = ("https://pypi.org/simple", "https://pypi.org/simple/")
+CRATES_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
+NPM_REGISTRY = "https://registry.npmjs.org/"
 SEVERITY_RANK = {"CRITICAL": 4, "HIGH": 3, "MODERATE": 2, "MEDIUM": 2, "LOW": 1}
 
 
@@ -155,6 +162,9 @@ def parse_uv(text: str, label: str) -> list[Package]:
     out = []
     for p in pkgs:
         if "registry" not in p.get("source", {}):
+            continue  # path, git, editable, virtual: no registry package
+        if p["source"]["registry"] not in PYPI_INDEXES:
+            out.append(Package(label, "PyPI", p["name"], str(p["version"]), PRIVATE))
             continue
         g = groups.get(id(p), set())
         group = "main" if "main" in g or not roots else (",".join(sorted(g)) or "-")
@@ -164,9 +174,13 @@ def parse_uv(text: str, label: str) -> list[Package]:
 
 def parse_cargo(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
-    return [Package(label, "crates.io", p["name"], str(p["version"]), "-")
-            for p in data.get("package", [])
-            if str(p.get("source", "")).startswith(("registry+", "sparse+"))]
+    out = []
+    for p in data.get("package", []):
+        src = str(p.get("source", ""))
+        if src.startswith(("registry+", "sparse+")):
+            out.append(Package(label, "crates.io", p["name"], str(p["version"]),
+                               "-" if src in CRATES_SOURCES else PRIVATE))
+    return out
 
 
 def parse_npm(text: str, label: str) -> list[Package]:
@@ -174,23 +188,39 @@ def parse_npm(text: str, label: str) -> list[Package]:
     out = []
     if isinstance(data.get("packages"), dict):  # lockfileVersion 2 and 3
         for key, p in data["packages"].items():
-            if not key or p.get("link") or not isinstance(p.get("version"), str):
+            if not key or p.get("link") or p.get("inBundle") or not isinstance(p.get("version"), str):
                 continue
-            if not str(p.get("resolved", "")).startswith(("https://", "http://")):
-                continue  # git, file and bundled packages are not registry packages
             name = p.get("name") or key.rsplit("node_modules/", 1)[-1]
-            group = "dev" if p.get("dev") or p.get("devOptional") else "main"
-            out.append(Package(label, "npm", name, p["version"], group))
+            # devOptional: also an optional dependency of a runtime package, so not dev-only.
+            group = "dev" if p.get("dev") else "main"
+            add_npm(out, label, name, p["version"], p.get("resolved"), group)
         return out
 
     def walk(deps: dict) -> None:  # lockfileVersion 1: nested "dependencies"
         for name, p in deps.items():
-            if str(p.get("resolved", "")).startswith(("https://", "http://")) and "version" in p:
-                out.append(Package(label, "npm", name, p["version"], "dev" if p.get("dev") else "main"))
+            if isinstance(p.get("version"), str) and not p.get("bundled"):
+                add_npm(out, label, name, p["version"], p.get("resolved"), "dev" if p.get("dev") else "main")
             walk(p.get("dependencies", {}))
 
     walk(data.get("dependencies", {}))
     return out
+
+
+def add_npm(out: list[Package], label: str, name: str, version: str, resolved, group: str) -> None:
+    """A registry tarball of registry.npmjs.org is checked, one of another registry is counted as
+    not public. Without ``resolved`` (``omit-lockfile-registry-resolved``) the version is a plain
+    registry version (git and file dependencies keep their spec in ``version`` or ``resolved``):
+    npm omits only registry URLs, so it counts as the public registry."""
+    if resolved is None:
+        if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?", version):
+            out.append(Package(label, "npm", name, version, group))
+        return
+    resolved = str(resolved)
+    if resolved.startswith(NPM_REGISTRY):
+        out.append(Package(label, "npm", name, version, group))
+    elif resolved.startswith(("https://", "http://")):
+        out.append(Package(label, "npm", name, version, PRIVATE))
+    # git+, file:, link: no registry package
 
 
 PARSERS = {"uv.lock": parse_uv, "Cargo.lock": parse_cargo, "package-lock.json": parse_npm}
@@ -218,7 +248,7 @@ class UrllibTransport:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode())
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
             raise AuditError(f"OSV {req.get_method()} {req.full_url}: {exc}") from None
 
     def post(self, path: str, payload: dict) -> dict:
@@ -328,15 +358,23 @@ def id_order(i: str) -> tuple:
 
 
 def audit(lockfiles: list[Path], transport, batch_size: int = BATCH_SIZE,
-          labels: dict[Path, str] | None = None) -> tuple[list[Package], list[Finding], list[str]]:
-    """Packages read, findings (withdrawn advisories left out, aliases folded) and errors."""
+          labels: dict[Path, str] | None = None
+          ) -> tuple[list[Package], list[Finding], list[str], list[str]]:
+    """Packages checked, findings (withdrawn advisories left out, aliases folded), errors and notes
+    (packages of a non-public index: counted, never sent; OSV does not know them anyway)."""
     pkgs: list[Package] = []
     errors: list[str] = []
+    notes: list[str] = []
     for path in lockfiles:
         try:
             pkgs.extend(read_packages(path, (labels or {}).get(path, str(path))))
         except AuditError as exc:
             errors.append(str(exc))
+    private = [p for p in pkgs if p.group == PRIVATE]
+    pkgs = [p for p in pkgs if p.group != PRIVATE]
+    for lockfile in sorted({p.lockfile for p in private}):
+        n = sum(1 for p in private if p.lockfile == lockfile)
+        notes.append(f"{lockfile}: {n} package(s) from a non-public index not checked (not sent to OSV)")
     hits = query_ids(transport, pkgs, batch_size) if pkgs else {}
     details: dict[str, dict] = {}
     findings: list[Finding] = []
@@ -349,14 +387,14 @@ def audit(lockfiles: list[Path], transport, batch_size: int = BATCH_SIZE,
                 details[vid] = transport.get("/v1/vulns/" + urllib.parse.quote(vid, safe=""))
             vuln = details[vid]
             aliases = sorted(set(vuln.get("aliases") or []) | set(vuln.get("upstream") or []))
+            if vuln.get("withdrawn"):
+                continue  # its aliases may still be live: they are not marked seen
             seen.add(vid)
             seen.update(aliases)
-            if vuln.get("withdrawn"):
-                continue
             findings.append(Finding(pkg.lockfile, pkg.ecosystem, pkg.name, pkg.version, vid, aliases,
                                     severity(vuln), fixed_version(vuln, pkg), pkg.group,
                                     " ".join(str(vuln.get("summary") or "").split())[:200]))
-    return pkgs, findings, errors
+    return pkgs, findings, errors, notes
 
 
 # ---------------------------------------------------------------- allowlist
@@ -385,7 +423,10 @@ def load_allowlist(path: Path) -> list[Allow]:
     except (OSError, ValueError) as exc:
         raise AuditError(f"allowlist {path}: {exc}") from None
     out = []
-    for n, e in enumerate(data.get("allow", []), 1):
+    entries = data.get("allow", [])
+    if not isinstance(entries, list):
+        raise AuditError(f"allowlist {path}: `allow` must be an array of tables ([[allow]])")
+    for n, e in enumerate(entries, 1):
         where = f"allowlist {path} entry {n}"
         if not isinstance(e, dict):
             raise AuditError(f"{where}: not a table")
@@ -458,8 +499,9 @@ def main(argv: list[str] | None = None, transport=None, today: dt.date | None = 
         lockfiles = find_lockfiles(a.paths, a.exclude)
         if not lockfiles:
             raise AuditError("no lockfile found (uv.lock, Cargo.lock, package-lock.json)")
-        pkgs, findings, errors = audit(lockfiles, transport, max(1, a.batch_size))
-        findings, allowed, notes = apply_allowlist(findings, allow, today)
+        pkgs, findings, errors, notes = audit(lockfiles, transport, max(1, a.batch_size))
+        findings, allowed, expired = apply_allowlist(findings, allow, today)
+        notes += expired
     except AuditError as exc:
         errors.append(str(exc))
         findings, allowed = [], []  # an incomplete run reports no partial "result"
