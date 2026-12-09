@@ -186,21 +186,24 @@ def parse_cargo(text: str, label: str) -> list[Package]:
 def parse_npm(text: str, label: str) -> list[Package]:
     data = json.loads(text)
     out = []
-    if isinstance(data.get("packages"), dict):  # lockfileVersion 2 and 3
-        for key, p in data["packages"].items():
-            # Only installed packages (a node_modules path): the root and workspace directories
-            # (`packages/x`, the targets of links) are local code.
-            if "node_modules" not in key.split("/") or p.get("link") or p.get("inBundle") \
-                    or not isinstance(p.get("version"), str):
-                continue
-            name = p.get("name") or key.rsplit("node_modules/", 1)[-1]
-            # devOptional: also an optional dependency of a runtime package, so not dev-only.
-            group = "dev" if p.get("dev") else "main"
-            add_npm(out, label, name, p["version"], p.get("resolved"), group)
-        return out
-    # lockfileVersion 1 (npm 6 and older) names aliases and versions differently: not guessed at.
-    raise AuditError(f"lockfileVersion {data.get('lockfileVersion')} is not supported (2 or 3); "
-                     "regenerate it with npm 7 or later")
+    # lockfileVersion 1 (npm 6 and older) names aliases and versions differently, and an unknown
+    # version may mean anything: neither is guessed at, both are errors.
+    if data.get("lockfileVersion") not in (2, 3) or not isinstance(data.get("packages"), dict):
+        raise AuditError(f"lockfileVersion {data.get('lockfileVersion')!r} with a `packages` map is required"
+                         " (2 or 3, npm 7 or later)")
+    for key, p in data["packages"].items():
+        # Only installed packages (a node_modules path): the root and workspace directories
+        # (`packages/x`, the targets of links) are local code.
+        parts = key.split("/")
+        if "node_modules" not in parts or not isinstance(p, dict) or p.get("link") or p.get("inBundle") \
+                or not isinstance(p.get("version"), str):
+            continue
+        last = len(parts) - 1 - parts[::-1].index("node_modules")
+        name = p.get("name") or "/".join(parts[last + 1:])
+        # devOptional: also an optional dependency of a runtime package, so not dev-only.
+        group = "dev" if p.get("dev") else "main"
+        add_npm(out, label, name, p["version"], p.get("resolved"), group)
+    return out
 
 
 def add_npm(out: list[Package], label: str, name: str, version: str, resolved, group: str) -> None:

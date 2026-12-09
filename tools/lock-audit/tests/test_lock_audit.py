@@ -356,8 +356,13 @@ class ReviewRoundOneTest(Base):
         pkgs = lock_audit.parse_npm(json.dumps(lock), "p")
         self.assertEqual({("ws", lock_audit.PRIVATE), ("@scope/tool", "main"), ("ws", "main")},
                          {(p.name, p.group) for p in pkgs})
-        with self.assertRaises(lock_audit.AuditError):
-            lock_audit.parse_npm(json.dumps({"lockfileVersion": 1, "dependencies": {}}), "p")
+        for doc in ({"lockfileVersion": 1, "dependencies": {}}, {"lockfileVersion": 1, "packages": {}},
+                    {"lockfileVersion": 4, "packages": {}}, {"lockfileVersion": 3}):
+            with self.assertRaises(lock_audit.AuditError, msg=doc):
+                lock_audit.parse_npm(json.dumps(doc), "p")
+        scoped = {"lockfileVersion": 3, "packages": {"node_modules/@some-node_modules/pkg": {
+            "version": "1.0.0", "resolved": "https://registry.npmjs.org/@some-node_modules/pkg/-/pkg-1.0.0.tgz"}}}
+        self.assertEqual(["@some-node_modules/pkg"], [p.name for p in lock_audit.parse_npm(json.dumps(scoped), "p")])
 
     def test_broken_response_body_is_an_error(self):
         import http.client
