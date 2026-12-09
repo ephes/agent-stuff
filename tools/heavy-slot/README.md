@@ -12,6 +12,8 @@ $H --exclusive --label "locust 200u" -- just loadtest   # load test: alone, ever
 $H --status                          # load 9.80  max_load 16  gate open  cores 16, then one line per slot
 $H --status --json                   # the same as one JSON object (coord-watchdog heartbeat)
 $H -- timeout 3600 just test         # a time limit goes inside: around heavy-slot it also counts the wait
+$H --stats                           # the last 7 days: admissions, give-ups, waits, who started most
+$H --stats 3 --json                  # the last 3 days as one JSON object
 ```
 
 What goes through heavy-slot (coordination rules, `coordination/rules/common.md` "Load cap"): every test
@@ -80,6 +82,89 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   hour the limit ends the run while it waits or shortly after it started, and the CPU time is
   lost (19 runs in those three days). The limit belongs inside (`heavy-slot -- timeout N
   <command>`), and a run that can outlast the caller's own tool limit starts in the background.
+
+## Admission log and `--stats` (2026-12-09)
+
+The owner on 2026-12-09, with 15 to 19 test runs waiting for a slot: "das sind wohl immer noch zu
+viele". Measured from the workers' transcripts for 2026-12-07 to 09 (ops-meta
+`reviews/heavy-tests-20261209.md`): 389 suite-level runs in 133 worker sessions, three quarters of
+them in sessions with three or more, and 19 runs that were killed by a `timeout` around heavy-slot
+after waiting for most of it. That count took a transcript analysis; heavy-slot now keeps it itself.
+
+- **Admission log** (macOS only, see the end of this point). Every admission appends one JSON
+  line to `<dir>/log/<YYYY-MM-DD>.jsonl`:
+  `t` (local time with offset), `event` (`start`), `host`, `pid`, `slot`, `waited_s`, `label`,
+  `exclusive`, `cmd`, `cwd` and `run` (`AGENT_RUN_NAME`, empty outside agent-run). A caller that
+  gives up after `--max-wait` writes the same line with `event` `gave_up` and no `slot`. A nested
+  call that reuses its parent's admission is no admission and writes nothing; neither does a
+  command that runs without a slot.
+  `cmd` is the command line with the value of every `NAME=value` word left out (`env TOKEN=... sh`),
+  at most 40 words of 80 characters and 400 characters in all. Every other argument is kept as
+  typed, so a secret passed as a plain argument would land in the log (as it is visible in `ps`
+  while the command runs): pass secrets through the environment or a file.
+  The lines name working directories and command lines, so the log is kept like a shell history
+  file: heavy-slot creates the folder with mode 700 and the day files with 600, and it writes only
+  into a folder and a file that belong to the calling user, whose mode bits give group and others
+  nothing and that carry no ACL. An ACL can open a mode-700 folder to other accounts: heavy-slot
+  asks libc for it (`acl_get_fd_np` through `ctypes`), and no answer counts as an ACL. Where the
+  folder fails this, nothing is written. A day's file that fails it, or has a second link, gets
+  no line. heavy-slot changes neither: no mode, no owner, no name. When several admissions
+  create a day's file at the same moment, macOS tells all but one of them that there is no such
+  file; heavy-slot then opens it once more, and only a second failure costs the line.
+  The same command lines are visible to every local user in `ps` while the commands run.
+  Mounts are not examined: putting one at the log's path takes root or the user, and then that
+  is where the log is.
+  The files are JSON Lines: one object per line, nothing else, a few hundred bytes each (a day
+  with 300 admissions is about 0.1 MB, a year about 40 MB). heavy-slot only ever appends: it
+  removes no day file and nothing else in the folder. The files are the user's, like a shell
+  history; `find ~/.cache/heavy-slot/log -maxdepth 1 -type f -name '20[0-9][0-9]-[01][0-9]-[0-3][0-9].jsonl'
+  -mtime +30 -delete` drops the day files older than a month and nothing else. A write that was cut short (disk full) leaves a record without its
+  newline, and the next one follows on the same line: `--stats` reads every whole record of
+  such a line.
+  The log is information only, and no caller waits for it. heavy-slot builds the line, and a
+  detached process appends it: a first child closes everything it inherited (the slot locks, the
+  caller's pipes and terminal), starts the writer and exits, and heavy-slot waits only for that
+  child before it becomes the command or gives up: about 2 ms (medians of 2.1 to 2.3 ms on the
+  two hosts, the longest of 800 calls 5.5 ms). So the writer holds no slot, keeps no pipe open
+  and is nobody's child: an orphan belongs to launchd, and the command never sees it. It is
+  done within milliseconds. A log that hangs costs that line and nothing else: an alarm ends
+  the writer after 10 seconds (SIGALRM; a wait that no signal interrupts lasts as long as it
+  lasts, and delays nobody), the first child, which never touches the log, has the same alarm,
+  and both stay in the caller's process group, so whatever ends that group ends them too. A
+  folder or file that cannot be used (not a directory, a symlink, a FIFO, read-only, disk full)
+  is skipped without a message. No line either when no process can be started, or when the
+  first child cannot list its descriptors (`/dev/fd`; a full descriptor table): then nobody
+  could say that all of them are closed.
+  The line goes to the pool of the admission or nowhere. The writer finds the pool by its path
+  again, some milliseconds later, so heavy-slot notes which directory the path names when it
+  builds the line (one `stat`), and the writer creates the folder and writes only below that
+  directory. When the path names another directory by then (a symlink in it was pointed
+  elsewhere), nothing is created or written.
+  So a line can be missing, and `--stats` then counts one admission less: the log may
+  undercount, and it never holds up or fails a command.
+  Why macOS only: the design rests on orphans going to process 1. On Linux an orphan can come
+  back to heavy-slot itself (when it is process 1 of a container, or a child subreaper) and would
+  then be a child of the command, and finding that out takes a system call (`prctl`) that a
+  seccomp filter may answer with a signal instead of an error. So heavy-slot writes no log on
+  other systems and starts no process for it there. The hosts it serves run macOS; `--stats`
+  reads the files on any system.
+- **`--stats [DAYS]`** (default 7, at most 366) reads those files and prints one line per day that
+  has a readable one, newest first: `day`, `runs` (admissions), `gave_up`, `wait_median_s` and
+  `wait_max_s` (median and longest wait of the admissions), `waited_h` (all waiting of the day
+  added up, give-ups included) and the five names with the most admissions.
+  The name is the agent-run name, else the `ws-*` folder of the working directory, else its last
+  part. `--stats --json` prints `host` and `days`, each day with `day`, `runs`, `gave_up`,
+  `wait_median_s`, `wait_max_s`, `waited_s` and `by_run` (admissions per name). Lines that are not
+  JSON objects are skipped. A name with far more admissions than it has slices repeats heavy runs.
+- **Known limits.** The review of the log did not end with a clean round, and the owner took
+  it live as it is on 2026-12-09. Three findings are open; none of them occurs on studio or
+  atlas, where the pool is a plain folder on the local disk that belongs to the user:
+  heavy-slot notes the pool's directory right after the admission and not in the same step,
+  so a symlink in the pool's path that is pointed elsewhere in exactly that moment sends the
+  line to the other directory's log. That one `stat` is done by the caller and has no time
+  limit: on a file system that hangs it would hold the command back (the slot lock in the same
+  folder was taken just before). And the writer opens the pool's folder for reading, so a pool
+  the user may enter but not list gets no log.
 
 ## Behaviour
 
@@ -163,6 +248,7 @@ and long focused pytest runs ran beside the slotted suites. Since then:
 | `--max-load LOAD` | `HEAVY_SLOT_MAX_LOAD` | CPU count (0 disables the gate) |
 | `--exclusive` | | off |
 | `--label TEXT` | | executable basename |
+| `--stats [DAYS]` | | off (7 days when given without a number) |
 | | `HEAVY_SLOT_CONFIG` | `~/.config/heavy-slot/config` (`slots`, `max_load`) |
 
 Both `--slots` and `HEAVY_SLOTS` (and `slots` in the config file) accept integers from 1 through 64.
@@ -207,4 +293,5 @@ Hermetic: a throwaway slot directory, no config file, the load gate off unless a
 threshold (`--max-load 0.000001` closes it, a huge one opens it), real `flock` contention between
 heavy-slot processes and the test process. The suite needs Python 3.11+;
 the tool itself runs with 3.9+ (`/usr/bin/python3` included, which
-sandboxes may resolve `python3` to).
+sandboxes may resolve `python3` to). The tests that need the admission log are skipped outside
+macOS.

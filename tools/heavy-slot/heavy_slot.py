@@ -14,7 +14,9 @@ config file, default: the CPU count), except when no slot of the pool is held at
 not come from heavy steps, and holding back would only starve the queue). ``--exclusive`` (load tests)
 takes the pool's exclusive lock and then every slot, so no other heavy step runs beside it. Waiters
 register in ``waiting/``, so ``--status`` (and ``--status --json`` for the watchdog heartbeat) shows the
-queue next to the load and the threshold.
+queue next to the load and the threshold. On macOS every admission is one line in ``log/<day>.jsonl``
+(who, what, how long it waited), appended by a detached process so that no caller waits for the log;
+``--stats`` sums the last days up.
 
 Python 3 stdlib only (3.9+). See README.md.
 """
@@ -22,15 +24,18 @@ Python 3 stdlib only (3.9+). See README.md.
 from __future__ import annotations
 
 import argparse
+import datetime
 import errno
 import json
 import fcntl
 import math
 import os
+import re
 import resource
 import signal
 import socket
 import stat
+import statistics
 import subprocess
 import sys
 import time
@@ -40,6 +45,16 @@ DEFAULT_DIR = "~/.cache/heavy-slot"
 DEFAULT_CONFIG = "~/.config/heavy-slot/config"
 WAITING = "waiting"  # waiter registry (one locked file per waiting caller)
 EXCLUSIVE = "exclusive.lock"  # serializes --exclusive callers (their own pool of one)
+LOG = "log"  # admission log: one JSON line per admitted command, one file per day
+LOG_WRITER_LIMIT = 10  # seconds the detached writer of a log line may live
+ACL_TYPE_EXTENDED = 0x100  # macOS <sys/acl.h>
+DEFAULT_STATS_DAYS = 7
+MAX_STATS_DAYS = 366
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+DECODER = json.JSONDecoder()
+# Longer than any record: its text fields are cut to 400, 400, 120 and 120 characters, a host name has
+# at most 255, and a character takes at most 12 in the file.
+RECORD_MAX = 1 << 16
 DEFAULT_SLOTS = 3
 MAX_SLOTS = 64
 DEFAULT_MAX_WAIT = 7200.0
@@ -55,6 +70,13 @@ def slot_count(text: str) -> int:
     value = int(text)
     if not 1 <= value <= MAX_SLOTS:
         raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_SLOTS}")
+    return value
+
+
+def stats_days(text: str) -> int:
+    value = int(text)
+    if not 1 <= value <= MAX_STATS_DAYS:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_STATS_DAYS}")
     return value
 
 
@@ -84,7 +106,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--label", default="", help="shown to waiting callers (default: executable basename)")
     p.add_argument("--status", action="store_true",
                    help="show load, threshold, slots, holders and waiters, then exit")
-    p.add_argument("--json", action="store_true", help="with --status: one JSON object")
+    p.add_argument("--stats", type=stats_days, nargs="?", const=DEFAULT_STATS_DAYS, default=None, metavar="DAYS",
+                   help=f"sum up the admission log of the last DAYS days (default {DEFAULT_STATS_DAYS}), then exit")
+    p.add_argument("--json", action="store_true", help="with --status or --stats: one JSON object")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- COMMAND [ARGS...]")
     return p
 
@@ -405,6 +429,300 @@ def status(directory: Path, paths: list[Path], max_load: float, as_json: bool = 
     return 0
 
 
+def shown_command(command: list[str]) -> str:
+    """The command as the admission log keeps it: the value of every ``NAME=value`` word is left out
+    (an environment assignment is where a secret would sit), long words and the whole are shortened."""
+    words = []
+    for word in command[:40]:
+        assignment = ASSIGNMENT.match(word)
+        if assignment:
+            word = word[:assignment.end()] + "..."
+        words.append(word if len(word) <= 80 else word[:77] + "...")
+    return single_line(" ".join(words))[:400]
+
+
+def has_acl(fd: int) -> bool:
+    """Whether the open file or folder carries a macOS ACL, which can give other accounts access that
+    the mode bits do not show. Anything unclear counts as one: no log line is the safe side. Other
+    systems: False (a POSIX ACL shows in the group bits, which ``private`` checks)."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes  # only here: the import takes about two milliseconds
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_get_fd_np.restype = ctypes.c_void_p
+        libc.acl_get_fd_np.argtypes = [ctypes.c_int, ctypes.c_int]
+        libc.acl_free.restype = ctypes.c_int
+        libc.acl_free.argtypes = [ctypes.c_void_p]
+        ctypes.set_errno(0)
+        acl = libc.acl_get_fd_np(fd, ACL_TYPE_EXTENDED)
+        if acl:
+            libc.acl_free(acl)
+            return True
+        return ctypes.get_errno() != errno.ENOENT  # ENOENT: no ACL
+    except Exception:  # no ctypes, no libc, no such function
+        return True
+
+
+def private(fd: int, info: os.stat_result) -> bool:
+    """What the log folder and its files must look like: owned by this user, the mode bits give group
+    and others nothing, and no ACL (``has_acl``)."""
+    return info.st_uid == os.geteuid() and not stat.S_IMODE(info.st_mode) & 0o077 and not has_acl(fd)
+
+
+def record_line(event: str, **fields) -> tuple[str, bytes]:
+    """One record of the admission log, as its day and its JSON line: time, event, host, pid, agent-run
+    name and working directory of this process, and ``fields``."""
+    now = time.localtime()
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = ""
+    record = {"t": time.strftime("%Y-%m-%dT%H:%M:%S%z", now), "event": event,
+              "host": socket.gethostname().split(".")[0], "pid": os.getpid(),
+              "run": single_line(os.environ.get("AGENT_RUN_NAME", ""))[:120],
+              "cwd": single_line(cwd)[:400], **fields}
+    return time.strftime("%Y-%m-%d", now), (json.dumps(record, sort_keys=True) + "\n").encode("ascii")
+
+
+def log_folder(directory: Path, pool: os.stat_result) -> int | None:
+    """The log folder of the pool ``pool`` as an open descriptor, or None when it is not to be used.
+
+    ``pool`` is what ``directory`` named when the line was built. The writer opens ``directory`` some
+    milliseconds later: when that is another directory by then (a symlink in the path was pointed
+    elsewhere), nothing is created or written anywhere. The folder is created and opened below the
+    descriptor that was checked, so no later change of the path matters.
+
+    The lines name working directories and command lines, so the log is kept like a shell history
+    file: the folder is created with mode 700, and nothing in it is written unless it is private
+    (``private``)."""
+    try:
+        base = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        if not os.path.samestat(os.fstat(base), pool):
+            return None
+        try:
+            os.mkdir(LOG, 0o700, dir_fd=base)
+        except FileExistsError:
+            pass
+        folder = os.open(LOG, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=base)
+    except OSError:
+        return None
+    finally:
+        os.close(base)
+    try:
+        if private(folder, os.fstat(folder)):
+            return folder
+    except OSError:
+        pass
+    os.close(folder)
+    return None
+
+
+def write_line(directory: Path, pool: os.stat_result, day: str, line: bytes) -> None:
+    """Append ``line`` to the admission log ``log/<day>.jsonl`` of the pool ``pool`` (``log_folder``),
+    created with mode 600. Only a regular file that is private (``private``) and has one link is
+    written to; any other is left as it is. Every failure is ignored. The work of the detached writer
+    (``note``); the writers of several admissions may run at the same moment."""
+    folder = log_folder(directory, pool)
+    if folder is None:
+        return
+    try:
+        # O_NONBLOCK: a FIFO under that name must not block the open.
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        try:
+            fd = os.open(day + ".jsonl", flags, 0o600, dir_fd=folder)
+        except FileNotFoundError:
+            # macOS: of several processes that create one file below a folder descriptor at the same
+            # moment, all but one are told that there is no such file. It is there on the next try.
+            fd = os.open(day + ".jsonl", flags, 0o600, dir_fd=folder)
+        try:
+            info = os.fstat(fd)
+            # A second link would put the record under another name too.
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and private(fd, info):
+                os.write(fd, line)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(folder)
+
+
+def end_after(seconds: int) -> None:
+    """Let SIGALRM end this process after ``seconds``, whatever the caller did with that signal."""
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+    signal.alarm(seconds)
+
+
+def detach() -> None:
+    """Give up everything this process inherited: close every descriptor (the slot locks, the caller's
+    pipes and terminal) and put /dev/null on the standard ones. Raises OSError when the descriptors
+    cannot be listed: then nobody can say that all of them are closed."""
+    for fd in [int(name) for name in os.listdir("/dev/fd")]:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        if fd != null:
+            os.dup2(null, fd)
+    if null > 2:
+        os.close(null)
+
+
+def note(directory: Path, event: str, **fields) -> None:
+    """Record an admission or a give-up in the admission log (macOS only) without waiting for the log.
+
+    The line is built here, and a detached process appends it (``write_line``): a first child gives
+    up everything it inherited (``detach``), starts the writer and exits, and the caller waits only
+    for that child. So the writer holds no slot lock and none of the caller's pipes, and it is an
+    orphan. On macOS an orphan belongs to launchd, so the command that this process becomes never
+    sees it. Elsewhere it can come back to the caller and be a child of the command (process 1 of a
+    container, a Linux child subreaper), and asking the kernel about that is a system call a
+    sandbox may answer with a signal: no log there.
+
+    The writer finds the pool by its path again, so the caller notes which directory that path
+    names now (one ``stat``), and the writer writes below that directory or not at all.
+
+    A log that hangs costs that line and nothing else: an alarm ends the first child and the writer
+    after LOG_WRITER_LIMIT seconds (SIGALRM), and both stay in the caller's process group, so
+    whatever ends that group ends them too. No process to be had, or no list of the descriptors the
+    first child inherited: no line."""
+    if sys.platform != "darwin":
+        return
+    caller = os.getpid()
+    try:
+        day, line = record_line(event, **fields)
+        pool = os.stat(directory)
+        child = os.fork()
+        if child:
+            os.waitpid(child, 0)
+        else:
+            end_after(LOG_WRITER_LIMIT)
+            detach()
+            if os.fork() == 0:
+                end_after(LOG_WRITER_LIMIT)
+                write_line(directory, pool, day, line)
+    except Exception:  # information only: whatever goes wrong here must not stop the command
+        pass
+    finally:
+        if os.getpid() != caller:
+            os._exit(0)  # the first child and the writer end here, whatever happened
+
+
+def who(record: dict) -> str:
+    """Whose admission: the agent-run name, else the ``ws-*`` folder of the working directory, else its
+    last part."""
+    run = record.get("run")
+    if isinstance(run, str) and run:
+        return run[:120]
+    cwd = record.get("cwd")
+    parts = [part for part in cwd.split("/") if part] if isinstance(cwd, str) else []
+    for part in parts:
+        if part.startswith("ws-"):
+            return part[:120]
+    return parts[-1][:120] if parts else "unknown"
+
+
+def seconds(value) -> float:
+    """A wait from a log line: 0 for anything that is not a finite number of at least 0, at most a year."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    try:
+        number = float(value)
+    except OverflowError:
+        return 0.0
+    return min(number, 366 * 86400.0) if math.isfinite(number) and number >= 0 else 0.0
+
+
+def salvage(line: str) -> list:
+    """The JSON values that start with ``{"`` inside a line that is not JSON as a whole. A write that
+    was cut short (disk full) leaves a record without its newline, and the next record follows on the
+    same line: this finds every whole record of such a line, the cut one too when only its newline is
+    missing. Each start is tried on the RECORD_MAX characters behind it, so a line of any length costs
+    time in proportion to its length."""
+    found = []
+    index = line.find('{"')
+    while index >= 0:
+        try:
+            value, length = DECODER.raw_decode(line[index:index + RECORD_MAX])
+        except (ValueError, RecursionError):
+            length = 1
+        else:
+            found.append(value)
+        index = line.find('{"', index + length)
+    return found
+
+
+def day_records(path: Path) -> list[dict] | None:
+    """The JSON objects of one day file; None when it is not a readable regular file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    records = []
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with open(fd, encoding="utf-8", errors="replace", closefd=False) as stream:
+            for line in stream:
+                try:
+                    values = [json.loads(line)]
+                except (ValueError, RecursionError):
+                    values = salvage(line)
+                records.extend(value for value in values if isinstance(value, dict))
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return records
+
+
+def summary(directory: Path, days: int) -> list[dict]:
+    """Per day with a readable log file (newest first): admissions, give-ups, the median and the longest
+    wait of the admissions, all waiting of the day (give-ups included) and admissions per run."""
+    out = []
+    today = datetime.date.today()
+    for back in range(days):
+        day = (today - datetime.timedelta(days=back)).isoformat()
+        records = day_records(directory / LOG / f"{day}.jsonl")
+        if records is None:
+            continue
+        admitted = [record for record in records if record.get("event") == "start"]
+        waits = sorted(seconds(record.get("waited_s")) for record in admitted)
+        lost = [seconds(record.get("waited_s")) for record in records if record.get("event") == "gave_up"]
+        by_run = {}
+        for record in admitted:
+            by_run[who(record)] = by_run.get(who(record), 0) + 1
+        out.append({"day": day, "runs": len(waits), "gave_up": len(lost),
+                    "wait_median_s": round(statistics.median(waits), 1) if waits else 0.0,
+                    "wait_max_s": round(waits[-1], 1) if waits else 0.0,
+                    "waited_s": round(sum(waits) + sum(lost), 1), "by_run": by_run})
+    return out
+
+
+def stats(directory: Path, days: int, as_json: bool = False) -> int:
+    """``--stats``: the admission log of the last ``days`` days, one line (or object) per day."""
+    rows = summary(directory, days)
+    if as_json:
+        print(json.dumps({"host": socket.gethostname().split(".")[0], "days": rows}, sort_keys=True))
+        return 0
+    print("day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\tmost admissions")
+    for row in rows:
+        top = sorted(row["by_run"].items(), key=lambda item: (-item[1], item[0]))
+        shown = ", ".join(f"{single_line(name)[:40]} {count}" for name, count in top[:5])
+        if len(top) > 5:
+            shown += f", +{len(top) - 5} more"
+        print(f"{row['day']}\t{row['runs']}\t{row['gave_up']}\t{row['wait_median_s']:.0f}\t"
+              f"{row['wait_max_s']:.0f}\t{row['waited_s'] / 3600:.1f}\t{shown}")
+    return 0
+
+
 def inherited_slot_fd(path: Path) -> int | None:
     try:
         fd = int(os.environ.get("HEAVY_SLOT_HELD_FD", ""))
@@ -559,9 +877,14 @@ def main(argv: list[str] | None = None) -> int:
     max_load = setting(args.max_load, "HEAVY_SLOT_MAX_LOAD", float(os.cpu_count() or 1),
                        nonnegative_finite_float, config, "max_load")
     directory = Path(setting(args.dir, "HEAVY_SLOT_DIR", DEFAULT_DIR, str)).expanduser()
-    if args.json and not args.status:
-        warn("heavy-slot: --json needs --status")
+    if args.status and args.stats is not None:
+        warn("heavy-slot: --status and --stats do not go together")
         return EX_USAGE
+    if args.json and not args.status and args.stats is None:
+        warn("heavy-slot: --json needs --status or --stats")
+        return EX_USAGE
+    if args.stats is not None:
+        return stats(directory, args.stats, args.json)
     if not args.status and not command:
         warn("heavy-slot: no command (usage: heavy-slot [options] -- COMMAND [ARGS...])")
         return EX_USAGE
@@ -604,6 +927,8 @@ def main(argv: list[str] | None = None) -> int:
                 waited = time.monotonic() - started
                 if max_wait and waited > max_wait:
                     warn(f"heavy-slot: no slot after {waited:.0f} s; not run: {label}")
+                    note(directory, "gave_up", waited_s=round(waited, 1), label=label,
+                         cmd=shown_command(command), exclusive=args.exclusive)
                     return EX_TEMPFAIL
                 unregister_waiter(waiter)  # the command replaces this process: no waiter entry may stay
                 waiter = None
@@ -617,6 +942,8 @@ def main(argv: list[str] | None = None) -> int:
             if max_wait and waited >= max_wait:
                 release(mine)
                 warn(f"heavy-slot: no free slot after {waited:.0f} s; not run: {label}")
+                note(directory, "gave_up", waited_s=round(waited, 1), label=label,
+                     cmd=shown_command(command), exclusive=args.exclusive)
                 return EX_TEMPFAIL
             if not announced:
                 holders = "; ".join(h for h in (holder(p) for p in paths) if h)
@@ -662,9 +989,11 @@ def main(argv: list[str] | None = None) -> int:
             pass
     slot_fds = [(fd, path) for fd, path in parked if path.name != EXCLUSIVE]
     fd, path = slot_fds[0]
+    waited = time.monotonic() - started
     if announced:
-        warn(f"heavy-slot: got {path.name if not args.exclusive else 'every slot'} after "
-             f"{time.monotonic() - started:.0f} s")
+        warn(f"heavy-slot: got {path.name if not args.exclusive else 'every slot'} after {waited:.0f} s")
+    note(directory, "start", slot=path.name, waited_s=round(waited, 1), label=label,
+         cmd=shown_command(command), exclusive=args.exclusive)
     try:
         return become(command, path.name, pool, fd, extra=[f for f, _ in parked if f != fd])
     finally:

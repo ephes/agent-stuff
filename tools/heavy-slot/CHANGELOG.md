@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Admission log, macOS only (owner 2026-12-09: too many heavy test runs): every admission appends one JSON
+  line to `<dir>/log/<day>.jsonl` (time, host, slot, seconds waited, label, command line without
+  the values of `NAME=value` words, working directory, agent-run name, exclusive), a give-up after
+  `--max-wait` likewise. Kept like a shell history file: created with modes 700 and 600, and
+  written only when folder and file belong to the calling user, their mode bits give group and
+  others nothing, neither carries an ACL (macOS; looked up through libc) and the file has one
+  link. Information only, and no caller waits for it: a detached process appends the line (a
+  first child gives up the slot locks and the caller's descriptors, starts the writer and exits;
+  heavy-slot waits about 2 ms for that child; an alarm ends the writer after 10 seconds), so a
+  log that cannot be used or that hangs never stops or delays a command; it costs the line. The
+  line goes to the pool of the admission or nowhere: the writer checks that the pool's path
+  still names the same directory. heavy-slot only appends and removes no day file (about 40 MB
+  a year). No log outside macOS: elsewhere an orphan can come back to heavy-slot (process 1 of
+  a container, a Linux child subreaper) and be a child of the command.
+  The files are JSON Lines. `--stats [DAYS]`
+  (and `--stats --json`) sums the days up: admissions, give-ups, waits and the names with the
+  most admissions; it reads every whole record of a line that a cut-short write damaged.
+  Taken live on the owner's word (2026-12-09) although its review did not end with a clean round:
+  README, "Known limits".
+- `--json` without `--status` or `--stats`, and `--status` together with `--stats`, are usage
+  errors (exit 2).
 - A waiting caller prints a second line with the number of other waiters and the hint that the
   wait counts against every time limit around the call (`heavy-slot -- timeout N <command>`
   instead of `timeout N heavy-slot -- <command>`; long runs in the background). Owner
