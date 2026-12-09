@@ -581,7 +581,10 @@ Every brief states the item slug, goal, acceptance criteria, and:
   when a failure suggests a wider break. Name it by telling the worker to run
   it, with the suite, the test directory or the command; "run the full gates"
   asks for the gate before the merge and no more. One per repo and day is
-  plenty. The rule is in `coordination/rules/common.md` ("Test budget");
+  plenty. A suite with browser, end-to-end, simulator or database-server
+  tests goes to a Claude worker or a clerk: a Codex worker leaves those
+  tests out in its sandbox and names the part it left out in its final
+  message (`coordination/rules/codex-common.md`). The rule is in `coordination/rules/common.md` ("Test budget");
   agent-run appends it to every worker brief.
 - **Scratch**: a unique `mktemp -d` directory per worker, and a fresh
   `mktemp -d` run directory for every review round. Shared scratch paths

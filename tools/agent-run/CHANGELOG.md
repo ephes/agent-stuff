@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Codex briefs (`codex-common.md`): browser, end-to-end, simulator and database-server tests are
+  left out of every run in the sandbox instead of being tried there. On 2026-12-09 the Codex run
+  `sb-a7c-1209` ran work-ledger's whole suite in the sandbox, which blocked 165 browser starts
+  (164 setup errors in a run of 4 min 25 s); that left 50 crash reports on atlas and covered the
+  owner's screen with crash dialogs. The worker still names the open checks, and the clerk's
+  gate runs the affected ones outside the sandbox, as before. The left-out part of a suite that
+  a brief named is reported to the coordinator; the coordination skill tells coordinators to
+  give such suites to a Claude worker or a clerk.
 - Test budget (owner 2026-12-09: too many heavy test runs, and: workers run only the tests of the
   code a change affects, before the merge too; 2026-12-07 to 09 three quarters of the 389
   suite-level runs came from worker sessions that ran three or more, mostly one per review round):
