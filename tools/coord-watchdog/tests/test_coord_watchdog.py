@@ -737,6 +737,8 @@ class WorkAppMode(unittest.TestCase):
                   '  "usage status") exit 0 ;;\n'
                   'esac\nexit 0\n')
         write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
+        write_exe(self.bin / "heavy-slot",
+                  'print(\'{"load1": 3.5, "cores": 16, "slots": 3, "held": 2, "waiting": 1, "max_load": 16}\')\n')
         self.flags([])
         self.beats({"coordinator": 1, "watchdog-studio": 1})
         self.runs("unacked", [])
@@ -747,6 +749,7 @@ class WorkAppMode(unittest.TestCase):
             "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
             "CW_WORK_BIN": str(self.bin / "work"), "CW_HERDR_BIN": str(self.bin / "herdr"),
             "CW_DIAG_ENABLED": "0", "CW_NOW": str(T0),
+            "CW_HEAVY_SLOT_BIN": str(self.bin / "heavy-slot"),  # run with PYTHON_BIN
         }
 
     def tearDown(self):
@@ -790,7 +793,8 @@ class WorkAppMode(unittest.TestCase):
         self.assertEqual((rc, self.keys(out)), (0, []))
         self.assertIn("primary", out)
         calls = self.calls.read_text()
-        self.assertIn("work heartbeat watchdog-studio --note findings 0", calls)
+        self.assertIn("work heartbeat watchdog-studio --note findings 0 load1=3.50 cores=16 slots=3 held=2"
+                      " waiting=1 max_load=16", calls)
         self.assertFalse((self.tmp / "gone").exists())
 
     def test_unacked_unknown_and_hung_runs_after_the_switch(self):
@@ -851,6 +855,12 @@ class WorkAppMode(unittest.TestCase):
         rc, out = self.run_check()
         self.assertEqual(self.keys(out), ["heartbeat"])
         self.assertIn("work heartbeat watchdog-atlas", self.calls.read_text())
+
+    def test_heartbeat_falls_back_to_load_and_cores_without_heavy_slot(self):
+        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        self.run_check()
+        note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
+        self.assertRegex(note, r"^findings 0 load1=\d+\.\d\d cores=\d+$")
 
     def test_unreachable_work_app_is_a_finding(self):
         (self.data / "down").write_text("")

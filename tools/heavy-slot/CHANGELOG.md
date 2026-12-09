@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Load gate (owner 2026-12-09, Studio load 105 on 2026-12-08): a slot is taken only while the 1-minute
+  load is below `max_load` (`--max-load`, `HEAVY_SLOT_MAX_LOAD`, config; default the CPU count, 0
+  disables it); an idle pool admits one caller whatever the load, so the queue cannot starve.
+- Per-host config file `~/.config/heavy-slot/config` (`slots`, `max_load`; `HEAVY_SLOT_CONFIG`),
+  rendered by chezmoi: studio 3 slots / 16, atlas 4 slots / 18.
+- Waiters register in `<dir>/waiting/` (one entry per waiting pid, no descriptor held); `--status` shows the load line (load, threshold, gate, cores),
+  the slots, an exclusive holder and the waiters, `--status --json` the same as one object (read by
+  coord-watchdog for the work app's host placement).
+- `--exclusive` for load tests: takes `exclusive.lock` (serializes exclusive runs), then every slot,
+  and runs alone among heavy steps; ordinary callers take no slot while `exclusive.lock` is held. An
+  unusable slot or a lack of descriptors makes it run unguarded with the usual warning; an
+  `--exclusive` call nested in a heavy-slot command of the same pool is refused (exit 2).
+- Usage errors (unknown or empty config key, invalid value in the config file or the environment)
+  exit 2.
+
 - Close a newly acquired slot descriptor when command launch fails, including
   when launch setup raises an exception.
 

@@ -17,6 +17,7 @@ from . import rules
 CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra"}
 CODEX_EFFORTS = {"medium", "high", "xhigh"}
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
+HEAVY_SLOT_BIN = Path(__file__).resolve().parents[2] / "heavy-slot" / "bin"
 NICE = 5
 RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends with your final "
                "message, and background subagents or background shell jobs still running then are "
@@ -24,6 +25,12 @@ RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends
                "before you finish.\n")
 CLOCK_NOTE = ("\n\nClock: this attempt started at {started} (UTC); `date -u` shows the current time."
               " Pace long steps against it.\n")
+# Claude workers get no rules file appended (Codex gets rules/codex-common.md with the same rule).
+LOAD_NOTE = ("\nLoad cap (agent-stuff coordination/rules/common.md): run every test run that may take longer "
+             "than about a minute (full suites, gate chains and gate scripts, any `pytest -n`), and every "
+             "cold dependency build, as `heavy-slot -- <command>` (on your PATH); load tests and benchmarks "
+             "as `heavy-slot --exclusive -- <command>`. Exit 75 means nothing ran within 2 h: report it, do "
+             "not loop. Short focused tests run directly; pytest at most `-n 4`.\n")
 
 
 class LaunchRefused(Exception):
@@ -178,7 +185,7 @@ def compose_brief(run, provider, ws, logs, clerk=None, started=None):
     elif kind == "clerk" and clerk:
         parts.append(clerk_closing(run, **clerk))
     if provider == "claude":
-        parts.append(RUNNER_NOTE)
+        parts.append(RUNNER_NOTE + LOAD_NOTE)
     if started:
         parts.append(CLOCK_NOTE.format(started=started))
     return "".join(parts)
@@ -260,6 +267,10 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
         env.pop(k, None)
     env.update(AGENT_RUN_DIR=str(adir), AGENT_RUN_ATTEMPT=attempt["attempt_id"],
                AGENT_RUN_NAME=run["name"])
+    # `heavy-slot -- <command>` by name for every worker (rules: every test run over a minute, gates,
+    # cold builds; load tests with --exclusive).
+    if HEAVY_SLOT_BIN.is_dir():
+        env["PATH"] = f"{HEAVY_SLOT_BIN}:{env.get('PATH', '')}"
     if provider == "codex":
         model, effort = codex_model(run, dispatch)
         ws.mkdir(parents=True, exist_ok=True)

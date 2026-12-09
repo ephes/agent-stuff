@@ -265,6 +265,31 @@ class RunTests(Base):
         self.assertTrue(runner.recently_blocked("w3", 600))
         self.assertFalse(runner.recently_blocked("w3", 0))
 
+    def test_katharina_pool_config_dir_and_heavy_slot_on_path(self):
+        # Owner 2026-12-09: a run on the claude-katharina pool runs Claude with that account's config
+        # directory; every worker finds `heavy-slot` by name.
+        self.st.dispatch = {"pool": "claude-katharina", "provider": "claude", "model": "claude-opus-5-5",
+                            "effort": ""}
+        self.st.add_run(name="k1", account="claude-katharina",
+                        brief='FAKE: echo "$CLAUDE_CONFIG_DIR" > $HOME/cfg; command -v heavy-slot > $HOME/hs\n')
+        r = self.agent_run("k1")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("claude pool=claude-katharina", r.stderr)
+        home = self.tmp / "home"
+        self.assertEqual(str(home / ".claude-katharina"), (home / "cfg").read_text().strip())
+        self.assertEqual(str(launch.HEAVY_SLOT_BIN / "heavy-slot"), (home / "hs").read_text().strip())
+
+    def test_claude_brief_carries_the_load_cap_rule(self):
+        for kind in ("worker", "implement"):
+            brief = launch.compose_brief({"name": "x", "kind": kind, "repo": "ephes/demo", "brief": "B"},
+                                         "claude", Path("/ws"), Path("/logs"))
+            self.assertIn("`heavy-slot -- <command>`", brief)
+            self.assertIn("`heavy-slot --exclusive -- <command>`", brief)
+        codex = launch.compose_brief({"name": "x", "kind": "worker", "brief": "B"}, "codex",
+                                     Path("/ws"), Path("/logs"))
+        self.assertNotIn(launch.LOAD_NOTE, codex)  # Codex has the rule in codex-common.md
+        self.assertIn("heavy-slot --exclusive", codex)
+
     def test_late_start_answer_never_launches(self):
         self.st.launch = False
         self.st.add_run(name="w4", brief="FAKE: touch $HOME/ran\n")

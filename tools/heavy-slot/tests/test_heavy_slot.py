@@ -1,6 +1,7 @@
 import contextlib
 import fcntl
 import io
+import json
 import os
 import shlex
 import shutil
@@ -25,7 +26,8 @@ class Fixture(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="heavy-slot-test-"))
         self.dir = self.tmp / "slots"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("HEAVY_SLOT")}
-        self.env.update(HEAVY_SLOT_DIR=str(self.dir), HEAVY_SLOTS="1")
+        self.env.update(HEAVY_SLOT_DIR=str(self.dir), HEAVY_SLOTS="1",
+                        HEAVY_SLOT_CONFIG=str(self.tmp / "no-config"), HEAVY_SLOT_MAX_LOAD="0")
         self.procs = []
 
     def tearDown(self):
@@ -46,6 +48,13 @@ class Fixture(unittest.TestCase):
         out, err = p.communicate(timeout=timeout)
         return p.returncode, out, err
 
+    def status_of(self, p, timeout=30):
+        """``--status`` output without its first (load) line."""
+        rc, out, err = self.finish(p, timeout)
+        first, _, rest = out.partition("\n")
+        self.assertTrue(first.startswith("load\t"), out)
+        return rc, rest, err
+
     def hold(self, name="slot-0.lock"):
         """Hold a slot from the test process itself (released by closing the fd)."""
         self.dir.mkdir(parents=True, exist_ok=True)
@@ -54,6 +63,19 @@ class Fixture(unittest.TestCase):
         os.write(fd, b"pid 1 since 00:00:00: test holder\n")
         self.addCleanup(os.close, fd)
         return fd
+
+    def hold_releasable(self, name="slot-0.lock"):
+        """Hold a slot; the returned callable releases it early (cleanup releases it otherwise)."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.dir / name, os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = {"open": True}
+
+        def release():
+            if state.pop("open", False):
+                os.close(fd)
+        self.addCleanup(release)
+        return release
 
     @staticmethod
     def kill_quietly(pid):
@@ -430,7 +452,7 @@ class SlotFileTest(Fixture):
         path = self.dir / "slot-0.lock"
         path.symlink_to("other.lock")
         self.assertEqual(hs.holder(path), "")
-        rc, out, _ = self.finish(self.start("--status"))
+        rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual((rc, out), (0, "slot-0.lock\tunavailable\n"))
 
     def test_holder_omits_the_detached_lock_metadata(self):
@@ -465,7 +487,7 @@ class SlotFileTest(Fixture):
         ):
             self.assertEqual(hs.main(["--slots", "2", "--status"]), 0)
 
-        self.assertEqual(stdout.getvalue().splitlines(), [f"{path.name}\tunavailable" for path in paths])
+        self.assertEqual(stdout.getvalue().splitlines()[1:], [f"{path.name}\tunavailable" for path in paths])
 
     def test_fifo_slot_is_rejected_without_blocking(self):
         self.dir.mkdir()
@@ -473,7 +495,7 @@ class SlotFileTest(Fixture):
         rc, out, err = self.finish(self.start("--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"'), timeout=5)
         self.assertEqual((rc, out), (0, "none\n"))
         self.assertIn("running WITHOUT a slot", err)
-        rc, out, _ = self.finish(self.start("--status"), timeout=5)
+        rc, out, _ = self.status_of(self.start("--status"), timeout=5)
         self.assertEqual((rc, out), (0, "slot-0.lock\tunavailable\n"))
 
     def test_contenders_reuse_the_same_regular_inode(self):
@@ -568,7 +590,7 @@ class RunTest(Fixture):
         self.assertTrue(self.wait_for(waiting.exists))
         fcntl.flock(fd, fcntl.LOCK_UN)
         self.assertEqual(p.wait(timeout=30), 0)
-        rc, out, _ = self.finish(self.start("--status"))
+        rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual(out, "slot-0.lock\tfree\n")
         self.assertNotIn("heavy-slot:", (self.dir / "slot-0.lock").read_text())
 
@@ -663,7 +685,7 @@ class RunTest(Fixture):
                     paths.assert_not_called()
 
     def test_maximum_slot_count_allows_status_and_acquisition(self):
-        rc, out, err = self.finish(self.start("--slots", "64", "--status"))
+        rc, out, err = self.status_of(self.start("--slots", "64", "--status"))
         self.assertEqual(rc, 0, err)
         self.assertEqual(out.splitlines(), [f"slot-{index}.lock\tfree" for index in range(64)])
         rc, out, err = self.finish(self.start("--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"', HEAVY_SLOTS="64"))
@@ -692,7 +714,7 @@ class RunTest(Fixture):
 
     def test_status_lists_holders(self):
         self.hold("slot-1.lock")
-        rc, out, _ = self.finish(self.start("--status", HEAVY_SLOTS="2"))
+        rc, out, _ = self.status_of(self.start("--status", HEAVY_SLOTS="2"))
         self.assertEqual(rc, 0)
         self.assertEqual(out.splitlines(), ["slot-0.lock\tfree",
                                             "slot-1.lock\theld\tpid 1 since 00:00:00: test holder"])
@@ -704,7 +726,7 @@ class RunTest(Fixture):
 
         stored = path.read_text()
         self.assertEqual(stored.split(": ", 1)[1], "sh\n")
-        rc, out, _ = self.finish(self.start("--status"))
+        rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual((rc, out), (0, f"slot-0.lock\theld\t{stored}"))
 
         rc, _, err = self.finish(self.start("--max-wait", "0.5", "--", "/bin/echo", "synthetic-waiter-argument"))
@@ -721,20 +743,320 @@ class RunTest(Fixture):
 
         stored = path.read_text()
         self.assertEqual(stored.split(": ", 1)[1], ("batch next step then " + "x" * 150)[:120] + "\n")
-        rc, out, _ = self.finish(self.start("--status"))
+        rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual((rc, out), (0, f"slot-0.lock\theld\t{stored}"))
 
     def test_status_normalizes_existing_multiline_holder_metadata(self):
         fd = self.hold()
         os.write(fd, b"continuation\n")
-        rc, out, _ = self.finish(self.start("--status"))
+        rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual((rc, out), (0, "slot-0.lock\theld\tpid 1 since 00:00:00: test holder continuation\n"))
 
     def test_free_slot_shows_no_old_holder(self):
         self.finish(self.start("--", "true"))
-        rc, out, _ = self.finish(self.start("--status"))
+        rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual(out, "slot-0.lock\tfree\n")
         self.assertEqual(hs.holder(self.dir / "slot-0.lock"), "")
+
+
+class CapacityTest(Fixture):
+    """Load gate, per-host config, waiter registry and --exclusive (2026-12-09)."""
+
+    def config(self, text):
+        path = self.tmp / "config"
+        path.write_text(text)
+        self.env["HEAVY_SLOT_CONFIG"] = str(path)
+        self.env.pop("HEAVY_SLOT_MAX_LOAD", None)
+        self.env.pop("HEAVY_SLOTS", None)
+
+    def test_config_file_sets_slots_and_max_load(self):
+        self.config("# studio\nslots = 2\nmax_load = 123.5\n")
+        rc, out, err = self.finish(self.start("--status", "--json"))
+        self.assertEqual(rc, 0, err)
+        snap = json.loads(out)
+        self.assertEqual((snap["slots"], snap["max_load"], snap["gate"]), (2, 123.5, "open"))
+        self.assertEqual([s["slot"] for s in snap["slot_states"]], ["slot-0.lock", "slot-1.lock"])
+
+    def test_environment_and_option_override_the_config_file(self):
+        self.config("slots = 2\nmax_load = 50\n")
+        rc, out, _ = self.finish(self.start("--status", "--json", "--max-load", "7", HEAVY_SLOTS="4"))
+        snap = json.loads(out)
+        self.assertEqual((rc, snap["slots"], snap["max_load"]), (0, 4, 7))
+
+    def test_unknown_config_key_is_a_usage_error(self):
+        self.config("slot = 2\n")
+        rc, _, err = self.finish(self.start("--", "true"))
+        self.assertEqual(rc, hs.EX_USAGE)
+        self.assertIn("expected 'slots = N' or 'max_load = LOAD'", err)
+
+    def test_empty_config_value_is_a_usage_error(self):
+        self.config("slots =\n")
+        rc, _, err = self.finish(self.start("--status"))
+        self.assertEqual(rc, hs.EX_USAGE, err)
+
+    def test_invalid_config_value_is_rejected(self):
+        self.config("max_load = -1\n")
+        rc, _, err = self.finish(self.start("--status"))
+        self.assertEqual(rc, hs.EX_USAGE)
+        self.assertIn("config max_load='-1' is not valid", err)
+
+    def test_default_max_load_is_the_cpu_count(self):
+        self.env.pop("HEAVY_SLOT_MAX_LOAD")
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        self.assertEqual(json.loads(out)["max_load"], float(os.cpu_count()))
+
+    def test_status_shows_load_threshold_and_gate(self):
+        rc, out, _ = self.finish(self.start("--status", "--max-load", "100000"))
+        first = out.splitlines()[0].split("\t")
+        self.assertEqual((rc, first[0], first[2], first[3]), (0, "load", "max_load 100000", "gate open"))
+        rc, out, _ = self.finish(self.start("--status", "--max-load", "0.000001"))
+        self.assertIn("\tgate closed\t", out.splitlines()[0])
+        rc, out, _ = self.finish(self.start("--status"))
+        self.assertIn("\tmax_load 0\tgate off\t", out.splitlines()[0])
+
+    def test_closed_gate_waits_while_a_slot_is_held(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        self.hold("slot-1.lock")
+        rc, out, err = self.finish(self.start("--max-load", "0.000001", "--max-wait", "0.5", "--", "echo", "ran"))
+        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""))
+        self.assertIn(">= max_load 1e-06, waiting (holders: pid 1", err)
+
+    def test_closed_gate_admits_an_idle_pool(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        rc, out, err = self.finish(self.start("--max-load", "0.000001", "--max-wait", "5", "--", "echo", "ran"))
+        self.assertEqual((rc, out, err), (0, "ran\n", ""))
+
+    def test_open_gate_admits_beside_a_holder(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        self.hold("slot-0.lock")
+        rc, out, err = self.finish(self.start("--max-load", "100000", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"'))
+        self.assertEqual((rc, out), (0, "slot-1.lock\n"), err)
+
+    def test_waiters_are_listed_and_removed_when_gone(self):
+        self.hold()
+        waiter = self.start("--label", "suite of x", "--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        self.assertTrue(self.wait_for(lambda: "waiting\tpid" in self.finish(self.start("--status"))[1]))
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        snap = json.loads(out)
+        self.assertEqual(snap["waiting"], 1)
+        self.assertTrue(snap["waiters"][0].endswith(": suite of x"), snap)
+        waiter.kill()
+        waiter.communicate()
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        self.assertEqual(json.loads(out)["waiting"], 0)
+        self.assertEqual(list((self.dir / hs.WAITING).iterdir()), [])
+
+    def test_waiter_entry_is_removed_before_the_command_runs(self):
+        release = self.hold_releasable()
+        waiter = self.start("--max-wait", "30", "--", "sh", "-c", "ls \"$0\"", str(self.dir / hs.WAITING))
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        release()
+        rc, out, err = self.finish(waiter)
+        self.assertEqual((rc, out), (0, ""), err)
+
+    def test_exclusive_takes_every_slot_and_blocks_others(self):
+        self.env["HEAVY_SLOTS"] = "3"
+        release = self.hold_releasable("slot-1.lock")
+        marker = self.tmp / "exclusive-running"
+        exclusive = self.start("--exclusive", "--label", "loadtest", "--max-wait", "30", "--",
+                               "sh", "-c", f'touch "{marker}"; exec sleep 30')
+        self.assertTrue(self.wait_for(lambda: self.waiting(exclusive)))
+        self.assertFalse(marker.exists())
+        release()
+        self.assertTrue(self.wait_for(marker.exists))
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        snap = json.loads(out)
+        self.assertEqual(snap["held"], 3)
+        self.assertTrue(snap["exclusive"].endswith(": loadtest [exclusive]"), snap)
+        rc, _, err = self.finish(self.start("--max-wait", "0.5", "--", "true"))
+        self.assertEqual(rc, hs.EX_TEMPFAIL, err)
+        exclusive.kill()
+        exclusive.communicate()
+        rc, out, err = self.finish(self.start("--max-wait", "5", "--", "echo", "ran"))
+        self.assertEqual((rc, out), (0, "ran\n"), err)
+
+    def test_exclusive_runs_are_serialized(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        first = self.start("--exclusive", "--", "sleep", "30")
+        self.assertTrue(self.wait_for(lambda: json.loads(self.finish(self.start("--status", "--json"))[1])["held"] == 2))
+        rc, _, err = self.finish(self.start("--exclusive", "--max-wait", "0.5", "--", "true"))
+        self.assertEqual(rc, hs.EX_TEMPFAIL, err)
+        self.assertIn("exclusive run, waiting", err)
+        first.kill()
+        first.communicate()
+
+    def test_exclusive_nested_call_reuses_the_outer_admission(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        rc, out, err = self.finish(self.start(
+            "--exclusive", "--", sys.executable, str(BIN), "--max-wait", "0.5", "--", "echo", "nested"))
+        self.assertEqual((rc, out), (0, "nested\n"), err)
+
+    def test_closed_gate_admits_through_the_first_usable_slot_only(self):
+        self.env["HEAVY_SLOTS"] = "3"
+        cmd = ("--max-load", "0.000001", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"')
+        rc, out, err = self.finish(self.start(*cmd))
+        self.assertEqual((rc, out), (0, "slot-0.lock\n"), err)
+        self.dir.mkdir(exist_ok=True)
+        (self.dir / "slot-0.lock").unlink()
+        (self.dir / "slot-0.lock").symlink_to(self.tmp / "elsewhere")
+        rc, out, err = self.finish(self.start(*cmd))
+        self.assertEqual((rc, out), (0, "slot-1.lock\n"), err)
+
+    def test_ordinary_callers_defer_to_a_draining_exclusive_run(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        self.hold(hs.EXCLUSIVE)  # an exclusive caller that waits for the pool to drain
+        rc, out, err = self.finish(self.start("--max-wait", "0.5", "--", "echo", "ran"))
+        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""))
+        self.assertIn("exclusive run, waiting", err)
+
+    def test_ordinary_caller_gives_a_slot_back_when_draining_starts_meanwhile(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        self.dir.mkdir()
+        real = hs.try_acquire
+
+        def exclusive_starts_right_after(paths):
+            got = real(paths)
+            self.hold(hs.EXCLUSIVE)
+            return got
+
+        with (
+            mock.patch.dict(os.environ, self.env, clear=True),
+            mock.patch.object(hs, "try_acquire", side_effect=exclusive_starts_right_after),
+        ):
+            mine = []
+            self.assertFalse(hs.take(hs.slot_paths(self.dir, 2), self.dir, False, 0, mine))
+        self.assertEqual(mine, [])
+        self.assertFalse(hs.is_held(self.dir / "slot-0.lock"))
+
+    def test_nested_exclusive_is_refused_inside_any_admission_of_the_pool(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        for outer in (["--exclusive"], []):
+            rc, out, err = self.finish(self.start(
+                *outer, "--", sys.executable, str(BIN), "--exclusive", "--max-wait", "0.5", "--",
+                "echo", "nested"))
+            self.assertEqual((rc, out), (hs.EX_USAGE, ""), err)
+            self.assertIn("--exclusive inside a heavy-slot command of the same pool", err)
+        # A launcher that closes every inherited descriptor but keeps the environment: still refused,
+        # never a wait on its own parent's locks.
+        closer = ("import os, sys; os.closerange(3, 1024); os.execv(sys.argv[1], sys.argv[1:])")
+        for outer in (["--exclusive"], []):
+            rc, _, err = self.finish(self.start(
+                *outer, "--", sys.executable, "-c", closer, sys.executable, str(BIN), "--exclusive",
+                "--max-wait", "0.5", "--", "true"))
+            self.assertEqual(rc, hs.EX_USAGE, err)
+
+    def test_draining_probe_follows_the_name_and_fails_open(self):
+        self.dir.mkdir()
+        self.assertFalse(hs.draining(self.dir))
+        old = self.hold(hs.EXCLUSIVE)
+        self.assertTrue(hs.draining(self.dir))
+        (self.dir / hs.EXCLUSIVE).rename(self.dir / "old.lock")  # replaced: the old holder no longer counts
+        self.assertFalse(hs.draining(self.dir))
+        self.hold(hs.EXCLUSIVE)
+        self.assertTrue(hs.draining(self.dir))
+        self.assertTrue(old)
+        with mock.patch.object(hs, "slot_state", side_effect=OSError(5, "I/O error")):
+            self.assertFalse(hs.draining(self.dir))
+
+    def test_unguarded_fallback_while_waiting_leaves_no_waiter_entry(self):
+        self.hold()
+        calls = {"n": 0}
+        real = hs.try_acquire
+
+        def pool_breaks_on_the_second_try(paths):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise OSError(22, "slot requires a regular file")
+            return real(paths)
+
+        with (
+            mock.patch.dict(os.environ, self.env, clear=True),
+            mock.patch.object(hs, "try_acquire", side_effect=pool_breaks_on_the_second_try),
+            mock.patch.object(hs, "POLL", 0.05),
+            mock.patch.object(hs, "become", side_effect=lambda *a, **k: (
+                self.assertEqual(list((self.dir / hs.WAITING).glob("*.wait")), []), 0)[1]) as become,
+        ):
+            self.assertEqual(hs.main(["--max-wait", "5", "--", "true"]), 0)
+        self.assertEqual(become.call_args.args[1], hs.UNGUARDED)
+
+    def test_waiter_entry_holds_no_descriptor_and_dead_waiters_are_removed(self):
+        self.dir.mkdir()
+        before = len(os.listdir("/dev/fd"))
+        entry = hs.register_waiter(self.dir, "x")
+        self.addCleanup(hs.unregister_waiter, entry)
+        self.assertEqual(len(os.listdir("/dev/fd")), before)
+        self.assertEqual(len(hs.waiters(self.dir)), 1)
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        (self.dir / hs.WAITING / f"{gone.pid}-1.wait").write_text("pid x since 00:00:00: gone\n")
+        self.assertEqual(len(hs.waiters(self.dir)), 1)
+        self.assertFalse((self.dir / hs.WAITING / f"{gone.pid}-1.wait").exists())
+        # Malformed names (out of range, non-ASCII digits, not a number) are skipped, never an error.
+        for name in ("2147483648-3.wait", "\u00b2-4.wait", "abc-5.wait"):
+            (self.dir / hs.WAITING / name).write_text("pid x\n")
+        self.assertEqual(len(hs.waiters(self.dir)), 1)
+
+    def test_unreaped_waiters_are_not_counted(self):
+        (self.dir / hs.WAITING).mkdir(parents=True)
+        me = os.getpid()
+        (self.dir / hs.WAITING / f"{me}-1.wait").write_text("pid x since 00:00:00: zombie\n")
+        ps = subprocess.CompletedProcess([], 0, stdout=f"{me} Z+\n", stderr="")
+        with mock.patch.object(hs.subprocess, "run", return_value=ps) as run:
+            self.assertEqual(hs.waiters(self.dir), [])
+        self.assertEqual(run.call_args.args[0], ["ps", "-o", "pid=,stat=", "-p", str(me)])
+        self.assertFalse((self.dir / hs.WAITING / f"{me}-1.wait").exists())
+
+    def test_waiters_count_when_ps_is_unavailable(self):
+        entry = (self.dir / hs.WAITING / f"{os.getpid()}-1.wait")
+        entry.parent.mkdir(parents=True)
+        entry.write_text("pid x since 00:00:00: live\n")
+        with mock.patch.object(hs.subprocess, "run", side_effect=OSError(1, "Operation not permitted")):
+            self.assertEqual(hs.waiters(self.dir), ["pid x since 00:00:00: live"])
+
+    def test_exclusive_with_an_unusable_slot_runs_unguarded(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        self.dir.mkdir()
+        (self.dir / "slot-1.lock").symlink_to(self.tmp / "elsewhere")
+        rc, out, err = self.finish(self.start("--exclusive", "--max-wait", "5", "--", "sh", "-c",
+                                              'echo "$HEAVY_SLOT_HELD"'))
+        self.assertEqual((rc, out), (0, "none\n"), err)
+        self.assertIn("running WITHOUT a slot", err)
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        self.assertEqual((json.loads(out)["held"], json.loads(out)["exclusive"]), (0, None))
+
+    def test_exclusive_runs_out_of_descriptors_unguarded(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        real = hs.try_acquire
+
+        def no_descriptor_for_slot_1(paths):
+            if paths[0].name == "slot-1.lock":
+                raise OSError(24, "Too many open files")
+            return real(paths)
+
+        with (
+            mock.patch.dict(os.environ, self.env, clear=True),
+            mock.patch.object(hs, "try_acquire", side_effect=no_descriptor_for_slot_1),
+            mock.patch.object(hs, "become", return_value=0) as become,
+        ):
+            self.assertEqual(hs.main(["--exclusive", "--", "true"]), 0)
+        self.assertEqual(become.call_args.args[1], hs.UNGUARDED)
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        self.assertEqual(json.loads(out)["held"], 0)
+
+    def test_status_never_removes_a_draft_waiter_entry(self):
+        (self.dir / hs.WAITING).mkdir(parents=True)
+        draft = self.dir / hs.WAITING / ".123-1.draft"
+        draft.write_text("pid 123 since 00:00:00: drafting\n")
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        self.assertEqual(json.loads(out)["waiting"], 0)
+        self.assertTrue(draft.exists())
+
+    def test_json_needs_status(self):
+        rc, _, err = self.finish(self.start("--json", "--", "true"))
+        self.assertEqual(rc, hs.EX_USAGE)
+        self.assertIn("--json needs --status", err)
+
 
 if __name__ == "__main__":
     unittest.main()

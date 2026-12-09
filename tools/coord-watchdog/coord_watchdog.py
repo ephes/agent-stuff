@@ -70,6 +70,9 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "WORK_BIN": ("work", "str"),
     "HERDR_BIN": ("herdr", "str"),
     "PYTHON_BIN": (sys.executable, "str"),
+    # Workapp heartbeat: this host's load and heavy-slot queue (`heavy-slot --status --json`), read by
+    # the work app's host placement (work-ledger docs/runs-api.md, "Host placement").
+    "HEAVY_SLOT_BIN": (str(Path(__file__).resolve().parents[1] / "heavy-slot/bin/heavy-slot"), "str"),
     # Workers that katharina/atlas-run.sh hands to atlas: progress is read there.
     "ATLAS_SSH": ("ssh -o BatchMode=yes -o ConnectTimeout=10 atlas", "str"),
     "ATLAS_COORD_DIR": ("", "str"),  # default: COORD_DIR (atlas-run.sh uses the same path)
@@ -730,9 +733,35 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     return True
 
 
+def capacity_note(cfg: Config) -> str:
+    """``load1=… cores=… slots=… held=… waiting=… max_load=…`` of this host for the work app's host
+    placement. Best effort: without a readable heavy-slot status only the load and the core count."""
+    try:
+        r = subprocess.run([cfg.s("PYTHON_BIN"), cfg.s("HEAVY_SLOT_BIN"), "--status", "--json"],
+                           capture_output=True, text=True, timeout=30)
+        snap = json.loads(r.stdout) if r.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        snap = {}
+    if not isinstance(snap, dict):
+        snap = {}
+    load = snap.get("load1")
+    if not isinstance(load, (int, float)):
+        try:
+            load = os.getloadavg()[0]
+        except OSError:
+            return ""
+    cores = snap.get("cores") if isinstance(snap.get("cores"), int) else (os.cpu_count() or 1)
+    parts = [f"load1={load:.2f}", f"cores={cores}"]
+    parts += [f"{key}={snap[key]}" for key in ("slots", "held", "waiting") if isinstance(snap.get(key), int)]
+    if isinstance(snap.get("max_load"), (int, float)):
+        parts.append(f"max_load={snap['max_load']:g}")
+    return " ".join(parts)
+
+
 def report_alive(cfg: Config, res: CheckResult, now: float) -> None:
-    """Workapp mode: this watchdog's own heartbeat (best effort; a failure is logged)."""
-    note = f"findings {len(res.findings)}"
+    """Workapp mode: this watchdog's own heartbeat with the host's capacity (best effort; a failure is
+    logged)."""
+    note = f"findings {len(res.findings)} {capacity_note(cfg)}".strip()
     rc, out = run_quiet([cfg.s("WORK_BIN"), "heartbeat", f"watchdog-{cfg.host}", "--note", note], 60)
     if rc != 0:
         log_line(cfg, "watchdog.log", f"own heartbeat failed rc={rc} {out}", now)

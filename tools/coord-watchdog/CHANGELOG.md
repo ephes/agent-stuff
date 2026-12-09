@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The work-app heartbeat `watchdog-<host>` carries the host's capacity (owner 2026-12-09):
+  `load1 cores slots held waiting max_load` from `heavy-slot --status --json` (new setting
+  `HEAVY_SLOT_BIN`), only `load1` and `cores` when heavy-slot cannot be read. The work app places
+  runs with host `any` by it.
+
 - Work-app mode for the coordination cutover (plan coord-state-work-app § 3.5): with
   `~/.config/coordination/source` = `workapp` (or setting `SOURCE`) a cycle reads runs, flags and
   heartbeats from the work app (unacknowledged attempts, `unknown` runs, hung runs by heartbeat and
