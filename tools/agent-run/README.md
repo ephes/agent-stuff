@@ -151,7 +151,8 @@ sandbox, a tool that fails) when it happens: `agent-run problem "<one line>"`. T
   writable from the Codex sandbox too). The command holds a `flock` on the file across the count,
   the size check and the append (concurrent calls never pass the limits), and a torn last line from
   a cut-off write is closed with a newline first (it shows as a dropped line). A write that fails
-  is cut back to the old length under the lock and reported as not recorded (exit 1).
+  is cut back to the old length under the lock and reported as not recorded (exit 1); if even
+  that fails, exit 1 says it may be recorded all the same.
 - When the attempt ends, the runner appends `## Runner: harness problems` to the report: the
   problems numbered in the order they were recorded. The file is worker data and is checked again
   (neither `logs` nor the file followed through a link, opened without blocking, only a regular
