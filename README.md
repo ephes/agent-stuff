@@ -7,24 +7,24 @@ chezmoi symlinks.
 
 | Agent | Skill | Purpose |
 |-------|-------|---------|
-| Codex | `commit-workflow` | Inspect, validate, and commit changes with docs sync |
-| Codex, Claude | `cross-agent-review-cycle` | Canonical different-family review loop: fix and re-review until the last round is clean, never park, never ask the owner about rounds (owner 2026-12-09); owns the continuation, containment, effort-escalation, hard-case escalation (Claude Fable 5.2 on the second Claude account, only for disputes, non-converging loops and hard problems), and commit-gate rules. One shared copy under `codex/skills/`, symlinked for both agents |
-| Codex, Claude, Pi | `work-ledger` | How coordinators read and update the work app through its `work` CLI/API (on the Studio via the chezmoi-managed `work` command, which loads the token without echoing it) (stage ladder, verify-before-write, progress notes, agent attribution and the lost-update guard, C-class owner requests and responses (no routine acceptance asks), usage reports; the owner steers in the coordinator chat (recorded in the ledger); `/plan/` and `work next` are an optional overview, `coordination/codex/queue.txt` is the operational Codex dispatch list; check the owner's rejections with `work rejected` before proposing work). Agent-neutral like `cross-agent-review-cycle`: one copy under `codex/skills/`, symlinked for every agent |
-| Codex, Claude, Pi | `multi-agent-coordination` | How a coordinator runs many workers: roles (coordinator; Codex workers commit `codex-q/<job>` on a local branch in their clone and push nothing; Claude clerks fetch it, review, merge locally, push only main/develop and deploy; scouts), campaign setup (a brief may override worker and reviewer effort, the escalation model and account, and merge-request-only delivery; never the review-until-clean rule: no round cap, no park, no owner question about rounds), handoff doorbell and herdr pane safety, worker brief checklist (incl. bundling), quota pacing (Codex feeder, autoround with merge-backlog brake from `merged.txt`/`dropped.txt`, automatic merge clerks), A/B/C decision classes (act and inform / independent check / rare owner decision; vital services, digest, answer bursts), infrastructure and cleanup safety; the owner's chat instructions and delegated mandate are authoritative, `/plan/` is optional; no re-proposing ideas the owner rejected (`work rejected`); every periodic check touches the coordinator heartbeat and each handled report gets an ack for `tools/coord-watchdog`. Agent-neutral; one copy under `codex/skills/`, symlinked for every agent |
-| Claude | `coordinator-start` | Restart procedure for the owner's coordinator session in `~/projects/matters`: loads `multi-agent-coordination` and `work-ledger`, reconstructs the owner's mandate from the ledger, runs the periodic check (touches `coordination/coordinator.heartbeat` for `coord-watchdog`, usage of all three pools, owner responses, herdr, Codex feeder/autoround/queue, automatic merge clerks running and `merged.txt` progressing, manual clerks only for what those miss, `coordination/acks/<name>` touched per handled report), reports in German and keeps exactly one current recurring 30-minute check, replacing stale saved prompts on load. One copy under `codex/skills/`, symlinked into `~/.claude/skills` |
+| Codex | `commit-workflow` | Inspect, validate within the test budget (static checks and affected tests), and commit changes with docs sync |
+| Codex, Claude | `cross-agent-review-cycle` | Canonical different-family review loop: fix and re-review until the last round is clean, never park, never ask the owner about rounds (owner 2026-12-09), from round 4 raise effort and simplify; owns reviewer selection, models and effort, effort escalation, hard-case escalation (Claude Fable 5.2 on the main Claude account, only for disputes, non-converging loops and hard problems), scope containment, the commit gate and the implementer's test budget in short. The rarely used Codex tmux branch is in `codex-tmux-branch.md`. One shared copy under `codex/skills/`, symlinked for both agents |
+| Codex, Claude, Pi | `work-ledger` | How coordinators read and update the work app through its `work` CLI/API (on the Studio and atlas via the chezmoi-managed `work` command, which loads the token without echoing it): stage ladder, verify-before-write, progress notes, agent attribution and the lost-update guard, C-class owner requests and responses (no routine acceptance asks), usage reports, runs (since the 2026-12-03 cutover the queued work-app runs are the dispatch list; the file flow only after a rollback); check the owner's rejections with `work rejected` before proposing work. Agent-neutral like `cross-agent-review-cycle`: one copy under `codex/skills/`, symlinked for every agent |
+| Codex, Claude, Pi | `multi-agent-coordination` | How a coordinator runs many workers on the work app: roles (implement runs hand off a bundle, Claude clerks merge, push only main/develop and deploy; scouts), campaign overrides (never the review-until-clean rule), A/B/C decision classes, quota pacing, brief checklist with the coordinator's test-budget rules (suites only where named, no browser/simulator/database suites for Codex, long-runner lane, `heavy-slot --stats`), herdr and handoffs; the owner's chat instructions and delegated mandate are authoritative; no re-proposing rejected ideas. The pre-cutover file flow only after a rollback (`file-flow.md`). Agent-neutral; one copy under `codex/skills/`, symlinked for every agent |
+| Claude | `coordinator-start` | Restart procedure for the coordinator session in `~/projects/matters`: loads `multi-agent-coordination` and `work-ledger`, rebuilds the owner's mandate from the ledger, runs the work-app periodic check (v4), reports in German and keeps exactly one 30-minute check, replacing stale saved prompts on load. File-flow prompt only after a rollback (`file-flow.md`). One copy under `codex/skills/`, symlinked into `~/.claude/skills` |
 | Codex | `goal-handoff` | Generate a compact goal condition for another agent session |
 | Codex | `implement-handoff` | Generate an implementation prompt for a second agent |
-| Codex | `claude-review-loop` | Run the supervised, fail-closed Claude review gate with a configurable model (Opus 5.5 at medium effort by default), working in a sandboxed throwaway copy of the repository; a Suggestion-only round exits `0` as `SUGGESTIONS_ONLY`; `CLAUDE_CONFIG_DIR` selects the Claude account that reviews; default reviewer for Codex and Pi implementers |
+| Codex | `claude-review-loop` | Supervised, fail-closed Claude review gate (Opus 5.5 at medium by default; `CLAUDE_CONFIG_DIR` selects the account) in a sandboxed throwaway copy; a Suggestion-only round exits `0` as `SUGGESTIONS_ONLY`; describes the copy, bundle, baselines, ledger and slot pool shared by all three review harnesses (details in `reference.md`); default reviewer for Codex and Pi implementers |
 | Codex | `review-handoff` | Generate a code review prompt for a second agent |
 | Claude | `goal-handoff` | Generate a compact goal condition for another agent session |
 | Claude | `handoff-impl` | Generate an implementation prompt for a second agent |
 | Claude | `handoff-review` | Generate a code review prompt for a second agent |
-| Claude | `pi-review-loop` | Fail-closed Pi gate using only `openai-codex/gpt-6.2-sol` at medium thinking (high on request), working in an unsandboxed throwaway copy of the repository; shares the bundle and slice ledger with `claude-review-loop` |
-| Claude | `codex-review-loop` | Default reviewer for Claude implementers: fail-closed Codex gate using only `gpt-6.2-sol` at high reasoning (medium on request, `--effort medium`); proves the model from Codex's session record (`--cyber-access-program daybreak_blue` runs `gpt-daybreak-blue-latest` instead, only for explicitly requested security reviews), confines the reviewer to a sandboxed throwaway copy of the repository, and shares the bundle, slot pool and slice ledger with `claude-review-loop` |
+| Claude | `pi-review-loop` | Fail-closed Pi gate pinned to `openai-codex/gpt-6.2-sol` at medium (high on request), unsandboxed throwaway copy; uses claude-review-loop's shared bundle and ledger; Pi failure classification and the quota-guard fallback |
+| Claude | `codex-review-loop` | Default reviewer for Claude implementers: fail-closed Codex gate pinned to `gpt-6.2-sol` at high (medium on request), model proven from Codex's session record, sandboxed throwaway copy, quota guard before every run; Daybreak Blue (`--cyber-access-program daybreak_blue`) only for explicitly requested security reviews; details in `reference.md` |
 | Claude | `claude-review-loop` (shared dependency) | Supervised gate provided by the sibling Codex skill |
 | Claude | `cmsg` (command) | Commit with a clean message, no self-references |
-| Pi | `commit-ready` | Assess commit readiness without creating a commit |
-| Pi | `commit-workflow` | Inspect, validate, and commit changes with docs sync |
+| Pi | `commit-ready` | Assess commit readiness within the test budget without creating a commit |
+| Pi | `commit-workflow` | Inspect, validate within the test budget (static checks and affected tests), and commit changes with docs sync |
 | Pi | `review-handoff` | Generate a code review prompt for a second agent |
 
 ## Tools
@@ -112,6 +112,7 @@ agent-stuff/
   docs/
     review-cycle-log.md
     archive/            # closed log history
+      rule-history/     # incident background of skill rules, moved out of the skills
     specs/
     plans/
   codex/
@@ -251,7 +252,10 @@ is part of closing the cycle, not a later cleanup pass:
 Append the lesson and commit+push it immediately in its own small commit
 (fetch/rebase first); never leave the log uncommitted.
 
-Closed history lives in `docs/archive/`.
+Closed history lives in `docs/archive/`. The incident background behind
+skill rules lives in `docs/archive/rule-history/<skill>.md`: a skill states
+each rule once, plainly, with a one-clause reason, and does not retell the
+incident.
 
 ## Design decisions
 

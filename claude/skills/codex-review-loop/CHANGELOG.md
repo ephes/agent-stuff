@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Skill diet (2026-12-09): `SKILL.md` keeps invocation, exit codes, failure kinds and the
+  driver's next step, model and effort pins, the quota guard, a boundary summary and Daybreak;
+  the sandbox profile, PyPowSyBl carve-out, session-audit limits, lifecycle internals and the
+  test fake moved to `reference.md`, incident history to
+  `docs/archive/rule-history/codex-review-loop.md`. Loop policy is only referenced
+  (`cross-agent-review-cycle`); shared mechanics (copy, bundle, baselines, ledger, slot pool,
+  receipts) are described once in `claude-review-loop`. No behavior change.
+
 - The reviewer's instructions bound what it runs in its copy (owner 2026-12-09: too many heavy
   test runs; 2026-12-07 to 09 reviewers started 718 test commands in 238 review sessions, none
   through a slot, among them whole test directories and an end-to-end run): at most the test files
