@@ -41,16 +41,38 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   waiting`). While the gate is closed every caller competes for the same slot (the first usable
   one), so two callers that both saw an idle pool cannot both start.
 - **Per-host config.** `~/.config/heavy-slot/config` (`HEAVY_SLOT_CONFIG` overrides the path; chezmoi
-  renders it per host: studio `slots = 3`, `max_load = 16`; atlas `slots = 4`, `max_load = 18`):
+  renders it per host: studio `slots = 5`, `max_load = 16`; atlas `slots = 6`, `max_load = 18`,
+  both since 2026-12-09):
 
   ```text
-  slots = 3
+  slots = 5
   max_load = 16
   ```
 
   Precedence: option, environment, config file, default. An empty environment variable counts as
   unset (as before). In the file an unknown key or an empty value is a usage error (exit 2), as is an
-  invalid value in the file or the environment; an unreadable file gives a warning and the defaults.
+  invalid value in the file or the environment; an unreadable file (also one that is not a regular
+  file, or larger than 64 KiB) gives a warning and the defaults.
+- **A changed config reaches the callers that already wait.** A waiting caller looks at the config
+  file again before each retry (one `stat`, every 2 s) and reads it when it is another file or has
+  changed: a raised `slots` lets it take a new slot, a raised `max_load` opens the gate for it,
+  without a restart (on 2026-12-09 a caller still waited with three slots after the Studio had
+  been raised to five). Only what comes from the file follows it: a value from an option or the
+  environment stays. A waiter says so in one line (`heavy-slot: <config> changed: slots 5,
+  max_load 16`). A file that cannot be used at that moment (unreadable, an unknown key, an
+  invalid value) gives one warning per version of the file and the caller keeps its values and
+  keeps waiting; a removed file gives the defaults, as for a new caller. Slots above the count
+  are looked up name by name, so a pool that may be entered but not listed works the same. A command that already
+  runs is not touched. Callers that were already waiting when this version was installed run
+  the old code and do not follow; new callers do.
+- **Lowering the count.** Commands admitted before keep their slot to the end, also one above
+  the new count (`slot-4.lock` when `slots` went from 5 to 3). Nobody is admitted to such a slot
+  any more, and ordinary callers take the slots of the new count beside it, so until those
+  commands end up to the old count can run (the load gate still applies). While it is held such
+  a slot still counts: the pool is not idle for the closed load gate, `--exclusive` waits for it
+  and holds it with the others (it takes every regular `slot-<k>.lock` file of the pool), and
+  `--status` lists it after the others (`--json`: `"above": true`, included in `held`). A nested
+  call inside a command that holds such a slot reuses it as before.
 - **Queue.** A waiting caller writes an entry `<dir>/waiting/<pid>-<ns>.wait` (holder line: pid,
   start time, label; written under a draft name and published by rename) and removes it before the
   command runs or when it gives up. It holds no descriptor for it, so the registry never costs a
@@ -58,8 +80,8 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   process is gone (a waiter killed with `kill -9`); a reused pid can keep a stale entry visible until
   that process ends.
 - **Exclusive runs.** `--exclusive` first takes `<dir>/exclusive.lock` (its own pool of one, so
-  exclusive runs queue behind each other), then every slot, keeping each one it gets while it waits
-  for the rest. From the moment it holds `exclusive.lock`, ordinary callers take no freed slot (they
+  exclusive runs queue behind each other), then every slot (those of the count and any held one
+  above it, see "Lowering the count"), keeping each one it gets while it waits for the rest. From the moment it holds `exclusive.lock`, ordinary callers take no freed slot (they
   wait with `exclusive run, waiting`). The load gate does not apply. The command holds the exclusive
   lock and every slot; nested ordinary heavy-slot calls inside it reuse that admission. An
   `--exclusive` call inside any heavy-slot command of the same pool (`HEAVY_SLOT_HELD_DIR`) is refused
@@ -322,9 +344,9 @@ and remains in the lock file until the next command overwrites it. Use
 non-sensitive text for explicit labels.
 
 Every caller must use the same directory and slot count, or the cap is per
-group; the per-host config file keeps them equal without environment variables. Three slots of
-`pytest -n 4` keep the 16-core Studio at about 12 busy cores for tests while interactive work stays
-responsive; atlas (18 cores, 128 GB) has four.
+group; the per-host config file keeps them equal without environment variables, also for callers
+that already wait when it changes. A slot stands for four CPUs ("Slot width"); with the load gate
+in front, the 16-core Studio has five slots and atlas (18 cores, 128 GB) six.
 
 ## Use in the coordination runners
 

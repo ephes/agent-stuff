@@ -1120,6 +1120,228 @@ class CapacityTest(Fixture):
 macos_log = unittest.skipUnless(sys.platform == "darwin", "the admission log is written on macOS only")
 
 
+class FollowConfigTest(Fixture):
+    """A caller that already waits takes on a changed per-host config file (2026-12-09)."""
+
+    def config(self, text):
+        """Write the config file as chezmoi does (a new file renamed over the old one)."""
+        path = self.tmp / "config"
+        draft = self.tmp / "config.draft"
+        draft.write_text(text)
+        os.replace(draft, path)
+        self.env["HEAVY_SLOT_CONFIG"] = str(path)
+        self.env.pop("HEAVY_SLOT_MAX_LOAD", None)
+        self.env.pop("HEAVY_SLOTS", None)
+
+    def said(self, p, text):
+        """True once ``p`` has written ``text`` to stderr. Reads the pipe's descriptor directly (no
+        buffer that could hide bytes already read), so do not mix with ``waiting`` for one process."""
+        import select
+        heard = self.__dict__.setdefault("heard", {})
+        fd = p.stderr.fileno()
+        while select.select([fd], [], [], 0)[0]:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            heard[p.pid] = heard.get(p.pid, b"") + chunk
+        return text.encode() in heard.get(p.pid, b"")
+
+    def snap(self):
+        rc, out, err = self.finish(self.start("--status", "--json"))
+        self.assertEqual(rc, 0, err)
+        return json.loads(out)
+
+    def test_a_waiter_takes_a_slot_added_meanwhile(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold()
+        waiter = self.start("--max-wait", "30", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"')
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        self.config("slots = 2\nmax_load = 0\n")
+        rc, out, err = self.finish(waiter)
+        self.assertEqual((rc, out), (0, "slot-1.lock\n"), err)
+        self.assertIn("changed: slots 2, max_load 0", err)
+
+    def test_a_waiter_takes_a_raised_max_load(self):
+        self.config("slots = 2\nmax_load = 0.000001\n")
+        self.hold()
+        waiter = self.start("--max-wait", "30", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"')
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        self.config("slots = 2\nmax_load = 100000\n")
+        rc, out, err = self.finish(waiter)
+        self.assertEqual((rc, out), (0, "slot-1.lock\n"), err)
+
+    def test_option_and_environment_keep_their_value(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold()
+        waiters = [self.start("--slots", "1", "--max-wait", "4", "--", "true"),
+                   self.start("--max-wait", "4", "--", "true", HEAVY_SLOTS="1"),
+                   # slots follows the file, the threshold from the option keeps the gate closed
+                   self.start("--max-load", "0.000001", "--max-wait", "4", "--", "true"),
+                   self.start("--max-wait", "4", "--", "true", HEAVY_SLOT_MAX_LOAD="0.000001")]
+        self.assertTrue(self.wait_for(lambda: (self.dir / hs.WAITING).is_dir()
+                                      and len(list((self.dir / hs.WAITING).glob("*.wait"))) == 4))
+        self.config("slots = 2\nmax_load = 100000\n")
+        results = [self.finish(waiter) for waiter in waiters]
+        self.assertEqual([rc for rc, _, _ in results], [hs.EX_TEMPFAIL] * 4, results)
+        self.assertEqual(["changed: slots 2, max_load 1e-06" in err for _, _, err in results],
+                         [False, False, True, True], results)
+
+    def test_a_config_that_cannot_be_used_keeps_the_values_and_the_waiter(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold()
+        waiter = self.start("--max-wait", "30", "--", "echo", "ran")
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        for broken in ("slots = many\n", "slot = 2\n", "slots = 2\nmax_load = -1\n", "\xff\n"):
+            path = self.tmp / "config"
+            draft = self.tmp / "config.draft"
+            draft.write_bytes(broken.encode("latin-1"))
+            os.replace(draft, path)
+            time.sleep(2.5)  # one retry of the waiter reads each version
+            self.assertIsNone(waiter.poll())
+        self.config("slots = 2\nmax_load = 0\n")
+        rc, out, err = self.finish(waiter)
+        self.assertEqual((rc, out), (0, "ran\n"), err)
+        self.assertEqual(err.count("cannot be used"), 4, err)
+        self.assertIn("still slots 1, max_load 0", err)
+
+    def test_a_removed_config_gives_the_defaults(self):
+        self.config("slots = 1\n")
+        self.env["HEAVY_SLOT_MAX_LOAD"] = "0"  # the default threshold would depend on this host's load
+        self.hold()
+        waiter = self.start("--max-wait", "30", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"')
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        (self.tmp / "config").unlink()
+        rc, out, err = self.finish(waiter)
+        self.assertEqual((rc, out), (0, "slot-1.lock\n"), err)
+        self.assertIn(f"changed: slots {hs.DEFAULT_SLOTS}, max_load 0", err)
+
+    def test_a_config_that_is_a_fifo_never_blocks_a_waiter(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold()
+        waiter = self.start("--max-wait", "4", "--", "echo", "ran")
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        fifo = self.tmp / "config.fifo"
+        os.mkfifo(fifo)
+        os.replace(fifo, self.tmp / "config")
+        start = time.monotonic()
+        rc, out, err = self.finish(waiter, timeout=15)
+        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertIn("not a regular file", err)
+        # A new caller is not held up by it either: a warning and the defaults.
+        rc, out, err = self.finish(self.start("--status", "--json"), timeout=15)
+        self.assertEqual((rc, json.loads(out)["slots"]), (0, hs.DEFAULT_SLOTS), err)
+
+    def test_an_exclusive_waiter_takes_every_slot_of_a_raised_count(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        release = self.hold_releasable()
+        marker = self.tmp / "exclusive-running"
+        exclusive = self.start("--exclusive", "--max-wait", "30", "--", "sh", "-c", f'touch "{marker}"; exec sleep 30')
+        self.assertTrue(self.wait_for(lambda: self.waiting(exclusive)))
+        self.config("slots = 2\nmax_load = 0\n")
+        time.sleep(2.5)
+        release()
+        self.assertTrue(self.wait_for(marker.exists))
+        snap = self.snap()
+        self.assertEqual((snap["slots"], snap["held"]), (2, 2), snap)
+
+    def test_an_exclusive_run_waits_for_an_ordinary_run_above_a_lowered_count(self):
+        self.config("slots = 3\nmax_load = 0\n")
+        release = [self.hold_releasable("slot-0.lock"), self.hold_releasable("slot-1.lock")]
+        held, stop = self.tmp / "ordinary-slot", self.tmp / "stop"
+        ordinary = self.start("--max-wait", "5", "--", "sh", "-c",
+                              f'echo "$HEAVY_SLOT_HELD" > "{held}"; while [ ! -e "{stop}" ]; do sleep 0.1; done')
+        self.assertTrue(self.wait_for(lambda: held.exists() and held.read_text() == "slot-2.lock\n"))
+        marker = self.tmp / "exclusive-running"
+        exclusive = self.start("--exclusive", "--max-wait", "60", "--", "sh", "-c", f'touch "{marker}"; exec sleep 30')
+        self.assertTrue(self.wait_for(lambda: self.said(exclusive, "waiting")))
+        self.config("slots = 1\nmax_load = 0\n")
+        self.assertTrue(self.wait_for(lambda: self.said(exclusive, "changed: slots 1, max_load 0")))
+        for give_back in release:
+            give_back()
+        time.sleep(2.5)  # the exclusive waiter holds slots 0 and 1 by now and waits for slot 2
+        self.assertFalse(marker.exists())
+        # Callers started after the change do not overlap either: an ordinary one defers to the
+        # draining exclusive run, a second exclusive one queues behind it.
+        for args in ([], ["--exclusive"]):
+            rc, _, err = self.finish(self.start(*args, "--max-wait", "1", "--", "touch", str(self.tmp / "late")))
+            self.assertEqual(rc, hs.EX_TEMPFAIL, err)
+        self.assertFalse((self.tmp / "late").exists())
+        snap = self.snap()
+        self.assertEqual([(s["slot"], s.get("above", False)) for s in snap["slot_states"]],
+                         [("slot-0.lock", False), ("slot-1.lock", True), ("slot-2.lock", True)])
+        stop.touch()
+        self.assertEqual(self.finish(ordinary)[0], 0)
+        self.assertTrue(self.wait_for(marker.exists))
+        snap = self.snap()
+        self.assertEqual((snap["slots"], snap["held"]), (1, 3), snap)
+
+    def test_a_pool_that_cannot_be_listed_still_shows_a_slot_above_the_count(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold("slot-2.lock")
+        self.dir.chmod(0o300)  # enter and write, not list
+        try:
+            rc, out, err = self.finish(self.start("--exclusive", "--max-wait", "0.5", "--", "echo", "ran"))
+        finally:
+            self.dir.chmod(0o755)  # before tearDown removes the pool
+        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
+
+    def test_a_removed_config_gives_the_default_threshold(self):
+        path = self.tmp / "config"
+        path.write_text("slots = 2\nmax_load = 5\n")
+        followed = hs.FollowedConfig(path, hs.config_signature(path), 2, 5.0, True, True)
+        path.unlink()
+        with mock.patch.object(hs, "cores", return_value=7), mock.patch.object(hs, "warn") as said:
+            self.assertTrue(followed.changed())
+            self.assertFalse(followed.changed())  # nothing new: no second read
+        self.assertEqual((followed.slots, followed.max_load), (hs.DEFAULT_SLOTS, 7.0))
+        said.assert_called_once_with(f"heavy-slot: {path} changed: slots {hs.DEFAULT_SLOTS}, max_load 7")
+
+    def test_a_fresh_exclusive_run_waits_for_a_slot_above_the_count(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold("slot-3.lock")
+        rc, out, err = self.finish(self.start("--exclusive", "--max-wait", "0.5", "--", "echo", "ran"))
+        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
+
+    def test_a_slot_above_the_count_is_shown_while_held_and_never_handed_out(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold("slot-2.lock")
+        (self.dir / "slot-1.lock").touch()  # free, above the count: not shown
+        (self.dir / "slot-07.lock").touch()  # not a name heavy-slot writes
+        rc, out, err = self.status_of(self.start("--status"))
+        self.assertEqual(out.splitlines(),
+                         ["slot-0.lock\tfree", "slot-2.lock\theld\tpid 1 since 00:00:00: test holder"])
+        snap = self.snap()
+        self.assertEqual((snap["slots"], snap["held"]), (1, 1), snap)
+        self.assertEqual(snap["slot_states"][1], {"slot": "slot-2.lock", "state": "held",
+                                                  "holder": "pid 1 since 00:00:00: test holder", "above": True})
+        # Beside it an ordinary caller gets a slot of the count (the gate is off) ...
+        rc, out, err = self.finish(self.start("--max-wait", "5", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"'))
+        self.assertEqual((rc, out), (0, "slot-0.lock\n"), err)
+
+    def test_a_held_slot_above_the_count_keeps_a_closed_gate_closed(self):
+        self.config("slots = 1\nmax_load = 0.000001\n")
+        self.hold("slot-2.lock")
+        rc, out, err = self.finish(self.start("--max-wait", "0.5", "--", "echo", "ran"))
+        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
+        self.assertIn(">= max_load 1e-06, waiting", err)
+
+    def test_a_nested_call_keeps_a_slot_above_a_lowered_count(self):
+        self.config("slots = 1\nmax_load = 0\n")
+        self.hold("slot-0.lock")
+        self.hold("slot-1.lock")
+        nested = (f"{shlex.quote(sys.executable)} {shlex.quote(str(BIN))} --max-wait 0.5 -- "
+                  "sh -c 'echo \"$HEAVY_SLOT_HELD\"'")
+        rc, out, err = self.finish(self.start("--slots", "3", "--", "sh", "-c", nested))
+        self.assertEqual((rc, out), (0, "slot-2.lock\n"), err)
+
+    def test_slot_index(self):
+        self.assertEqual([hs.slot_index(name) for name in
+                          ("slot-0.lock", "slot-63.lock", "slot-64.lock", "slot-07.lock", "slot-1.lockx",
+                           "slot-" + "9" * 5000 + ".lock", "exclusive.lock")],
+                         [0, 63, None, None, None, None, None])
+
+
 class WidthTest(Fixture):
     """A slot stands for SLOT_WIDTH CPUs, and the admitted command is told so through its environment."""
 

@@ -11,8 +11,9 @@ inside a slot can run at once when it requests the same pool and still holds the
 
 Load gate: a slot is only taken while the host's 1-minute load average is below ``max_load`` (per-host
 config file, default: the CPU count), except when no slot of the pool is held at all (the load then does
-not come from heavy steps, and holding back would only starve the queue). A slot stands for SLOT_WIDTH
-CPUs: the admitted command is told so through its environment (pytest-xdist's ``-n auto`` and Python's
+not come from heavy steps, and holding back would only starve the queue). A caller that waits reads a
+changed config file again, so a raised ``slots`` or ``max_load`` reaches it without a restart. A slot
+stands for SLOT_WIDTH CPUs: the admitted command is told so through its environment (pytest-xdist's ``-n auto`` and Python's
 ``os.cpu_count()`` then answer with it). ``--exclusive`` (load tests)
 takes the pool's exclusive lock and then every slot, so no other heavy step runs beside it. Waiters
 register in ``waiting/``, so ``--status`` (and ``--status --json`` for the watchdog heartbeat) shows the
@@ -59,6 +60,8 @@ ACL_TYPE_EXTENDED = 0x100  # macOS <sys/acl.h>
 DEFAULT_STATS_DAYS = 7
 MAX_STATS_DAYS = 366
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+CONFIG_MAX = 1 << 16  # bytes of a config file read at most
+SLOT_NAME = re.compile(r"slot-(0|[1-9][0-9]?)\.lock")  # MAX_SLOTS has two digits
 DECODER = json.JSONDecoder()
 # Longer than any record: its text fields are cut to 400, 400, 120 and 120 characters, a host name has
 # at most 255, and a character takes at most 12 in the file.
@@ -130,17 +133,9 @@ def usage_error(text: str):
     raise SystemExit(EX_USAGE)
 
 
-def read_config(path: Path) -> dict[str, str]:
-    """``key = value`` lines of the per-host config file (``#`` comments). A missing or unreadable file
-    is no config; an unknown key is a usage error (a typo must not silently fall back to defaults)."""
-
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    except (OSError, UnicodeDecodeError) as exc:
-        warn(f"heavy-slot: WARNING cannot read {path}: {exc}; using defaults")
-        return {}
+def parse_config(path: Path, text: str) -> dict[str, str]:
+    """The ``key = value`` lines of a config file's text (``#`` comments). ValueError for a line that is
+    not ``slots = N`` or ``max_load = LOAD``."""
     values = {}
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
@@ -148,9 +143,101 @@ def read_config(path: Path) -> dict[str, str]:
             continue
         key, sep, value = (part.strip() for part in line.partition("="))
         if not sep or key not in ("slots", "max_load") or not value:
-            usage_error(f"heavy-slot: {path}:{number}: expected 'slots = N' or 'max_load = LOAD'")
+            raise ValueError(f"{path}:{number}: expected 'slots = N' or 'max_load = LOAD'")
         values[key] = value
     return values
+
+
+def config_text(path: Path) -> str:
+    """The text of the config file. OSError unless it is a regular file (a FIFO must not block the
+    open or the read), UnicodeDecodeError for text that is not UTF-8."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        data = b""
+        while len(data) <= CONFIG_MAX:
+            chunk = os.read(fd, CONFIG_MAX + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > CONFIG_MAX:
+            raise OSError(errno.EFBIG, f"larger than {CONFIG_MAX} bytes", str(path))
+    finally:
+        os.close(fd)
+    return data.decode("utf-8")
+
+
+def read_config(path: Path) -> dict[str, str]:
+    """The per-host config file (``parse_config``). A missing or unreadable file is no config; an unknown
+    key is a usage error (a typo must not silently fall back to defaults)."""
+
+    try:
+        text = config_text(path)
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        warn(f"heavy-slot: WARNING cannot read {path}: {exc}; using defaults")
+        return {}
+    try:
+        return parse_config(path, text)
+    except ValueError as exc:
+        usage_error(f"heavy-slot: {exc}")
+
+
+def config_signature(path: Path):
+    """What tells a changed config file: inode, size and times, None for no file, the error number for a
+    file that cannot be looked at."""
+    try:
+        info = os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return ("error", exc.errno)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+class FollowedConfig:
+    """The settings of a waiting caller that come from the per-host config file (no option, no
+    environment variable): ``slots`` and ``max_load``. ``changed()`` reads the file again when it is
+    not the one read last, so a caller that already waits takes on a raised (or lowered) count or
+    threshold without a restart. A file that cannot be used then (unreadable, a bad line, an invalid
+    value) costs a warning, once per version of the file, and the values stay; it never ends the
+    caller. A file that is gone gives the defaults, as for a new caller."""
+
+    def __init__(self, path: Path, signature, slots: int, max_load: float, follow_slots: bool,
+                 follow_load: bool):
+        self.path, self.signature = path, signature
+        self.slots, self.max_load = slots, max_load
+        self.follow_slots, self.follow_load = follow_slots, follow_load
+
+    def changed(self) -> bool:
+        """True when ``slots`` or ``max_load`` is new."""
+        if not (self.follow_slots or self.follow_load):
+            return False
+        try:
+            signature = config_signature(self.path)
+            if signature == self.signature:
+                return False
+            self.signature = signature  # taken before the read: a change during it is seen next time
+            text = "" if signature is None else config_text(self.path)
+            values = parse_config(self.path, text)
+            slots = slot_count(values["slots"]) if self.follow_slots and "slots" in values else DEFAULT_SLOTS
+            max_load = (nonnegative_finite_float(values["max_load"]) if self.follow_load and "max_load" in values
+                        else float(cores()))
+        except Exception as exc:  # whatever the file holds: the caller keeps waiting with what it has
+            warn(f"heavy-slot: WARNING {self.path} changed but cannot be used ({exc}); "
+                 f"still slots {self.slots}, max_load {self.max_load:g}")
+            return False
+        if not self.follow_slots:
+            slots = self.slots
+        if not self.follow_load:
+            max_load = self.max_load
+        if (slots, max_load) == (self.slots, self.max_load):
+            return False
+        self.slots, self.max_load = slots, max_load
+        warn(f"heavy-slot: {self.path} changed: slots {slots}, max_load {max_load:g}")
+        return True
 
 
 def setting(value, env: str, default, kind, config: dict | None = None, key: str = ""):
@@ -195,6 +282,32 @@ def gate_state(max_load: float) -> tuple[str, float | None]:
 
 def slot_paths(directory: Path, slots: int) -> list[Path]:
     return [directory / f"slot-{k}.lock" for k in range(slots)]
+
+
+def slot_index(name: str) -> int | None:
+    """k of a slot file name ``slot-<k>.lock`` (0 <= k < MAX_SLOTS), else None."""
+    match = SLOT_NAME.fullmatch(name)
+    return int(match.group(1)) if match and int(match.group(1)) < MAX_SLOTS else None
+
+
+def above(directory: Path, slots: int) -> list[Path]:
+    """The regular slot files of the pool above the first ``slots``: left from a larger count. Nobody
+    is admitted to one of them any more, but a command admitted before the count was lowered may
+    still hold one: such a slot counts for the load gate (the pool is not idle) and for --exclusive
+    (which waits for it). Each possible name is looked up by itself (at most MAX_SLOTS), so a pool
+    that may be entered but not listed is no different; a name that cannot be looked up for another
+    reason than its absence is kept (the lock attempt on it then decides)."""
+    found = []
+    for k in range(slots, MAX_SLOTS):
+        path = directory / f"slot-{k}.lock"
+        try:
+            if stat.S_ISREG(path.lstat().st_mode):
+                found.append(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            found.append(path)
+    return found
 
 
 def open_slot(path: Path, flags: int) -> int:
@@ -415,6 +528,13 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
             slots.append({"slot": path.name, "state": "unavailable"})
         else:
             slots.append({"slot": path.name, "state": "held" if held else "free", **({"holder": line} if held else {})})
+    for path in above(directory, len(paths)):  # held from before the count was lowered: shown while held
+        try:
+            held, line = slot_state(path, read_holder=True)
+        except OSError:
+            continue
+        if held:
+            slots.append({"slot": path.name, "state": "held", "holder": line, "above": True})
     try:
         exclusive = slot_state(directory / EXCLUSIVE, read_holder=True)
     except OSError:
@@ -928,7 +1048,7 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
             return False  # an exclusive run drains or holds the pool: freed slots are its
         candidates = paths
         if gate_state(max_load)[0] == "closed":
-            if any_held(paths):
+            if any_held(paths + above(directory, len(paths))):
                 return False  # above max_load only an idle pool admits (else the queue could starve)
             # One admission at a time while the gate is closed: everyone competes for the same slot,
             # the first usable one, so two callers that both saw an idle pool cannot both start.
@@ -952,19 +1072,24 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
         if not got:
             return False
         mine.append(got)
+    # Every slot of the count, and every slot above it that is left from a larger count (``above``).
+    needed = paths + above(directory, len(paths))
     taken = {path for _, path in mine}
-    for path in paths:
+    for path in needed:
         if path not in taken:
             got = try_acquire([path])  # any error (unusable slot, no descriptor left): unguarded
             if got:
                 mine.append(got)
-    return len(mine) == len(paths) + 1
+                taken.add(path)
+    return all(path in taken for path in needed)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
-    config = read_config(Path(os.environ.get("HEAVY_SLOT_CONFIG") or DEFAULT_CONFIG).expanduser())
+    config_path = Path(os.environ.get("HEAVY_SLOT_CONFIG") or DEFAULT_CONFIG).expanduser()
+    signature = config_signature(config_path)  # before the read: a change during it is seen while waiting
+    config = read_config(config_path)
     slots = setting(args.slots, "HEAVY_SLOTS", DEFAULT_SLOTS, slot_count, config, "slots")
     max_wait = setting(args.max_wait, "HEAVY_SLOT_MAX_WAIT", DEFAULT_MAX_WAIT, nonnegative_finite_float)
     max_load = setting(args.max_load, "HEAVY_SLOT_MAX_LOAD", float(cores()),
@@ -993,7 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
         return EX_USAGE
     if held and os.environ.get("HEAVY_SLOT_HELD_DIR") == pool:
         path = directory / held
-        if path in paths:
+        if slot_index(held) is not None:  # also a slot above a count lowered since the outer admission
             fd = inherited_slot_fd(path)
             if fd is not None:
                 return become(command, path.name, pool, fd)
@@ -1011,6 +1136,9 @@ def main(argv: list[str] | None = None) -> int:
     announced = False
     waiter = None
     mine: list[tuple[int, Path]] = []
+    followed = FollowedConfig(config_path, signature, slots, max_load,
+                              follow_slots=args.slots is None and os.environ.get("HEAVY_SLOTS", "") == "",
+                              follow_load=args.max_load is None and os.environ.get("HEAVY_SLOT_MAX_LOAD", "") == "")
     try:
         while True:
             try:
@@ -1057,6 +1185,9 @@ def main(argv: list[str] | None = None) -> int:
                     time.sleep(min(interval, remaining))
             else:
                 time.sleep(interval)
+            if followed.changed():
+                slots, max_load = followed.slots, followed.max_load
+                paths = slot_paths(directory, slots)
     finally:
         unregister_waiter(waiter)
     # First move the locks off standard descriptors they may have taken (a closed stdin/stdout/stderr),
