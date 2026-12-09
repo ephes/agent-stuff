@@ -936,6 +936,7 @@ class DailyTest(unittest.TestCase):
                   ' *--unacknowledged*) echo \'{"runs": []}\' ;;'
                   f' *) [ -e {self.data}/runs-down ] && exit 1; cat {self.data}/runs.json ;; esac ;;\n'
                   f'  "run show") cat {self.data}/show/$3.json ;;\n'
+                  f'  "note coord-watchdog") [ -e {self.data}/note-down ] && exit 1 ;;\n'
                   'esac\nexit 0\n')
         write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
         self.audit_out = self.tmp / "audit.json"
@@ -1073,7 +1074,7 @@ class DailyTest(unittest.TestCase):
             self.audit([self.finding("filelock", "GHSA-a")])
             self.run_check(extra={"CW_STATE_DIR": str(self.tmp / f"m{n}")})
             state = json.loads((self.tmp / f"m{n}" / "daily.json").read_text())
-            self.assertEqual({"retry_at": T0 + 3600}, state["harness_problems"], n)
+            self.assertEqual({"first": T0 - 86400, "retry_at": T0 + 3600}, state["harness_problems"], n)
             self.assertIn("lock_audit", state)
         self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
         self.run_check()
@@ -1092,7 +1093,7 @@ class DailyTest(unittest.TestCase):
         (self.data / "runs-down").touch()
         self.run_check(extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
         state = json.loads((self.tmp / "state" / "daily.json").read_text())
-        self.assertEqual({"retry_at": T0 + 3600}, state["harness_problems"])
+        self.assertEqual({"first": T0 - 86400, "retry_at": T0 + 3600}, state["harness_problems"])
         (self.data / "runs-down").unlink()
         self.calls.unlink()
         self.run_check(now=T0 + 600, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
@@ -1219,6 +1220,39 @@ class DailyTest(unittest.TestCase):
         self.assertIn("GHSA-a", self.calls.read_text())
         self.assertNotIn("retry_at", json.loads((self.tmp / "state" / "daily.json").read_text())["lock_audit"])
 
+    def test_rejected_work_note_is_retried_and_nothing_is_lost(self):
+        extra = {"CW_PROBLEMS_INTERVAL_MIN": "1440"}
+        self.reports([("r1", [("a1", T0 - 23 * 3600, self.report("x failed"))])])
+        self.audit([self.finding("filelock", "GHSA-a")])
+        (self.data / "note-down").touch()
+        self.run_check(extra=extra)
+        state = json.loads((self.tmp / "state" / "daily.json").read_text())
+        self.assertEqual({"retry_at": T0 + 3600}, state["lock_audit"])
+        self.assertEqual({"first": T0 - 86400, "retry_at": T0 + 3600}, state["harness_problems"])
+        (self.data / "note-down").unlink()
+        self.calls.unlink()
+        self.run_check(now=T0 + 3700, extra=extra)  # the report 23 h before the first run is still read
+        body = self.calls.read_text()
+        self.assertIn("1x x failed", body)
+        self.assertIn("GHSA-a", body)
+
+    def test_attempt_without_id_or_text_report_keeps_the_cursor(self):
+        for n, att in enumerate(({"attempt_id": "", "finished_at": cw.iso_utc(T0 - 60), "report": "x"},
+                                 {"attempt_id": "a1", "finished_at": cw.iso_utc(T0 - 60), "report": False})):
+            (self.data / "runs.json").write_text(json.dumps({"runs": [
+                {"name": "r1", "last_attempt": {"attempt_id": "a1", "finished_at": cw.iso_utc(T0 - 60)}}]}))
+            (self.data / "show" / "r1.json").write_text(json.dumps({"attempts": [att]}))
+            self.run_check(extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0", "CW_STATE_DIR": str(self.tmp / f"i{n}")})
+            state = json.loads((self.tmp / f"i{n}" / "daily.json").read_text())["harness_problems"]
+            self.assertEqual({"first", "retry_at"}, set(state), n)
+
+    def test_daily_subcommand_refuses_another_host(self):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, dict(self.env, CW_HOST="atlas")), redirect_stdout(io.StringIO()), \
+                mock.patch("sys.stderr", err):
+            self.assertEqual(1, cw.main(["daily"]))
+        self.assertFalse((self.tmp / "audit.args").exists())
+
     def test_fix_label_names_advisories_without_a_fix(self):
         self.audit([self.finding("chrono", "RUSTSEC-1", fixed="-"), self.finding("chrono", "RUSTSEC-2", fixed="2.0")])
         self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
@@ -1234,6 +1268,11 @@ class DailyTest(unittest.TestCase):
         body = self.calls.read_text()
         self.assertIn("Lock-Audit unvollständig", body)
         self.assertIn("timed out", body)
+        state = json.loads((self.tmp / "state" / "daily.json").read_text())["lock_audit"]
+        self.assertEqual(T0 + 86400 + 3600, state["retry_at"])  # retried in an hour, reported once
+        self.calls.unlink()
+        self.run_check(now=T0 + 86400 + 3700, extra=extra)
+        self.assertEqual([], self.notes())
         # the known finding survived the failed run: it is not reported as new again
         self.calls.unlink()
         self.audit([self.finding("filelock", "GHSA-a")])

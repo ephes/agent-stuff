@@ -82,8 +82,8 @@ allows nothing and stderr (`notes` in JSON) names it.
 `tools/vault-migration` of ops-control is excluded because it belongs to the password migration)
 with this allowlist, and sends one line per package version with a new advisory (`Lock-Audit: neue
 Sicherheitsbefunde`, a note on the work-app item `coord-watchdog`, no herdr popup). A finding
-already reported is not reported again while it stays; an error is reported as "Lock-Audit
-unvollständig" and keeps the known findings.
+already reported is not reported again while it stays; an error is reported once as "Lock-Audit
+unvollständig", keeps the known findings and is retried every hour.
 
 ## Tests
 
