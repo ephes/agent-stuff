@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A caller that already waits follows the per-host config file (owner 2026-12-09, after a caller
+  still waited with three slots once the Studio had five): before each retry it looks at the file
+  (one `stat`) and reads it again when it changed, so a raised `slots` or `max_load` admits it
+  without a restart. Values from an option or the environment stay as they are. A file that cannot
+  be used at that moment gives one warning per version and the waiter keeps its values (it is
+  never ended by it); a removed file gives the defaults. Lowering the count: a slot above the new
+  count that a command admitted before still holds is handed to nobody, but counts while held:
+  the closed load gate does not see an idle pool, `--exclusive` waits for it and holds it too, and
+  `--status` lists it (`--json`: `"above": true`, counted in `held`). A nested call reuses such a
+  slot of its outer command. Callers that were waiting when this was installed keep the old code.
+  The config file is now read only when it is a regular file of at most 64 KiB (a FIFO in its
+  place blocked the read). Anything else is treated like an unreadable file: a caller that starts
+  warns and uses the defaults, a caller that already waits warns and keeps its current values.
 - End of a command in the admission log (owner 2026-12-09: watch how the heavy runs develop; the
   log knew when a command got its slot, not how long it kept it). For an admission a second
   detached process, started beside the writer of the admission's line, waits until the command's
