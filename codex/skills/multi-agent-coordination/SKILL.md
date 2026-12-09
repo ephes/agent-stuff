@@ -96,7 +96,7 @@ cutover**. **From the cutover** the same roles work like this:
   `automerge.sh`, **Quota pacing**) handles one finished job without repo
   overlap with other clerks: `git fetch <clone> codex-q/<job>` into a fresh
   worktree from `origin/<integration branch>` (main, or develop where AGENTS.md
-  says so), rebase, the gates Codex could not run, the cross-family review
+  says so), rebase, the gate (blocked checks included), the cross-family review
   gate (`claude-review-loop`) until clean, merge locally, push ONLY the
   integration branch, verify with `git ls-remote`, deploy (A-class,
   **Decision classes**), update the ledger, and append `<job>\t<repo>\t<merge
@@ -564,6 +564,20 @@ Every brief states the item slug, goal, acceptance criteria, and:
   pull, checkout, restore, commit or rm there (they may hold uncommitted owner
   work); `git fetch` and `worktree add` from there are fine. The opt-in hook
   `tools/guard-projects` enforces this.
+- **Test budget** (owner 2026-12-09: too many heavy test runs; workers run
+  only the tests of the code a change affects, before the merge too): a brief
+  asks for the static checks and the affected tests, and for the same as the
+  gate before the merge, on the tree that gets pushed, by whoever integrates
+  it. Say in the brief who that is: the worker when it merges itself,
+  otherwise the clerk or your own gate. Never ask for a suite run per commit,
+  per review round or per slice. Beyond the affected tests a whole suite runs
+  only where a brief names that run (or the effect of a change cannot be
+  narrowed): name one before a release, after a batch of merges in a repo, or
+  when a failure suggests a wider break. Name it by telling the worker to run
+  it, with the suite, the test directory or the command; "run the full gates"
+  asks for the gate before the merge and no more. One per repo and day is
+  plenty. The rule is in `coordination/rules/common.md` ("Test budget");
+  agent-run appends it to every worker brief.
 - **Scratch**: a unique `mktemp -d` directory per worker, and a fresh
   `mktemp -d` run directory for every review round. Shared scratch paths
   (including a shared session scratchpad) get overwritten by other workers.
@@ -626,10 +640,13 @@ Every brief states the item slug, goal, acceptance criteria, and:
   `galaxy.yml`), feature branches never bump the version or add a changelog
   version header; write entries under "Unreleased". The merge agent assigns
   the version at merge time, above origin's latest.
-- **Concurrent pushes**: before merging, fetch; if origin moved, rebase and
-  rerun the tests. When the rebase changed the reviewed code (a conflict
-  resolution), rerun every applicable gate (lint, type checks, tests, the
-  repository's own gates) and re-review that delta before the push.
+- **Concurrent pushes**: before merging, fetch; if origin moved, rebase. The
+  gate belongs on that rebased tree, and the push follows it at once. If
+  origin moves again during the gate, rebase and run it again, unless the
+  incoming commits cannot affect it (for example prose that no check or test
+  reads). When the rebase changed the reviewed code (a conflict resolution),
+  re-review that delta first and then run the gate again before the push.
+  The full rule: `coordination/rules/common.md` ("Test budget").
 - **Linux-only code**: tests behind `cfg(target_os = "linux")` or Linux-only
   trait impls (e.g. a `System` implementation) neither build nor run on
   macOS. Run them in a Linux container before merging from macOS.

@@ -285,10 +285,44 @@ class RunTests(Base):
                                          "claude", Path("/ws"), Path("/logs"))
             self.assertIn("`heavy-slot -- <command>`", brief)
             self.assertIn("`heavy-slot --exclusive -- <command>`", brief)
+            # Owner 2026-12-09 (too many heavy test runs): the budget reaches every Claude worker.
+            self.assertIn("`heavy-slot -- timeout 3600 <command>`", brief)
         codex = launch.compose_brief({"name": "x", "kind": "worker", "brief": "B"}, "codex",
                                      Path("/ws"), Path("/logs"))
         self.assertNotIn(launch.LOAD_NOTE, codex)  # Codex has the rule in codex-common.md
         self.assertIn("heavy-slot --exclusive", codex)
+        self.assertIn("- Test budget (owner 2026-12-09", codex)
+        # What affected tests are, what runs when, what the gate before the merge is, what "the gates"
+        # in a brief means and how simulator, GUI and browser suites start read the same
+        # wherever a worker meets them (rules file, Codex rules, Claude brief): restatements in other
+        # words kept contradicting each other in a detail.
+        shared = (
+            "Affected tests are the test files of the code you touched, of the code that uses what you "
+            "changed, and the test files you edited; they stay affected tests where they add up to a whole "
+            "directory or most of a suite.",
+            "While you implement, between review rounds and before the merge, run the static checks (lint, "
+            "types) and the affected tests and nothing beyond them.",
+            "A whole suite, a whole test directory or a gate chain that contains one runs only when your "
+            "brief names that run, or once before the merge when the effect of your change cannot be "
+            "narrowed (shared test fixtures or conftest, the configuration of the test runner or the build, "
+            "dependency versions): then the suite that depends on what you changed.",
+            "The gate before the merge: the static checks, the affected tests of the whole change and, where "
+            "the effect cannot be narrowed, that suite must have run green on the tree that gets pushed.",
+            # A brief queued before this rule, or written from habit, says "run the full gates".
+            "A brief names a whole-suite run only by telling you to run it and naming the suite, the test "
+            "directory or the command; \"the gates\", \"the full gates\" or \"the repo's local gates\" mean this "
+            "gate.",
+            # The lane of one only works when every worker knows it.
+            "Simulator, GUI and browser suites (`xcodebuild test`, Qt or Playwright end-to-end runs) fill a host "
+            "on their own: one per host at a time. Start the whole heavy step that contains one (the suite, or "
+            "the gate chain it belongs to) through a lane of one and then a normal slot: `heavy-slot --dir "
+            "~/.cache/heavy-slot/gui --slots 1 --max-load 0 -- heavy-slot -- <command>`. Only from outside any "
+            "slot: inside a command that already holds a slot the same line waits for a second slot while it "
+            "keeps the first.",
+        )
+        for sentence in shared:
+            for text in (brief, codex, rules.read("rules", "common.md")):
+                self.assertIn(sentence, text)
 
     def test_late_start_answer_never_launches(self):
         self.st.launch = False

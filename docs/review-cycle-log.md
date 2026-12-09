@@ -2,6 +2,43 @@
 
 Status: active log
 
+## 2026-12-09 — A suite run per review round filled both hosts: test budget, affected tests only
+
+- Expected: a slice costs about one full gate run, and studio and atlas stay
+  usable while many workers run.
+- Actual: 2026-12-07 to 09 the worker sessions on both hosts started 389
+  suite-level runs in 133 sessions, three quarters of them in sessions with
+  three or more. The rules asked for it: gates before the review, "after
+  every material fix" and again after the rebase, and the clerk ran them
+  before and after its own review. Reviewers started 718 test commands in 238
+  review sessions outside any slot, each in a throwaway copy with a cold
+  dependency install, whole test directories and an end-to-end run among
+  them. 19 slotted runs ended at a `timeout` placed around heavy-slot after
+  they had waited in the queue. On 2026-12-09 15 to 19 runs waited for a slot,
+  some for two hours, and the Studio's load reached 120 to 360.
+- Impact: the owner on 2026-12-09: "das sind wohl immer noch zu viele".
+  Workers waited instead of working, CPU time was spent on runs that told
+  nobody anything new, and the Studio was too slow for attended work.
+- Fix: a test budget in every rules file, template and worker brief. Workers
+  and clerks run the static checks and the tests of the code a change affects
+  and nothing beyond them: while implementing, between review rounds and as
+  the gate before the merge, on the tree that gets pushed (owner: before the
+  merge too, not all tests). A whole suite runs only when a brief names that
+  run, or once before the merge when the effect of a change cannot be
+  narrowed; no second run on the same tree; time limits inside the slot; one
+  simulator, GUI or browser suite per host at a time. Reviewers settle a
+  finding with a focused test under a two-minute limit and never start a
+  suite. Measurement and decisions: ops-meta
+  `reviews/heavy-tests-20261209.md`.
+- Status: resolved (rules in force since 2026-12-09; the report holds the
+  baseline to compare against).
+
+Promotion: promoted - `coordination/rules` (`common.md` "Test budget",
+`claude-common.md`, `codex-common.md`), `coordination/templates` (clerk,
+merge, implement, round), the agent-run brief note, `cross-agent-review-cycle`,
+`multi-agent-coordination`, and the reviewer guidance shared by the three
+review-loop harnesses
+
 ## 2026-12-09 — Parked slices let the Codex quota expire: review until clean, never park
 
 - Expected: a slice whose review does not come back clean keeps converging

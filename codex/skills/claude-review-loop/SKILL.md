@@ -375,8 +375,9 @@ are not allowed. Separate harness invocations may run concurrently.
    every later round to that baseline plus the repair delta rather than
    re-auditing the whole slice - `--record-baseline` and `--baseline-ref`
    enforce that scope in the bundle instead of asking the reviewer to honor it.
-   Re-run the caller's required checks after every material fix, then start the
-   next review from a fresh `--run-dir`.
+   After a fix, run the static checks and the affected tests of the repair,
+   then start the next review from a fresh `--run-dir`. A suite run is no part
+   of a round (agent-stuff `coordination/rules/common.md`, "Test budget").
 
    Pass `--slice-id` and the harness computes two non-convergence signals and
    exits `4` when either fires: the same required finding survived two

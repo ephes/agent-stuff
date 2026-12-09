@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The reviewer's instructions bound what it runs in its copy (owner 2026-12-09: too many heavy
+  test runs; 2026-12-07 to 09 reviewers started 718 test commands in 238 review sessions, none
+  through a slot, among them whole test directories and an end-to-end run): at most the test files
+  a finding is about, no parallel workers, two minutes per run (`timeout -k 10 110`, so a process
+  that ignores the first signal is killed); never a suite, a test directory or
+  an end-to-end, GUI, browser or simulator run. Testing the change stays the caller's job. The
+  text is the shared `REVIEWER_GUIDANCE` of claude-review-loop, so the Claude and Pi reviewers get
+  it too.
+
 - A blocked gate (quota guard refusal, two failed attempts) no longer says "stop and report, do
   not substitute another reviewer". The harness still never substitutes; the driver follows
   `cross-agent-review-cycle`, **Review Until Clean**: the alternative reviewer the brief or

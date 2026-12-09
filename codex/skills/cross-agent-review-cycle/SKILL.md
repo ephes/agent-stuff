@@ -299,9 +299,10 @@ The loop:
    item. Every rejection and deferral carries a written rationale in the review
    summary. A Critical the worker accepts as real is always fixed in the slice,
    never deferred.
-2. After any fix, run a fresh re-review of the repair delta, each round in its
-   own new `mktemp -d` run directory. The commit gate cannot be satisfied
-   without it.
+2. After any fix, run the static checks and the affected tests of the repair
+   (agent-stuff `coordination/rules/common.md`, "Test budget"), then a fresh
+   re-review of the repair delta, each round in its own new `mktemp -d` run
+   directory. The commit gate cannot be satisfied without it.
 3. Repeat until the last round is clean. There is no round cap; a round count
    never ends the loop.
 4. When the loop does not converge - round 4 or a later round is still not
@@ -461,11 +462,13 @@ correctly and it hung only at exit.
 - The working tree is the evidence, not the report. Adjudicate a missing report
   by inspecting what is actually on disk.
 - A missing report means the slice is unverified, not that it is finished and
-  not that it is empty. Read the diff yourself and re-run the verification
-  before the review gate, then use a fresh bounded session only for whatever is
-  genuinely missing.
+  not that it is empty. Read the diff yourself and run the static checks and
+  the affected tests before the review gate, then use a fresh bounded session
+  only for whatever is genuinely missing.
 - Independently re-run the implementer's claimed verification even when a report
-  does arrive. Reports of green suites have proven wrong in practice.
+  does arrive. Reports of green suites have proven wrong in practice. That
+  re-run is the gate of the integrated state (the static checks and the
+  affected tests of the whole change), not a suite and not once per round.
 - Verify a claimed edit in the code, not in the report. A worker reported making
   a parameter required while the saved signature still had it optional, and the
   claim survived into the review prompt.

@@ -284,6 +284,16 @@ class TestReviewCopy(unittest.TestCase):
         self.assertEqual(self.read("keep.py", copy.path), "KEEP = 1\n")
 
 
+class TestReviewerGuidance(unittest.TestCase):
+    def test_guidance_bounds_what_the_reviewer_runs(self):
+        # Owner 2026-12-09 (too many heavy test runs): a reviewer settles a
+        # finding with a focused, time-limited test; a suite is never the reviewer's to run.
+        text = workspace.REVIEWER_GUIDANCE
+        for phrase in ("Never start a whole suite", "a whole test directory",
+                       "no `-n`", "`timeout -k 10 110 <command>`"):
+            self.assertIn(phrase, text)
+
+
 class TestTerminateAsInterrupt(unittest.TestCase):
     def test_sigterm_raises_keyboard_interrupt_and_handlers_are_restored(self):
         before = signal.getsignal(signal.SIGTERM)

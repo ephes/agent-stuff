@@ -48,7 +48,8 @@ chezmoi symlinks.
 ## CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs only on manual dispatch
-(`workflow_dispatch`), with no secrets; the local suites are the gate:
+(`workflow_dispatch`), with no secrets; the local checks are the gate. The
+workflow runs:
 
 - the hermetic unittest suites of `claude-review-loop`, `codex-review-loop`,
   `pi-review-loop`, `tools/workspace-gc`, `tools/guard-projects`, `tools/codex-quota-guard`,
@@ -58,6 +59,26 @@ GitHub Actions (`.github/workflows/ci.yml`) runs only on manual dispatch
 - `.github/scripts/check_skill_frontmatter.py`: every `*/skills/*/SKILL.md`
   has YAML frontmatter whose `name` matches its directory and a non-empty
   `description` (needs PyYAML).
+
+Before a push the test budget decides what runs
+(`coordination/rules/common.md`, "Test budget"): the checks that look at the
+repository as a whole, and the test files of the code the change affects. A
+whole suite runs when a brief names it or when the effect of a change cannot
+be narrowed.
+
+- Before every push, because any change can trip them (a few seconds
+  together): `.github/scripts/check_skill_frontmatter.py` (every `SKILL.md`),
+  the `tools/model-floor` suite (every tracked file) and `coordination/tests`
+  (the rules and templates, and a secret check over every tracked file).
+- The affected test files: those of the touched code, of the code that uses
+  it, and the edited test files. Two examples: a change to
+  `tools/agent-run/agent_run/launch.py` affects `tests.test_agent_run` and
+  `tests.test_relay`, which both start runs through it
+  (`cd tools/agent-run && ../heavy-slot/bin/heavy-slot -- python3.14 -m unittest tests.test_agent_run tests.test_relay`:
+  about a minute and a half, and every run over about a minute goes through heavy-slot);
+  code the three review skills share (`claude_review_loop/bundle.py`,
+  `ledger.py`, `lock.py`, `redact.py`, `workspace.py`) affects the test files
+  of every skill that uses it.
 
 Run a suite locally the same way, e.g.
 `cd tools/workspace-gc && python3.14 -m unittest discover -s tests -t .` (the
@@ -69,13 +90,14 @@ importing the harness they select the newest working `python3.1x` on PATH
 
 The `tools/model-floor` suite fails when an OpenAI model id below GPT-6.2
 appears outside history in this repository's tracked (and new, not ignored)
-files; run it with the other suites before every push.
+files; it reads every tracked file, so it runs before every push.
 
-`coordination/tests` (`cd coordination && python3 -m unittest discover -s tests -t .`) is part
-of the gate too: it runs the secret check (the same module as `agent-run check-secrets`) over
+`coordination/tests` (`cd coordination && python3 -m unittest discover -s tests -t .`) runs
+before every push too: it runs the secret check (the same module as `agent-run check-secrets`) over
 every file in `coordination/`, scans every tracked file of the repo (no finding outside a `tests/`
 directory, no Telegram bot token anywhere) and fails on an expired campaign add-on. `tools/agent-run` runs its
-suite (about 2 minutes, real processes and local git remotes) the same way as the other tools.
+suite (about 2 minutes, real processes and local git remotes) the same way as the other tools, through
+`heavy-slot --` like every run over about a minute.
 
 The synthetic tmux sampler suite runs explicitly with
 `cd codex/skills/tmux-transient-ui-verify && python3.14 -m unittest discover -s tests`.
