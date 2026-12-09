@@ -359,7 +359,8 @@ class ReviewRoundOneTest(Base):
         for doc in ({"lockfileVersion": 1, "dependencies": {}}, {"lockfileVersion": 1, "packages": {}},
                     {"lockfileVersion": 4, "packages": {}}, {"lockfileVersion": 3},
                     {"lockfileVersion": 3, "packages": {"node_modules/demo": None}},
-                    {"lockfileVersion": 3, "packages": {"node_modules/demo": {"resolved": "x"}}}):
+                    {"lockfileVersion": 3, "packages": {"node_modules/demo": {"resolved": "x"}}},
+                    {"lockfileVersion": 3, "packages": {"node_modules/demo": {"link": "false"}}}):
             with self.assertRaises(lock_audit.AuditError, msg=doc):
                 lock_audit.parse_npm(json.dumps(doc), "p")
         scoped = {"lockfileVersion": 3, "packages": {"node_modules/@some-node_modules/pkg": {

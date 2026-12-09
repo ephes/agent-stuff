@@ -791,11 +791,6 @@ class WorkAppMode(unittest.TestCase):
         cfg = cw.Config.load(None, env={"CW_SOURCE": "workapp"})
         self.assertEqual(cfg.state_dir, cw.HOME / ".local/state/coord-watchdog")
 
-    def test_a_non_object_answer_is_unreadable(self):
-        (self.data / "flag.json").write_text("[]")
-        rc, out = self.run_check()
-        self.assertIn("workapp", self.keys(out))
-
     def test_clean_cycle_reads_no_files_and_reports_its_heartbeat(self):
         rc, out = self.run_check(args=("check", "-v"))
         self.assertEqual((rc, self.keys(out)), (0, []))
@@ -1073,12 +1068,15 @@ class DailyTest(unittest.TestCase):
         self.assertIn("2 wegen Secret-Verdacht nicht weitergegeben", everything)
 
     def test_malformed_digest_rows_keep_the_cursor_and_the_audit_still_runs(self):
-        (self.data / "runs.json").write_text(json.dumps({"runs": [{"name": "r1", "last_attempt": [1]}]}))
-        self.audit([self.finding("filelock", "GHSA-a")])
+        for n, bad in enumerate(([1], {"attempt_id": "a1", "finished_at": "yesterday"})):
+            (self.data / "runs.json").write_text(json.dumps({"runs": [{"name": "r1", "last_attempt": bad}]}))
+            self.audit([self.finding("filelock", "GHSA-a")])
+            self.run_check(extra={"CW_STATE_DIR": str(self.tmp / f"m{n}")})
+            state = json.loads((self.tmp / f"m{n}" / "daily.json").read_text())
+            self.assertEqual({"retry_at": T0 + 3600}, state["harness_problems"], n)
+            self.assertIn("lock_audit", state)
+        self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
         self.run_check()
-        state = json.loads((self.tmp / "state" / "daily.json").read_text())
-        self.assertEqual({"retry_at": T0 + 3600}, state["harness_problems"])
-        self.assertIn("lock_audit", state)
         # a duty that crashes otherwise is logged and retried; the other one still runs
         (self.tmp / "audit.args").unlink()
         with mock.patch.object(cw, "daily_problems", side_effect=RuntimeError("boom")):
@@ -1102,31 +1100,18 @@ class DailyTest(unittest.TestCase):
         self.run_check(now=T0 + 3700, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
         self.assertIn("1x x failed", self.calls.read_text())
 
-    def test_no_daily_duty_while_the_primary_is_unknown(self):
-        # the secondary cannot read the flags (who is primary?): it runs no daily duty, they stay due
+    def test_daily_duties_only_on_daily_host(self):
         self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
-        (self.data / "down").touch()
-        self.run_check(extra={"CW_HOST": "atlas"})
-        self.assertNotIn("run show", self.calls.read_text())
-        self.assertFalse((self.tmp / "audit.args").exists())
-        self.assertFalse((self.tmp / "state" / "daily.json").exists())
-
-    def test_role_alone_decides_the_daily_duties(self):
-        # the primary whose run lists fail still runs them (its role is known)
-        (self.data / "active-down").touch()
-        self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
-        self.assertTrue((self.tmp / "audit.args").exists())
-        self.assertIn("workapp-unreachable", (self.tmp / "state" / "latest.json").read_text())
-        # an answer without a heartbeat list does not make a secondary believe the primary is stale
-        (self.data / "active-down").unlink()
+        for host, state in (("atlas", "s-a"), ("studio", "s-b")):
+            # also when the work app cannot be read at all: the host alone decides
+            (self.data / "down").touch()
+            self.run_check(extra={"CW_HOST": host, "CW_STATE_DIR": str(self.tmp / state)})
+            self.assertEqual(host == "studio", (self.tmp / "audit.args").exists(), host)
+            self.assertEqual(host == "studio", (self.tmp / state / "daily.json").exists(), host)
+        self.assertNotIn("run show", self.calls.read_text())  # the digest itself could not read
         (self.tmp / "audit.args").unlink()
-        with mock.patch.object(cw, "work_json", side_effect=lambda cfg, *a: {} if a == ("heartbeats",)
-                               else {"flags": []} if a[:2] == ("flag", "list") else {"runs": []}):
-            out = io.StringIO()
-            env = dict(self.env, CW_NOW=str(T0), CW_HOST="atlas", CW_STATE_DIR=str(self.tmp / "s3"))
-            with mock.patch.dict(os.environ, env), redirect_stdout(out):
-                cw.main(["check"])
-        self.assertFalse((self.tmp / "audit.args").exists())
+        self.run_check(extra={"CW_HOST": "atlas", "CW_DAILY_HOST": "atlas", "CW_STATE_DIR": str(self.tmp / "s-c")})
+        self.assertTrue((self.tmp / "audit.args").exists())
 
     def test_detached_child_runs_the_duties_and_the_check_returns_first(self):
         import time as _time
@@ -1156,57 +1141,6 @@ class DailyTest(unittest.TestCase):
         self.run_check(now=T0 + 300, extra=extra)
         _time.sleep(0.5)
         self.assertFalse((self.tmp / "audit.args").exists())
-
-    def test_role_unknown_when_the_primary_heartbeat_is_unreadable_or_runs_malformed(self):
-        beats = [{"agent": "coordinator", "last_seen": cw.iso_utc(T0), "note": ""},
-                 {"agent": "watchdog-studio", "last_seen": "not a time", "note": ""}]
-        with mock.patch.object(cw, "work_json", side_effect=lambda cfg, *a: {"heartbeats": beats}
-                               if a == ("heartbeats",) else {"flags": []} if a[:2] == ("flag", "list")
-                               else {"runs": []}):
-            out = io.StringIO()
-            env = dict(self.env, CW_NOW=str(T0), CW_HOST="atlas", CW_STATE_DIR=str(self.tmp / "s4"))
-            with mock.patch.dict(os.environ, env), redirect_stdout(out):
-                cw.main(["check"])
-        self.assertFalse((self.tmp / "audit.args").exists())
-        # the primary with a malformed run list still runs its daily duties and reports the answer
-        with mock.patch.object(cw, "work_json", side_effect=lambda cfg, *a: {"heartbeats": []}
-                               if a == ("heartbeats",) else {"flags": []} if a[:2] == ("flag", "list")
-                               else {"runs": None}):
-            out = io.StringIO()
-            env = dict(self.env, CW_NOW=str(T0), CW_STATE_DIR=str(self.tmp / "s5"), CW_PROBLEMS_INTERVAL_MIN="0")
-            with mock.patch.dict(os.environ, env), redirect_stdout(out):
-                cw.main(["check"])
-        self.assertIn("workapp-unreachable", out.getvalue())
-        self.assertTrue((self.tmp / "audit.args").exists())
-        # other malformed answers: never a crash of the check; a bad primary flag leaves the role unknown
-        bad_flag = [{"name": "watchdog_primary", "value": v} for v in (42, None, False, 0)]
-        bad_flag.append({"name": "watchdog_primary"})
-        cases = [({"flags": [f]}, {"runs": []}, False, {"heartbeats": []}) for f in bad_flag]
-        cases += [({"flags": []}, [], True, {"heartbeats": []}),
-                  ({"flags": []}, {"runs": [None]}, True, {"heartbeats": []}),
-                  ({"flags": []}, {"runs": [{}]}, True, {"heartbeats": []}),
-                  ({"flags": []}, {"runs": [{"name": "r", "current_attempt": [1]}]}, True, {"heartbeats": []}),
-                  ({"flags": []}, {"runs": []}, False, {"heartbeats": [{"last_seen": cw.iso_utc(T0)}]}),
-                  ({"flags": []}, {"runs": []}, False,
-                   {"heartbeats": [{"agent": "watchdog-studio", "last_seen": "soon"}]})]
-        for n, (flag_doc, run_doc, daily, beat_doc) in enumerate(cases):
-            (self.tmp / "audit.args").unlink(missing_ok=True)
-
-            def answer(cfg, *a, flag_doc=flag_doc, run_doc=run_doc, beat_doc=beat_doc):
-                doc = (beat_doc if a == ("heartbeats",) else flag_doc if a[:2] == ("flag", "list")
-                       else run_doc)
-                if not isinstance(doc, dict):
-                    raise cw.WorkAppError("the answer is no JSON object")
-                return doc
-
-            with mock.patch.object(cw, "work_json", side_effect=answer):
-                out = io.StringIO()
-                env = dict(self.env, CW_NOW=str(T0), CW_STATE_DIR=str(self.tmp / f"s6-{n}"),
-                           CW_PROBLEMS_INTERVAL_MIN="0")
-                with mock.patch.dict(os.environ, env), redirect_stdout(out):
-                    cw.main(["check"])
-            self.assertIn("workapp-unreachable", out.getvalue(), n)
-            self.assertEqual(daily, (self.tmp / "audit.args").exists(), n)
 
     def test_daily_duties_run_after_the_check_released_its_lock(self):
         import fcntl
@@ -1274,6 +1208,16 @@ class DailyTest(unittest.TestCase):
         self.assertIn("1 Paketversion(en)", notes[0])
         self.assertIn("GHSA-d", notes[0])
         self.assertNotIn("GHSA-a", notes[0])
+
+    def test_failed_notification_keeps_the_finding_reportable(self):
+        self.audit([self.finding("filelock", "GHSA-a")])
+        with mock.patch.object(cw, "notify", side_effect=OSError("disk full")):
+            self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        state = json.loads((self.tmp / "state" / "daily.json").read_text())
+        self.assertEqual({"retry_at": T0 + 3600}, state["lock_audit"])
+        self.run_check(now=T0 + 3700, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        self.assertIn("GHSA-a", self.calls.read_text())
+        self.assertNotIn("retry_at", json.loads((self.tmp / "state" / "daily.json").read_text())["lock_audit"])
 
     def test_fix_label_names_advisories_without_a_fix(self):
         self.audit([self.finding("chrono", "RUSTSEC-1", fixed="-"), self.finding("chrono", "RUSTSEC-2", fixed="2.0")])

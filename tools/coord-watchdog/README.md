@@ -160,20 +160,17 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
 
 ## Daily duties
 
-After the check has released its lock and saved its state (not with `--dry-run`, not on a
-secondary instance while the primary is fresh, and not while the work app cannot say who is
-primary; they stay due then) a cycle runs two jobs once a day each, under their own lock
-`daily.lock` and with their own state `daily.json`, in a detached child (`coord-watchdog daily`,
-output in `daily.log`; `DAILY_DETACH=0` runs them inline), so the check process ends at once and a
-slow audit never makes launchd skip an interval (a child that finds `daily.lock` held does
-nothing). The role comes from the flags and heartbeats alone: a failing run list does not stop
-the primary's daily duties, and any malformed flag or heartbeat answer (a `watchdog_primary` that
-is no host name, a heartbeat without agent or readable time) counts as an unreadable work app and
-leaves them due. A malformed run row is reported as `workapp-unreachable` instead of ending the
-check; one daily duty that fails is logged and retried an hour later without stopping the other (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
-disables one). Both report only what is new, through stage (c) without the herdr popup (a digest is
-no interruption): `notifications.log` and notes on `NOTIFY_WORK_ITEM`, split into several notes
-when long.
+After the check has released its lock and saved its state (not with `--dry-run`) a cycle on
+`DAILY_HOST` (studio; one fixed host, so no duty runs twice and no work-app answer decides who runs
+them) runs two jobs once a day each (`PROBLEMS_INTERVAL_MIN`, `LOCK_AUDIT_INTERVAL_MIN`; `0`
+disables one), under their own lock `daily.lock` and with their own state `daily.json`, in a
+detached child (`coord-watchdog daily`, output in `daily.log`; `DAILY_DETACH=0` runs them inline),
+so the check process ends at once and a slow audit never makes launchd skip an interval (a child
+that finds `daily.lock` held does nothing). A duty that fails in any way (an unreadable or
+malformed work-app answer, a failed notification) keeps its previous state (cursor, known
+findings), is logged and is due again an hour later; the other duty still runs. Both report only
+what is new, through stage (c) without the herdr popup (a digest is no interruption):
+`notifications.log` and notes on `NOTIFY_WORK_ITEM`, split into several notes when long.
 
 - **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
   problem`; the runner puts them into the report under `## Runner: harness problems`. The job
@@ -239,6 +236,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `ATLAS_SSH` | `ssh -o BatchMode=yes -o ConnectTimeout=10 atlas` | command that reaches atlas for `atlas-run.sh` workers (`bash -s` is appended) |
 | `ATLAS_COORD_DIR` | `COORD_DIR` | coordination directory on atlas (`atlas-run.sh` uses the same path on both hosts) |
 | `ATLAS_TIMEOUT_SEC` | 60 | limit of that ssh call |
+| `DAILY_HOST` | `studio` | the only host whose cycles run the daily duties |
 | `PROBLEMS_INTERVAL_MIN` | 1440 | harness-problem summary every so often (work-app mode); 0 disables |
 | `PROBLEMS_LOOKBACK_DAYS` | 7 | how far back a late report is still read |
 | `LOCK_AUDIT_INTERVAL_MIN` | 1440 | lock audit every so often; 0 disables |

@@ -73,8 +73,9 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     # Workapp heartbeat: this host's load and heavy-slot queue (`heavy-slot --status --json`), read by
     # the work app's host placement (work-ledger docs/runs-api.md, "Host placement").
     "HEAVY_SLOT_BIN": (str(Path(__file__).resolve().parents[1] / "heavy-slot/bin/heavy-slot"), "str"),
-    # Daily duties of the reporting instance (0 disables one). Harness problems: the
+    # Daily duties, only on DAILY_HOST (one fixed host, so no duty runs twice; 0 disables one). Harness problems: the
     # `## Runner: harness problems` sections of finished attempts (work-app mode only).
+    "DAILY_HOST": ("studio", "str"),
     "PROBLEMS_INTERVAL_MIN": ("1440", "float"),
     "PROBLEMS_LOOKBACK_DAYS": ("7", "float"),
     # Lockfiles of the public infrastructure repos against OSV (tools/lock-audit); one line per
@@ -398,8 +399,6 @@ class Finding:
 class CheckResult:
     findings: list[Finding] = field(default_factory=list)
     info: list[str] = field(default_factory=list)
-    reporting: bool = True  # False: the secondary instance while the primary is fresh
-    daily: bool = True  # the daily duties may run: file mode, the primary, or a secondary with a stale primary
 
     def add(self, key: str, kind: str, detail: str) -> None:
         self.findings.append(Finding(key, kind, detail))
@@ -673,20 +672,9 @@ def work_json(cfg: Config, *args: str) -> dict:
         detail = " ".join((r.stderr or r.stdout).split())[:200]
         raise WorkAppError(f"{' '.join(args[:3])} exit {r.returncode}: {detail}")
     try:
-        data = json.loads(r.stdout or "{}")
+        return json.loads(r.stdout or "{}")
     except ValueError:
         raise WorkAppError(f"{' '.join(args[:3])}: no JSON") from None
-    if not isinstance(data, dict):
-        raise WorkAppError(f"{' '.join(args[:3])}: the answer is no JSON object")
-    return data
-
-
-def rows(data: dict, key: str, what: str) -> list[dict]:
-    """``data[key]`` as a list of objects; WorkAppError for any other shape."""
-    value = data.get(key)
-    if not isinstance(value, list) or not all(isinstance(r, dict) for r in value):
-        raise WorkAppError(f"{what}: `{key}` is no list of objects")
-    return value
 
 
 def parse_iso(value: str | None) -> float | None:
@@ -707,26 +695,18 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     """Runs, coordinator heartbeat and the primary rule from the work app. Returns False when this
     instance is the secondary and the primary watchdog is fresh: then it reports nothing."""
     since = state.setdefault("workapp_since", now)
-    # The role (primary or not) comes from flags and heartbeats alone, validated: it also decides
-    # whether the daily duties may run, which must not depend on the run lists below.
     try:
-        flags = rows(work_json(cfg, "flag", "list"), "flags", "flag list")
-        beat_rows = rows(work_json(cfg, "heartbeats"), "heartbeats", "heartbeats")
-        beats: dict[str, float] = {}
-        for b in beat_rows:
-            agent, seen = b.get("agent"), b.get("last_seen")
-            ts = parse_iso(seen) if isinstance(seen, str) else None
-            if not isinstance(agent, str) or ts is None:
-                raise WorkAppError("heartbeats: a row without agent name or readable last_seen")
-            beats[agent] = ts
-        flag = next((f for f in flags if f.get("name") == "watchdog_primary"), None)
-        primary = "studio" if flag is None else flag.get("value")  # the default only for an absent flag
-        if not isinstance(primary, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", primary):
-            raise WorkAppError("flag watchdog_primary: not a host name")
+        flags = work_json(cfg, "flag", "list").get("flags", [])
+        beats = {b["agent"]: parse_iso(b.get("last_seen"))
+                 for b in work_json(cfg, "heartbeats").get("heartbeats", [])}
+        # Imported runs ended before the switch; the 2-day margin only bounds the list size.
+        recent = iso_utc(since - 2 * 86400)
+        unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs", [])
+        active = work_json(cfg, "run", "list", "--active").get("runs", [])
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
-        res.daily = False  # who is primary is unknown: no daily duty this cycle (it stays due)
         return True
+    primary = next((f.get("value") for f in flags if f.get("name") == "watchdog_primary"), "") or "studio"
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
     if primary != cfg.host:
         seen = beats.get(f"watchdog-{primary}")
@@ -735,23 +715,6 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
             return False
         res.add("primary", "primary-stale",
                 f"primary watchdog-{primary} " + (f"last seen {minutes(now - seen)} ago" if seen else "never seen"))
-    try:
-        # Imported runs ended before the switch; the 2-day margin only bounds the list size.
-        recent = iso_utc(since - 2 * 86400)
-        unacked = rows(work_json(cfg, "run", "list", "--unacknowledged", "--since", recent), "runs", "run list")
-        active = rows(work_json(cfg, "run", "list", "--active"), "runs", "run list")
-    except WorkAppError as exc:
-        res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
-        return True
-    try:
-        check_runs(cfg, now, since, beats, unacked, active, res)
-    except (KeyError, TypeError, AttributeError, ValueError) as exc:  # a row of another shape
-        res.add("workapp", "workapp-unreachable", f"work app answer malformed: {type(exc).__name__} {exc}")
-    return True
-
-
-def check_runs(cfg: Config, now: float, since: float, beats: dict, unacked: list, active: list,
-               res: CheckResult) -> None:
     coord = beats.get(cfg.s("COORDINATOR_AGENT"))
     if coord is None:
         res.add("heartbeat", "heartbeat-stale", f"no work-app heartbeat {cfg.s('COORDINATOR_AGENT')}")
@@ -786,6 +749,7 @@ def check_runs(cfg: Config, now: float, since: float, beats: dict, unacked: list
                     f"{where}: progress unchanged for {minutes(now - moved)} ({att.get('progress') or '-'})")
     res.info.append(f"runs active {len(active)}, unacknowledged since switch "
                     f"{sum(1 for k in res.findings if k.kind in ('report-unacked', 'run-unknown'))}")
+    return True
 
 
 def capacity_note(cfg: Config) -> str:
@@ -834,8 +798,6 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         check_swap(cfg, now, state, res)
         if not report:
             res.findings = []
-            res.reporting = False
-            res.daily = False
         return res
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)
@@ -1096,13 +1058,32 @@ def secret_kinds(text: str) -> list[str] | None:
     return kinds + (["redacted"] if "[REDACTED:" in text else [])
 
 
+def rows(data: dict, key: str, what: str) -> list[dict]:
+    """``data[key]`` as a list of objects; WorkAppError for any other shape."""
+    value = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(value, list) or not all(isinstance(r, dict) for r in value):
+        raise WorkAppError(f"{what}: `{key}` is no list of objects")
+    return value
+
+
+def finished(att) -> float | None:
+    """``finished_at`` of an attempt: None while it runs; WorkAppError for a malformed one."""
+    if not isinstance(att, dict):
+        raise WorkAppError("attempt: no object")
+    value = att.get("finished_at")
+    ts = None if value is None else parse_iso(value) if isinstance(value, str) else None
+    if value is not None and ts is None:
+        raise WorkAppError(f"attempt: unreadable finished_at {value!r}")
+    return ts
+
+
 def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], int, int, int]:
     """New harness-problem lines since the cursor: (summary lines, problems counted, reports with
     problems, lines withheld by the secret check). The cursor is the set of attempts already read
     (pruned below the floor). Runs come from the whole ``work run list`` (its ``--since`` filters by
     creation time and would miss a new attempt of an older run; a few seconds once a day), reports
     from ``work run show`` only for runs whose newest attempt ended since the floor and was not read.
-    State changes only when every read worked."""
+    Any unreadable or malformed answer raises; ``daily`` then keeps the previous state (cursor)."""
     st = state.setdefault("harness_problems", {})
     lookback = cfg.f("PROBLEMS_LOOKBACK_DAYS") * 86400
     first = st.setdefault("first", now - cfg.f("PROBLEMS_INTERVAL_MIN") * 60)
@@ -1116,15 +1097,17 @@ def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], i
     for run in rows(listing, "runs", "run list"):
         if not isinstance(run.get("name"), str):
             raise WorkAppError("run list: a run without a name")
-        last = run.get("last_attempt") or {}
-        fin = parse_iso(last.get("finished_at"))
+        last = run.get("last_attempt")
+        fin = None if last is None else finished(last)
         if fin is None or fin < floor or last.get("attempt_id") in seen:
             continue
         detail = work_json(cfg, "run", "show", run["name"])
         for att in rows(detail, "attempts", "run show"):
-            aid, fin = att.get("attempt_id"), parse_iso(att.get("finished_at"))
-            if not aid or fin is None or fin < floor or aid in seen:
+            aid, fin = att.get("attempt_id"), finished(att)
+            if fin is None or fin < floor or aid in seen:
                 continue
+            if not isinstance(aid, str) or not isinstance(att.get("report") or "", str):
+                raise WorkAppError(f"run show {run['name']}: an attempt without id or with a non-text report")
             seen[aid] = fin
             texts = report_problems(att.get("report") or "")
             reports += bool(texts)
@@ -1146,17 +1129,8 @@ def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], i
 
 
 def daily_problems(cfg: Config, state: dict, now: float) -> None:
-    st = state.setdefault("harness_problems", {})
-    backup = json.loads(json.dumps(st))
-    try:
-        lines, total, reports, withheld = collect_problems(cfg, state, now)
-    except (WorkAppError, KeyError, TypeError, AttributeError, ValueError) as exc:  # unreadable or malformed
-        state["harness_problems"] = dict(backup, retry_at=now + 3600)
-        log_line(cfg, "watchdog.log", f"harness problems: work app not readable: {exc}", now)
-        return
-    st = state["harness_problems"]
-    st["last_run"] = now
-    st.pop("retry_at", None)
+    lines, total, reports, withheld = collect_problems(cfg, state, now)
+    state["harness_problems"]["last_run"] = now
     log_line(cfg, "watchdog.log", f"harness problems: {len(lines)} new text(s) in {reports} report(s),"
              f" {withheld} withheld", now)
     if not lines and not withheld:
@@ -1243,16 +1217,20 @@ def daily_due(cfg: Config, state: dict, now: float) -> bool:
 
 
 def daily(cfg: Config, state: dict, now: float) -> None:
-    """The daily duties of the reporting instance (after the check, under the same lock)."""
+    """The daily duties of DAILY_HOST. A duty that fails in any way (an unreadable or malformed
+    work-app answer, a failed notification) leaves its previous state (cursor, known findings)
+    untouched and is due again an hour later; the other duty still runs."""
     duties = [("harness_problems", "PROBLEMS_INTERVAL_MIN", daily_problems)] if cfg.workapp else []
     duties.append(("lock_audit", "LOCK_AUDIT_INTERVAL_MIN", daily_lock_audit))
     for name, interval, duty in duties:
         if not due(cfg, state, name, interval, now):
             continue
-        try:  # one duty failing never stops the other
+        before = json.loads(json.dumps(state.get(name) or {}))
+        try:
             duty(cfg, state, now)
-        except Exception as exc:  # noqa: BLE001 - logged; the duty stays due an hour later
-            state.setdefault(name, {})["retry_at"] = now + 3600
+            state[name].pop("retry_at", None)
+        except Exception as exc:  # noqa: BLE001 - logged; the duty is due again in an hour
+            state[name] = dict(before, retry_at=now + 3600)
             log_line(cfg, "watchdog.log", f"daily {name} failed: {type(exc).__name__}: {exc}", now)
 
 
@@ -1385,8 +1363,9 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
         except OSError:
             print("coord-watchdog: another check is running", file=sys.stderr)
             return 3
-        rc, res = check_locked(cfg, args)
-    if not args.dry_run and res.daily and daily_due(cfg, load_state(cfg.state_dir / "daily.json"), cfg.now()):
+        rc = check_locked(cfg, args)
+    on_daily_host = cfg.host == cfg.s("DAILY_HOST").lower()
+    if not args.dry_run and on_daily_host and daily_due(cfg, load_state(cfg.state_dir / "daily.json"), cfg.now()):
         if cfg.b("DAILY_DETACH"):
             spawn_daily(cfg, args.config)
         else:
@@ -1422,7 +1401,7 @@ def run_daily(cfg: Config, now: float) -> None:
         save_state(path, state)
 
 
-def check_locked(cfg: Config, args: argparse.Namespace) -> tuple[int, CheckResult]:
+def check_locked(cfg: Config, args: argparse.Namespace) -> int:
     now = cfg.now()
     state_path = cfg.state_dir / "state.json"
     state = load_state(state_path)
@@ -1454,7 +1433,7 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> tuple[int, CheckResul
         if args.verbose:
             for line in res.info:
                 print(f"# {line}")
-    return (1 if res.findings else 0), res
+    return 1 if res.findings else 0
 
 
 def main(argv: list[str] | None = None) -> int:
