@@ -197,9 +197,10 @@ def parse_npm(text: str, label: str) -> list[Package]:
         parts = key.split("/")
         if "node_modules" not in parts:
             continue
-        if not isinstance(p, dict) or not (p.get("link") or isinstance(p.get("version"), str)):
-            raise AuditError(f"package entry {key!r} is malformed")
-        if p.get("link") or p.get("inBundle"):
+        link = isinstance(p, dict) and p.get("link") is True
+        if not isinstance(p, dict) or not (link or isinstance(p.get("version"), str)):
+            raise AuditError(f"package entry {key!r} is malformed (neither a link nor a version)")
+        if link or p.get("inBundle"):
             continue
         last = len(parts) - 1 - parts[::-1].index("node_modules")
         name = p.get("name") or "/".join(parts[last + 1:])

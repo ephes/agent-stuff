@@ -2,15 +2,15 @@
 
 ## Unreleased
 
-- Daily duties of the reporting instance (scout G 1209, bundles 8 and 5), each reporting only what
+- Daily duties on `DAILY_HOST` (studio; scout G 1209, bundles 8 and 5), each reporting only what
   is new, without herdr popup: a summary of the harness problems in the finished runs' reports
   (`## Runner: harness problems`, read through the runs API with a cursor of attempts already read,
   grouped by text with counts; secret-shaped lines are withheld) and a `tools/lock-audit` run over
   the infrastructure repos (one line per package version with a new advisory; an error is reported
   and never counts as clean). They run in a detached child (`coord-watchdog daily`, own lock and
   state `daily.json`, output `daily.log`) so a check is never delayed; `DAILY_DETACH=0` runs them
-  inline. Only an instance whose role is known runs them (validated flags and heartbeats). New
-  settings `PROBLEMS_*`, `LOCK_AUDIT_*` and `DAILY_DETACH`; `0` intervals disable them.
+  inline. A failed duty keeps its previous state and is retried an hour later. New settings
+  `DAILY_HOST`, `PROBLEMS_*`, `LOCK_AUDIT_*` and `DAILY_DETACH`; `0` intervals disable them.
 
 - The work-app heartbeat names the heavy-slot holders above a lowered slot count (scout E 1209,
   bundle 10, after `se-c4-heavyslot` saw more held than configured slots): `held_above=<n>` after

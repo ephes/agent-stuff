@@ -10,7 +10,8 @@ python3.14 tools/lock-audit/bin/lock-audit uv.lock --allowlist tools/lock-audit/
 ```
 
 Arguments are lockfiles or directories. `package-lock.json` must be lockfileVersion 2 or 3
-(npm 7+); a version 1 file is an error. In a directory that is the top of a git checkout only the
+(npm 7+) with a `packages` map; a version 1 file, and an installed record that is neither
+`"link": true` nor has a version, are errors (exit 2). In a directory that is the top of a git checkout only the
 tracked `uv.lock`, `Cargo.lock` and `package-lock.json` files count (an untracked nested copy or a
 vendored tree does not); other directories are searched recursively, skipping `node_modules`,
 `.venv`, `target` and the like. `--exclude GLOB` (repeatable) leaves out matching paths.
