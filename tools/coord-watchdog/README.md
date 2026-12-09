@@ -174,7 +174,8 @@ due again an hour later; the other duty still runs. Both report only what is new
 queues its notes in an outbox; `daily.json` is saved before anything is sent. Each note goes to
 two destinations, tried independently and marked done when they worked: `notifications.log` and
 the work-app note (done at once when `NOTIFY_WORK_ITEM` is empty). A note leaves the outbox when
-both are done; the state is saved after every note, and what is left is tried again an hour later.
+both are done; the state is saved after every note, and a note that is left waits an hour (its
+own retry time: a new note is tried at once).
 So neither an unwritable log nor a work-app outage loses a note or holds back another one.
 Delivery is at least once: a destination whose success cannot be confirmed and saved (a crash or
 a failed save right after it, a `work note` that timed out after the work app took it) gets the
@@ -261,7 +262,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | File | Content |
 |------|---------|
 | `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run |
-| `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run, error reported), `outbox` (notes not yet accepted) and `outbox_retry_at` |
+| `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run, error reported), `outbox` (notes not yet taken by both destinations, each with its flags and retry time) |
 | `daily.lock` | `flock` against overlapping daily duties |
 | `daily.log` | output of the detached daily child |
 | `latest.json` | last cycle: info lines and findings |
