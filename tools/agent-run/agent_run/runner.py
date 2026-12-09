@@ -419,9 +419,10 @@ def run_attempt(name, client=None):
         return EX_BUSY
     run = dict(resp.get("run") or run, name=name)
     dispatch = resp.get("dispatch") or {}
+    started_at = store.iso()
     store.update_json(adir / "attempt.json", phase="started", run=run,
                       attempt=resp.get("attempt"), dispatch=dispatch, review=resp.get("review"),
-                      started_at=store.iso())
+                      started_at=started_at)
     if not resp.get("launch") or time.monotonic() - t0 > START_LATE_S:
         # A late start answer never leads to a launch (the reservation may have lapsed).
         return _abort_before_model(client, adir, 4, "start answer came too late or said"
@@ -437,7 +438,8 @@ def run_attempt(name, client=None):
             return early["exit_code"]
         clerk["review"] = resp.get("review")
     try:
-        spec = launch.prepare(run, resp.get("attempt") or {}, dispatch, adir, clerk)
+        spec = launch.prepare(run, resp.get("attempt") or {}, dispatch, adir, clerk,
+                              started=started_at)
     except launch.LaunchRefused as exc:
         return _abort_before_model(client, adir, exc.code, f"not started: {exc}")
     except (OSError, ValueError) as exc:

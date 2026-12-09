@@ -338,11 +338,18 @@ its items keep `--campaign codex-burn`, new items never get it.
   1. Keep only pools allowed for the task (account, model, review rules).
   2. Keep only pools with a fresh reading (≤ 1 h). "Reset due" without a new
      reading is unknown, never 100%. A pool at its limit is blocked; never let
-     Codex run into paid credits.
+     Codex run into paid credits. Exception for Codex: its reading only comes
+     from Codex sessions, so it ages while Codex idles, and "stale" would keep
+     it idle until its quota expires. An older Codex reading below the limit
+     whose reset has not passed still counts, and one whose reset has passed
+     means a new window (Codex counts as available until the next session
+     reports); `codex-quota-guard` (the hard limit, which also passes after a
+     reset) decides right before each start.
   3. Keep only pools whose remaining weekly % minus what running workers will
      still use minus a ~5% reserve covers the task (Claude cost: see the
-     burn-rate bullet below; Codex cost is unmeasured until calibrated, so
-     use a conservative bound or treat it as not fitting).
+     burn-rate bullet below; Codex: the measured cost in the bullet "Codex
+     costs far less than it looks" below, until the work app has a calibrated
+     rate).
   4. Of those, pick the one whose weekly window **resets soonest**, not the one
      with the most % left. Example: Claude 20% left, resets in 1 day; Codex
      more left, resets in 5 days → Claude. Never move running work.

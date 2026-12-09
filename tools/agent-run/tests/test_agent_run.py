@@ -37,7 +37,8 @@ class Base(unittest.TestCase):
         home = self.tmp / "home"
         (home / ".claude-katharina").mkdir(parents=True)
         guard = self.tmp / "guard"
-        guard.write_text("#!/bin/sh\nexit ${FAKE_GUARD_RC:-0}\n")
+        guard.write_text("#!/bin/sh\n[ -n \"$FAKE_GUARD_MSG\" ] && echo \"$FAKE_GUARD_MSG\" >&2\n"
+                         "exit ${FAKE_GUARD_RC:-0}\n")
         guard.chmod(0o755)
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("AGENT_RUN", "WORK_", "CLAUDE"))}
@@ -240,6 +241,8 @@ class RunTests(Base):
         self.assertEqual({"state", "report", "model_ran", "exit_code"}, set(body))
         brief = (adir / "brief.md").read_text()
         self.assertIn("Runner note: you run headless", brief)
+        self.assertRegex(brief, r"Clock: this attempt started at \d{4}-\d\d-\d\d \d\d:\d\d \(UTC\)")
+        self.assertIn(f"started at {launch.clock(att['started_at'])} (UTC)", brief)
         argv = self.st.calls  # noqa: F841
 
     def test_second_runner_same_name_stops_before_any_call(self):
@@ -321,10 +324,16 @@ class RunTests(Base):
                             "effort": "medium"}
         argv_file = self.tmp / "argv"
         self.st.add_run(name="cx1", kind="scout", brief="FAKE: true\n")
-        r = self.agent_run("cx1", FAKE_GUARD_RC="3", FAKE_ARGV_FILE=str(argv_file))
+        r = self.agent_run("cx1", FAKE_GUARD_RC="3", FAKE_ARGV_FILE=str(argv_file),
+                           FAKE_GUARD_MSG="codex-quota-guard: Codex weekly limit is at 100% until"
+                           " 2026-12-10 02:00 UTC (reading from 2026-12-09 09:00 UTC); a Codex run now"
+                           " would spend paid credits. Set CODEX_QUOTA_ALLOW_CREDITS=1 to run anyway.")
         self.assertEqual(3, r.returncode)
         self.assertFalse(argv_file.exists())
         self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        # The refusal names the guard's reason, not only its exit code.
+        self.assertIn("Codex weekly limit is at 100% until 2026-12-10 02:00 UTC (reading from"
+                      " 2026-12-09 09:00 UTC)", json.dumps(self.st.finish_bodies[-1]))
         self.st.add_run(name="cx2", kind="scout", brief="FAKE: true\n")
         r = self.agent_run("cx2", FAKE_ARGV_FILE=str(argv_file))
         self.assertEqual(0, r.returncode, r.stderr)
@@ -337,6 +346,26 @@ class RunTests(Base):
         self.assertIn("## Rules (all slices)", brief)
         self.assertNotIn("__W__", brief)
         self.assertNotIn("Runner note", brief)
+        self.assertIn("Clock: this attempt started at", brief)
+
+    def test_guard_reason_passes_only_the_quota_block_line(self):
+        block = ("codex-quota-guard: Codex 5-hour limit is at 100% until 2026-12-10 02:00 UTC"
+                 " (reading from 2026-12-09 09:00 UTC); a Codex run now would spend paid credits.")
+        self.assertEqual("Codex 5-hour limit is at 100% until 2026-12-10 02:00 UTC (reading from"
+                         " 2026-12-09 09:00 UTC)", launch.guard_reason(3, "noise\n" + block + "\n"))
+        tiny = block.replace("at 100%", "at 1e-05%")
+        self.assertIn("at 1e-05% until 2026-12-10 02:00 UTC", launch.guard_reason(3, tiny))
+        # Any other failure may echo an arbitrary environment value: never passed on.
+        bad = "codex-quota-guard: CODEX_QUOTA_MAX_PERCENT must be a number, not 'not-a-number'"
+        self.assertNotIn("not-a-number", launch.guard_reason(2, bad))
+        self.assertNotIn("not-a-number", launch.guard_reason(3, bad))
+        self.assertNotIn("Codex", launch.guard_reason(2, block))
+
+    def test_clock_uses_the_recorded_start(self):
+        self.assertEqual("2026-12-09 08:15", launch.clock("2026-12-09T09:15:30+01:00"))
+        self.assertEqual("2026-12-09 08:15", launch.clock("2026-12-09T08:15:00"))
+        self.assertRegex(launch.clock(None), r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
+        self.assertRegex(launch.clock("garbage"), r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
 
     def test_effort_from_attempt_when_dispatch_has_none(self):
         # Older work-app answers: dispatch carries the pool default (empty worker effort), the
@@ -840,8 +869,12 @@ class ClerkTests(Base):
             {"provider": "claude", "model": "claude-opus-5-5"}, "codex"))
         self.assertIn("exception", launch.reviewer_note(
             {"provider": "claude", "model": "claude-opus-5-5"}, "claude-katharina"))
-        self.assertIn("codex-review-loop", launch.reviewer_note(
-            {"provider": "codex", "model": "gpt-6.2-sol"}, "claude"))
+        note = launch.reviewer_note({"provider": "codex", "model": "gpt-6.2-sol"}, "claude")
+        self.assertIn("codex-review-loop", note)
+        # A refusing quota guard sends the clerk to the documented Opus exception, not to a stop.
+        self.assertIn("claude-review-loop --model claude-opus-5-5 --effort high", note)
+        self.assertIn("`failure_kind` `quota`", note)
+        self.assertNotIn("no fallback", note)
         self.assertIn("do not integrate", launch.reviewer_note(None, "claude"))
 
     def test_clerk_closing_overrides_worktree_and_review_rules(self):

@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Fewer hobbles for workers (review against the 2026-12-08 "Unhobbling agent harnesses" article,
+  ops-meta `reviews/harness-unhobbling-20261209.md`):
+  - Every composed brief ends with a `Clock:` line with the attempt's recorded start
+    (`attempt.json` `started_at`, UTC), so a worker sees the time it plans against instead of
+    guessing it.
+  - A refusing `codex-quota-guard` no longer reports only `exit 3`: its quota-block line (which
+    window is full, until when) goes into the `not started` report. Only that fixed shape is passed
+    on; any other guard failure is reported generically (it may echo an environment value).
+  - A clerk whose Codex review round ends `PROVIDER_ERROR` with `failure_kind` `quota` (the review
+    account's limit, checked by `codex-review-loop` itself) reviews with `claude-review-loop
+    --model claude-opus-5-5 --effort high` (recorded as the same-family exception,
+    multi-agent-coordination Quota pacing rule 5) instead of stopping; Codex never runs past the
+    guard.
+  - Coordination rules: `codex-common.md` no longer tells Codex to be token-economical (unused
+    Codex quota expires) and no longer stops a slice because something is unclear: the worker
+    decides inside the brief's goal and gives its reasoning; only outside blockers or C-class
+    matters skip a slice. `claude-common.md`: the same for cases that do not clearly match the
+    brief; the stale order to wait for GitHub Actions after every merge is replaced by the owner's
+    no-CI rule. `common.md`: the review default is GPT-6.2 Sol (`codex-review-loop`), matching the
+    plan-review rule above it. `std.md`: the expired
+    same-family review window (until 2026-12-03) is gone. `templates/clerk.md`: no `IMPORTANT`
+    ban on subagents; waited-for subagents are fine, background work is lost at the end.
+  - multi-agent-coordination Quota pacing: an older Codex reading below the limit still counts
+    (it ages while Codex idles, which kept Codex idle until its quota expired), and Codex cost uses
+    the measured value instead of "treat it as not fitting"; a Codex reading whose reset has passed
+    means a new window; `codex-quota-guard` stays the hard limit.
+  - Campaign add-ons `coordstate.md`, `infra-fix.md`, `pipy-durable.md` and `mailfix.md` no longer
+    send reviews to Opus under the same-family window that ended 2026-12-03; they use the reviewer
+    `rules/common.md` names; that rule and the plan-review rule fall back to Opus only on a
+    `codex-review-loop` round that ends `PROVIDER_ERROR` with `failure_kind` `quota` (the review
+    account's own limit), not on a standalone guard call that may read another Codex home.
+
 - A clerk's closing section now carries two per-attempt overrides of its saved brief: every attempt
   works in its own fresh worktree `<checkout>-$AGENT_RUN_ATTEMPT` (a checkout an earlier attempt left,
   for example after a blocker, is never reused or removed), and the review rule of owner 2026-12-09

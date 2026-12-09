@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A blocked gate (quota guard refusal, two failed attempts) no longer says "stop and report, do
+  not substitute another reviewer". The harness still never substitutes; the driver follows
+  `cross-agent-review-cycle`, **Review Until Clean**: the alternative reviewer the brief or
+  `multi-agent-coordination` (Quota pacing rule 5) names, recorded as such, or a blocked gate
+  resumed when the reviewer is back, never a park.
+
 - Review until clean (owner 2026-12-09): exit `4` (slice ledger: not
   converging) no longer ends the loop. Treat its findings like exit `1`; when
   the signal holds on the adjudicated findings (a finding rejected with

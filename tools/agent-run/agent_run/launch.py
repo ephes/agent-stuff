@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import rules
@@ -21,6 +22,8 @@ RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends
                "message, and background subagents or background shell jobs still running then are "
                "lost. Do the work yourself in the foreground, or wait for every subagent you start "
                "before you finish.\n")
+CLOCK_NOTE = ("\n\nClock: this attempt started at {started} (UTC); `date -u` shows the current time."
+              " Pace long steps against it.\n")
 
 
 class LaunchRefused(Exception):
@@ -136,9 +139,12 @@ def reviewer_note(review, origin_pool):
     provider, model = review.get("provider"), review.get("model")
     effort = review.get("effort") or "high"
     if provider == "codex":
-        return (f"codex-review-loop ({model or 'gpt-6.2-sol'}, {effort}); run"
-                " ~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard first and stop"
-                " if it refuses (no fallback).")
+        return (f"codex-review-loop ({model or 'gpt-6.2-sol'}, {effort}); it checks the Codex quota of"
+                " its own review account before every round. Only if a round ends `PROVIDER_ERROR`"
+                " with `failure_kind` `quota` (that limit used up; Codex never runs past it), review"
+                " with ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop"
+                " --model claude-opus-5-5 --effort high instead and record it as the documented"
+                " same-family exception (multi-agent-coordination, Quota pacing rule 5).")
     if provider == "claude":
         note = (f"~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop"
                 f" --model {model or 'claude-opus-5-5'} --effort {effort}")
@@ -149,7 +155,19 @@ def reviewer_note(review, origin_pool):
     return "none reserved: do not integrate; report that the reviewer is missing."
 
 
-def compose_brief(run, provider, ws, logs, clerk=None):
+def clock(started=None):
+    """The attempt's start (the runner's recorded ``started_at``) as 'YYYY-MM-DD HH:MM' UTC."""
+    try:
+        moment = datetime.fromisoformat(started) if started else None
+    except (TypeError, ValueError):
+        moment = None
+    moment = moment or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def compose_brief(run, provider, ws, logs, clerk=None, started=None):
     parts = [run.get("brief", "").rstrip("\n") + "\n"]
     if provider == "codex":
         parts.append("\n" + rules.read("rules", "codex-common.md")
@@ -161,6 +179,8 @@ def compose_brief(run, provider, ws, logs, clerk=None):
         parts.append(clerk_closing(run, **clerk))
     if provider == "claude":
         parts.append(RUNNER_NOTE)
+    if started:
+        parts.append(CLOCK_NOTE.format(started=started))
     return "".join(parts)
 
 
@@ -202,7 +222,23 @@ def claude_env(pool, adir, env):
     return env
 
 
-def prepare(run, attempt, dispatch, adir, clerk=None, env=None):
+GUARD_BLOCK_RE = re.compile(
+    r"^codex-quota-guard: (Codex [\w-]+ limit is at [\d.]+(?:e[+-]?\d+)?% until [\d-]+ [\d:]+ UTC"
+    r" \(reading from [\d-]+ [\d:]+ UTC\))")
+
+
+def guard_reason(rc, stderr):
+    """The guard's quota-block line (window, percent, reset), or a generic text. Only that fixed
+    shape is passed on: other failures (a bad setting) may echo arbitrary environment values."""
+    if rc == 3:
+        for line in reversed((stderr or "").splitlines()):
+            m = GUARD_BLOCK_RE.match(line.strip())
+            if m:
+                return m.group(1)
+    return "see codex-quota-guard on this host"
+
+
+def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
     """Everything up to the process start: checks, brief file, argv. ``dispatch`` is the work
     app's admission (pool, provider, model, effort): used exactly, an empty model/effort taken from
     the attempt. Raises LaunchRefused."""
@@ -218,6 +254,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None):
     provider = dispatch.get("provider") or provider_of(pool)
     ws, logs = workspace(run), adir / "logs"
     logs.mkdir(mode=0o700, exist_ok=True)
+    started = clock(started)
     brief_path, report, log = adir / "brief.md", adir / "report.out", adir / "worker.log"
     for k in ("AGENT_RUN_DIR", "AGENT_RUN_ATTEMPT", "AGENT_RUN_NAME"):
         env.pop(k, None)
@@ -228,15 +265,17 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None):
         ws.mkdir(parents=True, exist_ok=True)
         heavy = Path(env.get("HOME", "~")).expanduser() / ".cache/heavy-slot"
         heavy.mkdir(parents=True, exist_ok=True)
-        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk))
+        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started))
         os.chmod(brief_path, 0o600)
         # Right before the process start: Codex would spend paid credits instead of refusing.
         guard = env.get("AGENT_RUN_QUOTA_GUARD") or os.path.expanduser(
             "~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard")
-        rc = subprocess.run([guard], env=env, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL).returncode
+        guard_run = subprocess.run([guard, "--quiet"], env=env, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE, text=True, errors="replace")
+        rc = guard_run.returncode
         if rc != 0:
-            raise LaunchRefused(f"codex-quota-guard refused (exit {rc})", 3)
+            raise LaunchRefused(f"codex-quota-guard refused (exit {rc}):"
+                                f" {guard_reason(rc, guard_run.stderr)}", 3)
         h = str(Path(env.get("HOME", "~")).expanduser())
         argv = [env.get("AGENT_RUN_CODEX", "codex"), "exec", "--skip-git-repo-check",
                 "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "workspace-write",
@@ -256,7 +295,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None):
             status = ""
         if '"loggedIn": true' not in status:
             raise LaunchRefused(f"{pool} is not logged in", 3)
-        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk))
+        brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started))
         os.chmod(brief_path, 0o600)
         model = dispatch.get("model") or CLAUDE_DEFAULT_MODEL
         effort = dispatch.get("effort")

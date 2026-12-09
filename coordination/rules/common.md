@@ -1,9 +1,9 @@
 ## Rules (common to all Katharina workers)
 - Decision classes: A/B/C per ~/projects/agent-stuff/codex/skills/multi-agent-coordination/SKILL.md ("Decision classes"). Root SSH and deploys are authorized. Never remove protected services (ops-control docs/PROTECTED_SERVICES.md).
-- Live changes on shared services are class B. Before each one, get an independent plan review with GPT-6.2 Sol (no OpenAI model below 6.2): run `~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard`, then `codex-review-loop`. If the guard refuses (Codex limit used up), use `claude-review-loop --model claude-opus-5-5 --effort high` instead. Run `just pyinfra-check` before every `just deploy-one`.
+- Live changes on shared services are class B. Before each one, get an independent plan review with GPT-6.2 Sol (no OpenAI model below 6.2): `codex-review-loop` (it checks the Codex quota of its own review account before every round). If a round ends `PROVIDER_ERROR` with `failure_kind` `quota` (that Codex limit used up), use `claude-review-loop --model claude-opus-5-5 --effort high` instead. Run `just pyinfra-check` before every `just deploy-one`.
 - Worktrees: fresh worktrees under ~/workspaces/ws-<your-slug>/. ~/projects is read-only except `git fetch` and `git worktree add`.
 - Gates: `just lint && just typecheck && just test`, with SOPS_AGE_KEY_FILE=~/.config/sops/age/keys.txt. Read the full logs, and never pipe an exit code through tail.
-- Review: `claude-review-loop --model claude-opus-5-5 --effort high` (see "Review rounds" below).
+- Review of your code (cross-family default): `codex-review-loop` (GPT-6.2 Sol, high). If a round ends `PROVIDER_ERROR` with `failure_kind` `quota`, use `claude-review-loop --model claude-opus-5-5 --effort high` and record it as the same-family exception (multi-agent-coordination "Quota pacing", rule 5). A clerk uses the reviewer its closing section names. See "Review rounds" below.
 - Pushing:
   - Run ~/projects/agent-stuff/tools/guard-projects/bin/check-push-remote first.
   - Merge order: ops-deploy first, then the ops-control pin (ops-library is archived since 2026-11-17).
@@ -16,7 +16,7 @@
 - Root shells may be fish: wrap commands in `bash -c`.
 - Ledger: `export WORK_AGENT=claude-katharina-worker`. Add one note per bundle on your item, and keep stages honest (verify before recording).
 - Cleanup: remove merged worktrees with `~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply <path>`.
-- Work in the FOREGROUND. Never end your turn while tests, reviews, deploys or copies are running. Stop when done, at the first anomaly in a live step, or after about 10 hours.
+- Work in the FOREGROUND. Never end your turn while tests, reviews, deploys or copies are running. Stop when done, at the first anomaly in a live step, or after about 10 hours (the `Clock:` line at the end of your brief gives your start time; `date -u` gives the current one).
 - Final message: a short report in German, because the owner reads it. Cover:
   - the SHAs;
   - what is live and how you verified it;
