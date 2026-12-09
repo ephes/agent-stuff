@@ -488,6 +488,11 @@ its items keep `--campaign codex-burn`, new items never get it.
   a coordinator restart.
 - Scheduled checks only fire while the coordinator is idle, so run the same
   check whenever handling results. Remove the schedule when the campaign ends.
+- **Heavy runs per worker**: `heavy-slot --stats` (on each host; `--json` for
+  every name) lists per day how many heavy commands were admitted, how long
+  they waited and which runs started most. A run with far more admissions
+  than it has slices repeats suite runs: say so in its next brief, or stop
+  and re-brief it when it keeps the queue full.
 - **Heartbeat and acknowledgements** (owner 2026-11-17; *until the cutover*,
   from it `work heartbeat coordinator` and `work run ack`, see **Coordination
   state**): every periodic check

@@ -1,4 +1,6 @@
 import contextlib
+import datetime
+import errno
 import fcntl
 import io
 import json
@@ -6,6 +8,7 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,7 +38,13 @@ class Fixture(unittest.TestCase):
             if p.poll() is None:
                 p.kill()
             p.communicate()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        # A log writer is detached, so nothing here can wait for it, and it may still be creating its
+        # file in the pool: remove until nothing is left.
+        for _ in range(100):
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            if not self.tmp.exists():
+                break
+            time.sleep(0.05)
 
     def start(self, *args, new_group=False, **env):
         p = subprocess.Popen([sys.executable, str(BIN), *args], env=dict(self.env, **env),
@@ -1103,7 +1112,601 @@ class CapacityTest(Fixture):
     def test_json_needs_status(self):
         rc, _, err = self.finish(self.start("--json", "--", "true"))
         self.assertEqual(rc, hs.EX_USAGE)
-        self.assertIn("--json needs --status", err)
+        self.assertIn("--json needs --status or --stats", err)
+
+
+macos_log = unittest.skipUnless(sys.platform == "darwin", "the admission log is written on macOS only")
+
+
+class LogTest(Fixture):
+    """The admission log ``log/<day>.jsonl`` and ``--stats`` (owner 2026-12-09: too many heavy test runs;
+    the log shows who started how many and how long they waited)."""
+
+    def setUp(self):
+        super().setUp()
+        self.env["AGENT_RUN_NAME"] = ""  # the suite may itself run inside an agent-run worker
+        self.folder = self.dir / hs.LOG
+
+    def start(self, *args, new_group=True, **env):
+        # In its own process group: the log writer is detached, but it stays in the caller's group,
+        # and an empty group says that it is done.
+        return super().start(*args, new_group=new_group, **env)
+
+    def finish(self, p, timeout=30):
+        result = super().finish(p, timeout)
+        self.assertTrue(self.settled(p.pid), "the log writer is still running")
+        return result
+
+    @staticmethod
+    def settled(group, timeout=15.0):
+        """True once no process is left in the process group (the log writer has ended)."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                pass
+            time.sleep(0.005)
+        return False
+
+    def end_group(self, group):
+        try:
+            os.killpg(group, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        self.settled(group)
+
+    def start_changed(self, change, *args):
+        """heavy-slot in its own process group, after the Python lines ``change`` were run on its module
+        ``hs`` (``sys.argv[2]`` is a file for the test)."""
+        mark = self.tmp / f"mark-{len(self.procs)}"
+        code = ("import os, sys, time\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import heavy_slot as hs\n"
+                f"{change}"
+                "raise SystemExit(hs.main(sys.argv[3:]))\n")
+        p = subprocess.Popen([sys.executable, "-c", code, str(TOOL), str(mark), *args], env=self.env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             process_group=0)
+        self.procs.append(p)
+        self.addCleanup(self.end_group, p.pid)
+        return p, mark
+
+    def start_with_a_log_that_hangs(self, *args, limit=60):
+        """heavy-slot with a log write that never returns. Returns the process and a function that waits
+        for the writer and gives its pid."""
+        p, mark = self.start_changed("def hang(*args):\n"
+                                     "    with open(sys.argv[2] + '.new', 'w') as mark:\n"
+                                     "        mark.write(str(os.getpid()))\n"
+                                     "    os.rename(sys.argv[2] + '.new', sys.argv[2])\n"
+                                     "    time.sleep(120)\n"
+                                     "hs.write_line = hang\n"
+                                     f"hs.LOG_WRITER_LIMIT = {limit}\n", *args)
+
+        def writer():
+            self.assertTrue(self.wait_for(mark.exists), "no log writer was started")
+            return int(mark.read_text())
+        return p, writer
+
+    def records(self):
+        return [json.loads(line) for path in sorted(self.folder.glob("*.jsonl")) if path.is_file()
+                for line in path.read_text().splitlines()]  # JSON Lines: every line is a record
+
+    @staticmethod
+    def day(back=0):
+        return (datetime.date.today() - datetime.timedelta(days=back)).isoformat()
+
+    def write_day(self, back, *records):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        lines = [r if isinstance(r, str) else json.dumps(r) for r in records]
+        (self.folder / f"{self.day(back)}.jsonl").write_text("".join(line + "\n" for line in lines))
+
+    @macos_log
+    def test_admission_writes_one_private_line(self):
+        p = self.start("--label", "gate", "--", "env", "TOKEN=hunter2", "sh", "-c", "echo ran",
+                       AGENT_RUN_NAME="demo-run")
+        rc, out, err = self.finish(p)
+        self.assertEqual((rc, out, err), (0, "ran\n", ""))
+        [record] = self.records()
+        self.assertEqual({k: record[k] for k in ("event", "slot", "label", "cmd", "run", "exclusive", "cwd", "pid")},
+                         {"event": "start", "slot": "slot-0.lock", "label": "gate", "run": "demo-run",
+                          "cmd": "env TOKEN=... sh -c echo ran", "exclusive": False, "cwd": os.getcwd(),
+                          "pid": p.pid})
+        self.assertEqual(record["t"][:10], self.day())
+        self.assertLess(record["waited_s"], 5)
+        [path] = self.folder.iterdir()
+        self.assertNotIn("hunter2", path.read_text())
+        self.assertEqual((path.read_text()[0], path.read_text().count("\n")), ("{", 1))
+        self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        # the log folder is no part of the pool's status
+        self.assertEqual(self.status_of(self.start("--status"))[1], "slot-0.lock\tfree\n")
+
+    @macos_log
+    def test_every_admission_appends(self):
+        for word in ("one", "two", "three"):
+            self.assertEqual(self.finish(self.start("--", "echo", word))[0], 0)
+        self.assertEqual([r["cmd"] for r in self.records()], ["echo one", "echo two", "echo three"])
+
+    @macos_log
+    def test_wait_is_logged_and_the_waiting_message_explains_time_limits(self):
+        release = self.hold_releasable()
+        p = self.start("--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: self.waiting(p)))
+        hint = p.stderr.readline()  # the line right after the one waiting() consumed
+        time.sleep(0.4)
+        release()
+        rc, _, err = self.finish(p)
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(hint.startswith("heavy-slot: 0 other caller(s) waiting. The wait counts against every "
+                                        "time limit around this call"), hint)
+        self.assertIn("(heavy-slot -- timeout SECONDS COMMAND)", hint)
+        [record] = self.records()
+        self.assertGreaterEqual(record["waited_s"], 0.4)
+
+    @macos_log
+    def test_two_admissions_after_a_wait_write_two_lines(self):
+        release = self.hold_releasable()
+        first = self.start("--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir)) == 1))
+        second = self.start("--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir)) == 2))
+        release()
+        errs = [self.finish(p)[2] for p in (first, second)]
+        self.assertIn("0 other caller(s) waiting", errs[0])
+        self.assertIn("1 other caller(s) waiting", errs[1])
+        self.assertEqual(len(self.records()), 2)
+
+    @macos_log
+    def test_give_up_is_logged(self):
+        self.hold()
+        rc, _, _ = self.finish(self.start("--max-wait", "0.3", "--", "echo", "ran"))
+        self.assertEqual(rc, hs.EX_TEMPFAIL)
+        [record] = self.records()
+        self.assertEqual((record["event"], record["cmd"], record["label"]), ("gave_up", "echo ran", "echo"))
+        self.assertGreaterEqual(record["waited_s"], 0.3)
+        self.assertNotIn("slot", record)
+
+    @macos_log
+    def test_exclusive_admission_is_marked(self):
+        self.assertEqual(self.finish(self.start("--exclusive", "--", "true"))[0], 0)
+        [record] = self.records()
+        self.assertEqual((record["exclusive"], record["label"]), (True, "true [exclusive]"))
+
+    @macos_log
+    def test_nested_call_of_the_same_pool_is_no_second_admission(self):
+        inner = f"{sys.executable} {BIN} -- echo inner"
+        rc, out, err = self.finish(self.start("--", "sh", "-c", inner))
+        self.assertEqual((rc, out), (0, "inner\n"), err)
+        self.assertEqual([r["label"] for r in self.records()], ["sh"])
+
+    def test_unusable_log_never_stops_the_command(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        target = self.tmp / "target"
+        target.write_text("")
+        today = f"{self.day()}.jsonl"
+
+        def a_file(folder):
+            folder.write_text("mine\n")
+
+        def a_link_to_a_folder(folder):
+            folder.symlink_to(elsewhere)
+
+        def a_fifo_for_today(folder):
+            folder.mkdir()
+            os.mkfifo(folder / today)
+
+        def a_link_for_today(folder):
+            folder.mkdir()
+            (folder / today).symlink_to(target)
+
+        def a_read_only_folder(folder):
+            folder.mkdir(mode=0o500)
+
+        def a_folder_open_to_others(folder):
+            folder.mkdir()
+            os.chmod(folder, 0o750)
+
+        def a_day_file_open_to_others(folder):
+            folder.mkdir(mode=0o700)
+            (folder / today).write_text("")
+            os.chmod(folder / today, 0o604)
+
+        def a_day_file_with_a_second_link(folder):
+            folder.mkdir(mode=0o700)
+            (folder / today).write_text("")
+            os.chmod(folder / today, 0o600)
+            os.link(folder / today, folder / "second-name")
+
+        def a_folder_for_today(folder):
+            folder.mkdir(mode=0o700)
+            (folder / today).mkdir()
+
+        def a_folder_with_an_acl(folder):  # mode 700, and still open to everyone
+            folder.mkdir(mode=0o700)
+            subprocess.run(["/bin/chmod", "+a", "everyone allow list,search,read,file_inherit", str(folder)],
+                           check=True)
+
+        def a_day_file_with_an_acl(folder):
+            folder.mkdir(mode=0o700)
+            (folder / today).write_text("")
+            os.chmod(folder / today, 0o600)
+            subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(folder / today)], check=True)
+
+        def state(pool):
+            return {str(path.relative_to(pool)): path.read_bytes() if path.is_file() and not path.is_symlink()
+                    else None for path in pool.rglob("*")}
+
+        cases = [a_file, a_link_to_a_folder, a_fifo_for_today, a_link_for_today, a_read_only_folder,
+                 a_folder_open_to_others, a_day_file_open_to_others, a_day_file_with_a_second_link,
+                 a_folder_for_today]
+        if sys.platform == "darwin":
+            cases += [a_folder_with_an_acl, a_day_file_with_an_acl]
+        for prepare in cases:
+            with self.subTest(prepare.__name__):
+                pool = self.tmp / prepare.__name__
+                pool.mkdir()
+                prepare(pool / hs.LOG)
+                before = state(pool)
+                rc, out, err = self.finish(self.start("--dir", str(pool), "--", "echo", "ran"), timeout=10)
+                self.assertEqual((rc, out, err), (0, "ran\n", ""))
+                after = state(pool)
+                self.assertIn(b"echo", after.pop("slot-0.lock"))  # the holder line, nothing else is new
+                self.assertEqual(after, before)
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                self.assertEqual(target.read_text(), "")
+
+    @macos_log
+    def test_file_size_limit_costs_the_line_and_never_the_command(self):
+        # With a file size limit of 0 the write of the line fails: the writer is a copy of a Python
+        # process, which ignores SIGXFSZ (heavy-slot restores the default only when it becomes the
+        # command).
+        self.folder.mkdir(parents=True, mode=0o700)
+        limited = f'ulimit -f 0; exec "{sys.executable}" "{BIN}" -- sh -c "echo ran"'
+        for _ in range(2):
+            p = subprocess.Popen(["sh", "-c", limited], env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, process_group=0)
+            self.procs.append(p)
+            rc, out, err = self.finish(p)
+            self.assertEqual((rc, out), (0, "ran\n"), err)
+            self.assertEqual([(path.name, path.read_text()) for path in self.folder.iterdir()],
+                             [(f"{self.day()}.jsonl", "")])
+
+    @macos_log
+    def test_log_that_hangs_holds_up_nothing(self):
+        # The command asks for its children: neither the writer nor the process that started it is one.
+        p, writer = self.start_with_a_log_that_hangs("--", sys.executable, "-c", self.CHILDREN)
+        # This returns although the write never does: the writer keeps none of the caller's pipes.
+        self.assertEqual(Fixture.finish(self, p, timeout=20), (0, "no child\n", ""))
+        self.assertTrue(hs.pid_alive(writer()))
+        self.assertFalse(self.settled(p.pid, timeout=0.2))  # in the caller's group: ending the group ends it
+        # It holds no slot either: the pool is free, and the next command runs.
+        self.assertEqual(self.status_of(self.start("--status"))[1], "slot-0.lock\tfree\n")
+        self.assertEqual(self.finish(self.start("--", "echo", "next")), (0, "next\n", ""))
+        self.assertEqual([record["cmd"] for record in self.records()], ["echo next"])
+
+    @macos_log
+    def test_give_up_does_not_wait_for_the_log(self):
+        self.hold()
+        p, writer = self.start_with_a_log_that_hangs("--max-wait", "0.3", "--", "echo", "ran")
+        rc, out, err = Fixture.finish(self, p, timeout=20)
+        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
+        self.assertTrue(hs.pid_alive(writer()))
+
+    @macos_log
+    def test_log_writer_ends_itself_after_its_limit(self):
+        p, writer = self.start_with_a_log_that_hangs("--", "true", limit=2)
+        self.assertEqual(Fixture.finish(self, p, timeout=20)[0], 0)
+        writer()
+        self.assertTrue(self.settled(p.pid))  # two minutes before the write would return
+
+    @macos_log
+    def test_writer_that_cannot_list_its_descriptors_is_not_started(self):
+        # Without the list nobody can say that every inherited descriptor is closed (a full descriptor
+        # table, no /dev/fd): then nothing is started, and so there is no line.
+        p, _ = self.start_changed("real = os.listdir\n"
+                                  "def no_list(path='.'):\n"
+                                  "    if path == '/dev/fd':\n"
+                                  "        raise OSError(24, 'Too many open files')\n"
+                                  "    return real(path)\n"
+                                  "os.listdir = no_list\n", "--", "echo", "ran")
+        self.assertEqual(self.finish(p), (0, "ran\n", ""))
+        self.assertFalse(self.folder.exists())
+
+    CHILDREN = ("import os\ntry:\n    os.waitpid(-1, os.WNOHANG)\n    print('a child')\n"
+                "except ChildProcessError:\n    print('no child')\n")  # a command that asks for its children
+
+    def test_no_log_outside_macos(self):
+        # On macOS an orphan belongs to launchd. Elsewhere it can come back to the caller and be a child
+        # of the command (process 1 of a container, a Linux child subreaper), so heavy-slot starts
+        # nothing there and writes no log. On macOS the test tells heavy-slot that it runs on Linux.
+        p, mark = self.start_changed("sys.platform = 'linux'\n"
+                                     "fork = os.fork\n"
+                                     "def marked():\n"
+                                     "    open(sys.argv[2], 'w').close()\n"
+                                     "    return fork()\n"
+                                     "os.fork = marked\n", "--", sys.executable, "-c", self.CHILDREN)
+        self.assertEqual(self.finish(p), (0, "no child\n", ""))
+        self.assertFalse(mark.exists())
+        self.assertFalse(self.folder.exists())
+
+    def test_writers_that_create_the_day_file_together_all_get_their_line(self):
+        # macOS tells all but one of several processes that create one file below a folder descriptor
+        # at the same moment that there is no such file (seen on macOS 27.2 on both hosts: 241 and 544
+        # of 2400 opens by eight processes at a time). The first admissions of a day can meet like that.
+        code = ("import os, sys\n"
+                "from pathlib import Path\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import heavy_slot as hs\n"
+                "for trial in range(25):\n"
+                "    pool = Path(sys.argv[2]) / f'pool-{trial}'\n"
+                "    pool.mkdir()\n"
+                "    gate, opener = os.pipe()\n"
+                "    writers = []\n"
+                "    for number in range(8):\n"
+                "        writer = os.fork()\n"
+                "        if writer == 0:\n"
+                "            try:\n"
+                "                os.close(opener)\n"
+                "                os.read(gate, 1)  # all of them go on when the parent closes its end\n"
+                "                hs.write_line(pool, os.stat(pool), '2026-01-01', b'{}\\n')\n"
+                "            finally:\n"
+                "                os._exit(0)\n"
+                "        writers.append(writer)\n"
+                "    os.close(gate)\n"
+                "    os.close(opener)\n"
+                "    for writer in writers:\n"
+                "        os.waitpid(writer, 0)\n"
+                "    print(len((pool / hs.LOG / '2026-01-01.jsonl').read_bytes().splitlines()))\n")
+        out = subprocess.run([sys.executable, "-c", code, str(TOOL), str(self.tmp)], env=self.env,
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual((out.returncode, out.stdout.split(), out.stderr), (0, ["8"] * 25, ""))
+        # The same without any luck in the timing: "no such file" once, and the line is there ...
+        self.dir.mkdir(parents=True)
+        real = os.open
+        refused = []
+
+        def no_day_file(path, flags, mode=0o777, *, dir_fd=None):
+            if str(path).endswith(".jsonl") and len(refused) < refusals:
+                refused.append(path)
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+            return real(path, flags, mode, dir_fd=dir_fd)
+
+        refusals = 1
+        with mock.patch.object(os, "open", side_effect=no_day_file):
+            hs.write_line(self.dir, os.stat(self.dir), self.day(), b"{}\n")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual((self.folder / f"{self.day()}.jsonl").read_bytes(), b"{}\n")
+        # ... twice (the folder is gone): no second line, nothing is raised, and there is no third try.
+        refusals = 3
+        with mock.patch.object(os, "open", side_effect=no_day_file):
+            hs.write_line(self.dir, os.stat(self.dir), self.day(), b"{}\n")
+        self.assertEqual(len(refused), 3)
+        self.assertEqual((self.folder / f"{self.day()}.jsonl").read_bytes(), b"{}\n")
+
+    @macos_log
+    def test_line_goes_to_the_pool_of_the_admission_or_nowhere(self):
+        # The writer finds the pool by its path, some milliseconds after the admission. A pool path
+        # through a symlink is fine (the line is in the pool the link names) ...
+        first, second = self.tmp / "first", self.tmp / "second"
+        first.mkdir()
+        second.mkdir()
+        self.dir.symlink_to(first)
+        self.assertEqual(self.finish(self.start("--", "echo", "ran")), (0, "ran\n", ""))
+        self.assertEqual([record["cmd"] for record in self.records()], ["echo ran"])
+        self.assertEqual([path.name for path in (first / hs.LOG).iterdir()], [f"{self.day()}.jsonl"])
+        # ... and when the link names another directory by the time the writer comes (here: as soon as
+        # the first child is there), nothing is created or written, in neither of the two.
+        p, mark = self.start_changed("detach = hs.detach\n"
+                                     "def repoint():\n"
+                                     "    os.symlink(sys.argv[2] + '.pool', sys.argv[2])\n"
+                                     "    os.replace(sys.argv[2], os.environ['HEAVY_SLOT_DIR'])\n"
+                                     "    detach()\n"
+                                     "hs.detach = repoint\n", "--", "echo", "ran")
+        Path(f"{mark}.pool").symlink_to(second)
+        self.assertEqual(self.finish(p), (0, "ran\n", ""))
+        self.assertEqual(os.path.realpath(self.dir), os.path.realpath(second))
+        self.assertEqual(list(second.iterdir()), [])
+        day_file = first / hs.LOG / f"{self.day()}.jsonl"
+        self.assertEqual(len(day_file.read_text().splitlines()), 1)  # still the one line of before
+
+    @macos_log
+    def test_nothing_in_the_log_folder_is_ever_removed(self):
+        # heavy-slot appends to the day's file and touches nothing else: old days stay until the user
+        # removes them.
+        self.folder.mkdir(parents=True, mode=0o700)
+        names = {"1999-01-01.jsonl", f"{self.day(400)}.jsonl", f"{self.day(1)}.jsonl", "notes"}
+        for name in names:
+            (self.folder / name).write_text("kept\n")
+        self.assertEqual(self.finish(self.start("--", "true"))[0], 0)
+        self.assertEqual({path.name: path.read_text() for path in self.folder.iterdir() if path.name in names},
+                         dict.fromkeys(names, "kept\n"))
+        self.assertEqual({path.name for path in self.folder.iterdir()}, names | {f"{self.day()}.jsonl"})
+
+    @macos_log
+    def test_no_process_for_the_writer_costs_the_line_and_nothing_else(self):
+        # The caller forks once, its first child once more for the writer: that one fails (EAGAIN).
+        p, _ = self.start_changed("import errno\n"
+                                  "fork, forks = os.fork, []\n"
+                                  "def second_fails():\n"
+                                  "    forks.append(1)\n"
+                                  "    if len(forks) == 2:\n"
+                                  "        raise OSError(errno.EAGAIN, 'no more processes')\n"
+                                  "    return fork()\n"
+                                  "os.fork = second_fails\n", "--", "echo", "ran")
+        self.assertEqual(self.finish(p), (0, "ran\n", ""))
+        self.assertFalse(self.folder.exists())
+
+    @macos_log
+    def test_no_process_or_no_record_means_no_line(self):
+        self.dir.mkdir(parents=True)
+        with mock.patch.object(os, "fork", side_effect=OSError(errno.EAGAIN, "no more processes")) as fork:
+            hs.note(self.dir, "start", slot="slot-0.lock")
+        self.assertEqual(fork.call_count, 1)
+        # nothing that goes wrong with the record may stop the command, whatever its kind
+        with mock.patch.object(hs, "record_line", side_effect=TypeError("no record")), \
+                mock.patch.object(os, "fork") as fork:
+            hs.note(self.dir, "start", slot="slot-0.lock")
+        fork.assert_not_called()
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    @macos_log
+    def test_record_after_a_cut_short_one_stays_readable(self):
+        # A short write (disk full) leaves a record without its newline, and the next admission's
+        # record follows on the same line: --stats counts every whole record of that line, the cut
+        # one too when only its newline is missing.
+        whole = json.dumps({"event": "start", "run": "first"})
+        for name, cut, counted in (("in-the-middle", '{"event": "start", "run": "cut sh', {"next": 1}),
+                                   ("before-the-newline", whole, {"first": 1, "next": 1}),
+                                   ("many-cut-starts", '{"' * 2000, {"next": 1})):
+            with self.subTest(name):
+                pool = self.tmp / name
+                (pool / hs.LOG).mkdir(parents=True, mode=0o700)
+                path = pool / hs.LOG / f"{self.day()}.jsonl"
+                path.write_text(cut)
+                os.chmod(path, 0o600)
+                p = self.start("--dir", str(pool), "--", "true", AGENT_RUN_NAME="next")
+                self.assertEqual(self.finish(p)[0], 0)
+                text = path.read_text()
+                self.assertTrue(text.startswith(cut + "{") and text.count("\n") == 1, text)
+                report = json.loads(self.finish(self.start("--dir", str(pool), "--stats", "--json"))[1])
+                self.assertEqual(report["days"][0]["by_run"], counted)
+
+    def test_salvage_reads_every_whole_record_of_a_line(self):
+        self.assertEqual(hs.salvage('{"a": 1}{"b": 2}\n'), [{"a": 1}, {"b": 2}])
+        self.assertEqual(hs.salvage('{"cut": "x{"b": 2}\n'), [{"b": 2}])
+        self.assertEqual(hs.salvage('{"cut": "x{"b": 2}{"c": 3}{"cut\n'), [{"b": 2}, {"c": 3}])
+        # any number of cut starts before a record, and a string that ends in `{` inside one
+        self.assertEqual(hs.salvage('{"' * 50000 + '{"a": 1}\n'), [{"a": 1}])
+        self.assertEqual(hs.salvage('{"cut{"cmd": "x {", "n": 1}\n'), [{"cmd": "x {", "n": 1}])
+        for line in ("", "\n", "not json", '{"cut', '{"a": ' + "[" * 100000, '{"' * 50000):
+            self.assertEqual(hs.salvage(line), [], line[:20])
+
+    def test_salvage_finds_the_longest_record(self):
+        # Every start is tried on RECORD_MAX characters: the longest record heavy-slot can write fits.
+        wide = "\U0001f600"  # twelve characters in the file
+        with mock.patch.object(os, "getcwd", return_value=wide * 500), \
+                mock.patch.object(hs.socket, "gethostname", return_value=wide * 255), \
+                mock.patch.dict(os.environ, {"AGENT_RUN_NAME": wide * 500}):
+            _, line = hs.record_line("start", slot=f"slot-{hs.MAX_SLOTS - 1}.lock", waited_s=31536000.0,
+                                     label=wide * 120, cmd=hs.shown_command([wide * 80] * 40), exclusive=True)
+        text = line.decode("ascii")
+        record = json.loads(text)
+        self.assertEqual([len(record[key]) for key in ("cmd", "cwd", "host", "label", "run")],
+                         [400, 400, 255, 120, 120])
+        self.assertGreater(len(text), 12 * 1280)  # all but a few of those characters are wide
+        self.assertLess(len(text), hs.RECORD_MAX // 2)
+        self.assertEqual(hs.salvage('{"cut' + text), [record])
+
+    def test_has_acl(self):
+        path = self.tmp / "file"
+        path.write_text("")
+
+        def acl():
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                return hs.has_acl(fd)
+            finally:
+                os.close(fd)
+
+        self.assertFalse(acl())
+        if sys.platform != "darwin":
+            self.assertFalse(hs.has_acl(-1))  # elsewhere the mode bits say it all
+            return
+        self.assertTrue(hs.has_acl(-1))  # no answer counts as an ACL
+        mode = stat.S_IMODE(path.stat().st_mode)
+        subprocess.run(["/bin/chmod", "+a", "everyone allow read", str(path)], check=True)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)  # the mode bits do not show it
+        self.assertTrue(acl())
+        with mock.patch.dict(sys.modules, {"ctypes": None}):  # the import fails: no answer either
+            self.assertTrue(acl())
+
+    def test_stats_sums_up_each_day(self):
+        ws = "/Users/x/workspaces/ws-demo/repo"
+        self.write_day(0, {"event": "start", "run": "a", "waited_s": 10}, {"event": "start", "run": "a", "waited_s": 30},
+                       {"event": "start", "run": "", "cwd": ws, "waited_s": 20.26}, {"event": "gave_up", "waited_s": 7200},
+                       "not json", "[1]", '{"event": "start", "waited_s": 1e999}', {"event": "other"},
+                       "[" * 100000)
+        self.write_day(1, {"event": "start", "run": "b", "cwd": "/tmp/x", "waited_s": 0},
+                       {"event": "start", "run": "b", "waited_s": 20})
+        self.write_day(2, {"event": "start", "run": "outside the window"})
+        rc, out, err = self.finish(self.start("--stats", "2"))
+        self.assertEqual((rc, err), (0, ""))
+        # median and longest wait: of the admissions (0, 10, 20.26, 30 -> 15.13); waited_h: with the give-up
+        self.assertEqual(out.splitlines(), [
+            "day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\tmost admissions",
+            f"{self.day()}\t4\t1\t15\t30\t2.0\ta 2, unknown 1, ws-demo 1",
+            f"{self.day(1)}\t2\t0\t10\t20\t0.0\tb 2"])
+        rc, out, err = self.finish(self.start("--stats", "2", "--json"))
+        self.assertEqual((rc, err), (0, ""))
+        report = json.loads(out)
+        self.assertEqual(report["host"], hs.socket.gethostname().split(".")[0])
+        self.assertEqual(report["days"][0], {"day": self.day(), "runs": 4, "gave_up": 1, "wait_median_s": 15.1,
+                                             "wait_max_s": 30.0, "waited_s": 7260.3,
+                                             "by_run": {"a": 2, "ws-demo": 1, "unknown": 1}})
+        self.assertEqual(report["days"][1]["wait_median_s"], 10.0)
+        self.assertEqual([row["day"] for row in report["days"]], [self.day(), self.day(1)])
+
+    def test_stats_default_window_and_top_five(self):
+        self.write_day(hs.DEFAULT_STATS_DAYS - 1, *({"event": "start", "run": f"r{k}"} for k in range(7)))
+        self.write_day(hs.DEFAULT_STATS_DAYS, {"event": "start", "run": "too old"})
+        rc, out, _ = self.finish(self.start("--stats"))
+        self.assertEqual(rc, 0)
+        [row] = out.splitlines()[1:]
+        self.assertTrue(row.endswith("\tr0 1, r1 1, r2 1, r3 1, r4 1, +2 more"), row)
+
+    def test_stats_without_a_log_reads_nothing_and_creates_nothing(self):
+        rc, out, err = self.finish(self.start("--stats"))
+        self.assertEqual((rc, err, len(out.splitlines())), (0, "", 1))
+        self.assertEqual(json.loads(self.finish(self.start("--stats", "--json"))[1])["days"], [])
+        self.assertFalse(self.dir.exists())
+
+    def test_stats_skips_a_day_that_is_no_regular_file(self):
+        self.folder.mkdir(parents=True)
+        os.mkfifo(self.folder / f"{self.day()}.jsonl")
+        target = self.tmp / "target"
+        target.write_text(json.dumps({"event": "start", "run": "linked"}) + "\n")
+        (self.folder / f"{self.day(1)}.jsonl").symlink_to(target)
+        (self.folder / f"{self.day(2)}.jsonl").mkdir()
+        self.write_day(3, {"event": "start", "run": "read"})
+        rc, out, err = self.finish(self.start("--stats", "--json"), timeout=10)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual([(row["day"], row["by_run"]) for row in json.loads(out)["days"]],
+                         [(self.day(3), {"read": 1})])
+
+    def test_stats_usage(self):
+        for args, text in ((("--stats", "--status"), "--status and --stats do not go together"),
+                           (("--stats", "0"), "must be between 1 and 366"),
+                           (("--stats", "367"), "must be between 1 and 366"),
+                           (("--stats", "week"), "invalid stats_days value")):
+            with self.subTest(args):
+                rc, out, err = self.finish(self.start(*args))
+                self.assertEqual((rc, out), (hs.EX_USAGE, ""))
+                self.assertIn(text, err)
+
+    def test_shown_command(self):
+        self.assertEqual(hs.shown_command(["env", "A=secret", "_b9=x=y", "--tier=full", "tests/x.py::t[a=b]", "=x"]),
+                         "env A=... _b9=... --tier=full tests/x.py::t[a=b] =x")
+        self.assertEqual(hs.shown_command(["sh", "-c", "TOKEN=abc run\nnow"]), "sh -c TOKEN=...")
+        self.assertEqual(hs.shown_command(["a\tb\x1b[0m", "c"]), "a b [0m c")
+        self.assertEqual(hs.shown_command(["x" * 81]), "x" * 77 + "...")
+        self.assertEqual(hs.shown_command(["x" * 80]), "x" * 80)
+        self.assertEqual(len(hs.shown_command(["word"] * 500)), len(" ".join(["word"] * 40)))
+        self.assertEqual(len(hs.shown_command(["y" * 80] * 40)), 400)
+
+    def test_who_and_seconds(self):
+        self.assertEqual(hs.who({"run": "r", "cwd": "/a/ws-x/y"}), "r")
+        self.assertEqual(hs.who({"run": "", "cwd": "/a/ws-x/y"}), "ws-x")
+        self.assertEqual(hs.who({"run": 5, "cwd": "/a/b/"}), "b")
+        for record in ({}, {"cwd": "/"}, {"cwd": None}, {"cwd": ""}):
+            self.assertEqual(hs.who(record), "unknown")
+        self.assertEqual(len(hs.who({"run": "n" * 500})), 120)
+        for value in (True, "5", None, -1, float("nan"), float("inf"), 10 ** 400, [1]):
+            self.assertEqual(hs.seconds(value), 0.0, repr(value))
+        self.assertEqual((hs.seconds(5), hs.seconds(2.5), hs.seconds(1e12)), (5.0, 2.5, 366 * 86400.0))
 
 
 if __name__ == "__main__":
