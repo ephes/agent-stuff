@@ -5,8 +5,8 @@
 - Skill diet (2026-12-09): the work-app flow is the main text; the file-flow
   prompt v1 and runner reference moved to `file-flow.md` (read only after a
   rollback, window until about 2026-12-17). The work-app prompt is now v4:
-  self-contained manual usage reporting, no `claude-katharina` pool (out of
-  service since 2026-12-03). History in
+  self-contained manual usage reporting for both Claude pools (`claude`,
+  `claude-katharina`) and Codex. History in
   `docs/archive/rule-history/coordinator-start.md`.
 - Nothing stays parked because of review rounds (owner 2026-12-09: "nie
   gefragt, nie geparkt"): the restart check re-dispatches slices an agent

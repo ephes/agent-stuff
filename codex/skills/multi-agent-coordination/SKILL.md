@@ -239,7 +239,7 @@ Owner decision 2026-11-16: the owner steers in the coordinator chat.
 - Before creating an item or proposing work (scout bundles included), check
   `work rejected --search "<key words>"`; do not re-propose what the owner
   marked *Not wanted* unless something materially changed, and then say what
-  (`work-ledger`, **Planning and picking work**).
+  (`work-ledger`, **Planning**).
 - New work goes to the end of Next or Later with a plain German `--summary`
   and, while the owner has something to decide, a `--decision` question
   (`work-ledger`, **Items**); campaign items get `--campaign <slug>` (never
@@ -252,8 +252,9 @@ Owner decision 2026-11-16: the owner steers in the coordinator chat.
 
 ## Quota pacing
 
-Pools: Claude main (`claude`) and Codex. The second Claude account
-(`claude-katharina`) has been out of service since 2026-12-03.
+Pools: Claude main (`claude`), the second Claude account (`claude-katharina`,
+a pool of its own again since 2026-12-09, **Two Claude accounts** below) and
+Codex. Read fresh usage first.
 
 1. **Choosing the pool for a worker or review** (owner 2026-11-04). Keep only
    pools allowed for the task (account, model, review rules).
@@ -298,12 +299,30 @@ applies these rules and reserves capacity atomically across coordinators.
   is used up; the review loops run it themselves, Codex launchers run it first.
   With Codex used up, dispatch Claude workers and gate reviews per rule 5.
 - **Usage reporting is mandatory**; stale usage is a coordinator bug. The
-  LaunchAgent `de.wersdoerfer.usage-collect` (studio and atlas) reports Claude
-  and Codex every 15 minutes (weekly windows only: Claude "Weekly · all
+  LaunchAgent `de.wersdoerfer.usage-collect` (studio and atlas) reports both
+  Claude accounts (pools `claude`, `claude-katharina`) and Codex every 15 minutes (weekly windows only: Claude "Weekly · all
   models" and per model, Codex weekly). At session start and every check run `work usage
   status --max-age 30m --provider claude`; when stale, read
   `~/.local/state/usage-collect/latest.txt` on the host and report by hand
   (commands: `work-ledger`; the periodic prompt in `coordinator-start`).
+
+- **Two Claude accounts.** The owner has a second Claude account, a pool of
+  its own again since 2026-12-09 (agent-run CHANGELOG): the work app offers
+  `claude-katharina` on both hosts, `work run create … --account katharina`
+  selects it, and the runner starts it with `CLAUDE_CONFIG_DIR=~/.claude-katharina`
+  (own login, history and memory; `CLAUDE.md`, `settings.json`, skills,
+  commands, agents and hooks are symlinked from `~/.claude`). Interactively,
+  the chezmoi functions `claude-katharina` (auto permission mode) and
+  `claude-katharina-yolo` start it; the desktop app and plain `claude` stay on
+  the main account. When one account has weekly quota left that would expire
+  unused, propose adding (or starting the next queued) workers on it; never
+  move running ones. Its
+  workers do not see the main account's memory, so their brief carries the
+  rules, including the decision classes. Its usage is its own pool (account
+  `katharina`, never mixed into the main account); without a fresh reading it
+  counts as unknown unless the owner gives the number. Interactive panes run
+  on a fast, always-awake machine (atlas or studio, not the CPU-bound
+  claascraft laptop).
 
 ## Periodic checks
 

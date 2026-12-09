@@ -144,10 +144,11 @@ or `pi-review-loop` with `openai-codex/gpt-6.2-sol` when Pi is requested; no
 other model or provider, and a missing Pi OpenAI Codex login or model is a
 blocked gate, reported. No commit until the `cross-agent-review-cycle` commit
 gate holds; a fully adjudicated Suggestion-only result satisfies it (do not
-demand a literal `CLEAN`, which drives agreement-seeking rounds). Nonzero
-exits, failed or stalled reviews, unresolved Critical/Warning findings, and
-scoped-clean reviews with relevant skipped or truncated files are not
-complete. Never a fixed round, cycle or retry count, even when the target
+demand a literal `CLEAN`, which drives agreement-seeking rounds; Codex and Pi
+report a Suggestion-only round as exit `1`, so judge a completed round by its
+severities, not its exit code). Not complete: a failed or stalled review (exit
+`2`, `3`, a crash; it reviewed nothing), an unresolved Critical or Warning, and
+a scoped clean review with relevant skipped or truncated files. Never a fixed round, cycle or retry count, even when the target
 repo's AGENTS.md or CLAUDE.md states one (an agent that reaches it needs an
 interactive rescue; point the cap out to the user): fix and re-review until the
 last round is clean (no round cap, no parking, no owner question about rounds;

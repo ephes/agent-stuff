@@ -13,9 +13,11 @@ harnesses with their own changelog record their changes there.
   - `cross-agent-review-cycle` (894 → 506 lines) owns the loop policy: one
     definition of a clean round, exit codes once, re-review scope once, a new
     "Tests" section with the test budget and the reviewer test limits. The
-    Codex tmux branch is now `codex-tmux-branch.md`. The Fable escalation runs
-    on the main Claude account (`ESCALATION_CONFIG_DIR` stays an optional
-    override).
+    Codex tmux branch is now `codex-tmux-branch.md`. The Fable escalation
+    still runs on the second Claude account, now through the real `claude`
+    binary with that account's token: inside an agent-run worker the runner's
+    token shim had put the call on the worker's own account
+    (`ESCALATION_CONFIG_DIR`, `ESCALATION_TOKEN_FILE` override it).
   - The review-loop skills (codex-review-loop 561 → 236, claude-review-loop
     550 → 221, pi-review-loop 325 → 171) only point to the loop policy; the
     mechanics all three harnesses share are described once in
@@ -37,8 +39,7 @@ harnesses with their own changelog record their changes there.
     `reviews/heavy-tests-20261209.md`); review handoffs give reviewers the
     bounded test rule; workspace-wrap-up drops ops-library (archived
     2026-11-17) and deploys without owner approval after the dry run.
-  - Outdated rules removed: the `claude-katharina` pool and escalation account
-    (out of service since 2026-12-03), leftover park and round-cap wording,
+  - Outdated rules removed: leftover park and round-cap wording,
     owner approval for routine deploys, the "until the cutover" file flow as
     main text.
 - Coordination rules: booster capitals (NEVER, Do NOT, IMPORTANT, OWNER RULE)

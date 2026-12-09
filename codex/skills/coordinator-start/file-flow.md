@@ -15,9 +15,8 @@ work-app prompt. In the file flow:
   `multi-agent-coordination/file-flow.md`.
 
 The second Claude account (`claude-katharina`, `~/.claude-katharina`) that the
-prompt and the reference below use has been out of service since 2026-12-03
-(owner); after a rollback, skip its usage line and run clerks on the account
-the owner names.
+prompt and the reference below use is a pool of its own again since
+2026-12-09.
 
 ## Periodic check prompt v1 (file flow)
 

@@ -11,9 +11,8 @@ Moved out on 2026-12-09 (skill diet, ops-meta
 - The file-flow periodic prompt v1 and the file-flow runner reference
   (feeder, autoround, automerge, Katharina clerks on the second Claude
   account) moved to `codex/skills/coordinator-start/file-flow.md` for the
-  rollback window after the 2026-12-03 cutover (until about 2026-12-17). The
-  second Claude account has been out of service since 2026-12-03.
+  rollback window after the 2026-12-03 cutover (until about 2026-12-17).
 - Work-app prompt versions: v2 at the cutover; v3 (2026-12-09) restarts clerks
   blocked by a temporary blocker; v4 (2026-12-09) is self-contained (manual
-  usage reporting no longer points at the v1 prompt) and drops the
-  `claude-katharina` pool.
+  usage reporting no longer points at the v1 prompt) and reads both Claude
+  pools by hand when usage-collect is stale.

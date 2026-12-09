@@ -66,10 +66,10 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
 - **Pick up answers** (`work responses`) at the start of a coordination turn;
   act on each, then `work consume <id>`.
 - **Usage**, weekly windows only. The LaunchAgent `de.wersdoerfer.usage-collect`
-  reports every 15 minutes on the Studio and atlas (Claude main account and
-  Codex; the `claude-katharina` pool is out of service since 2026-12-03). By
+  reports every 15 minutes on the Studio and atlas (both Claude accounts, pools
+  `claude` and `claude-katharina`, and Codex). By
   hand, when that is stale: `agent-stuff/tools/claude-usage-read/bin/claude-usage-read
-  [config dir] --report --pool claude`, or per window `work usage report
+  [config dir] --report --pool claude|claude-katharina`, or per window `work usage report
   --provider claude --pool claude --window "<e.g. Weekly · all models>" --used
   <pct> --resets-at <iso> --observed-at now --source "claude-desktop
   get_usage"`; `work usage collect-codex`. Before relying on numbers run

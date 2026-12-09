@@ -76,8 +76,10 @@ them with their normal git workflow after checking branch and upstream state.
 
 When runtime behavior on a host changes: `just pyinfra-check <service>
 [host]` (dry run), then `just deploy-one <service>`, then live verification.
-Agents deploy themselves; no owner approval and no backup step before the
-deploy (nightly backups cover it).
+Routine deploys of existing services (class A) need no owner approval and no
+backup step before the deploy (nightly backups cover it). A new deploy path, a
+migration, a shared-service change or a retirement is class B: independent
+plan review first (`multi-agent-coordination`, **Decision classes**).
 
 ## Final report
 

@@ -87,7 +87,9 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas. Otherwise read
    ~/.local/state/usage-collect/latest.txt on the host ("stale" = /usage printed no windows, e.g. HTTP 429, and the
    cached reading was sent with its older observed_at, or not sent when no newer) and report by hand:
-   ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read --report --pool claude; work usage collect-codex.
+   ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read --report --pool claude;
+   ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read ~/.claude-katharina --report --pool claude-katharina;
+   work usage collect-codex.
    Do not re-run the reader in a loop: the CLI does not ask again for up to ~50 minutes. Only if it cannot read the
    main account: read get_usage and report each weekly window it shows with
    work usage report --provider claude --pool claude --window "<window>" --used N --resets-at <iso> --observed-at now --source "claude-desktop get_usage".
