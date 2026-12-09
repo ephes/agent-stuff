@@ -210,51 +210,41 @@ PREVIOUS_NOTE = ("\n\nPrevious attempt (runner): this run already ran on this ho
                  " of the work app take precedence over it.\n")
 
 
-def previous_report(adir, run):
-    """The final message (``report.out``) of the latest ended attempt of the same run on this host,
-    for the next attempt's brief: ``{"attempt", "state", "exit", "ended", "path"}`` or None.
+def previous_report(adir, run, host):
+    """The final message (``report.out``) of the run's latest ended attempt whose worker ran, for
+    the next attempt's brief: ``{"attempt", "state", "exit", "ended", "path"}`` or None.
 
-    Only the run's own directory is looked at (another run on the same repo never counts), only
-    attempts whose worker ran and whose result the runner wrote, and the latest of them by start.
-    When that one has no final message here (none written, a host change, removed by ``gc``) there
-    is no pointer: an older report would describe a state that a later attempt already changed."""
+    Which attempt that is comes from the work app's history of this run (``run["attempts"]`` in the
+    start answer), not from the local directories: an attempt on the other host in between would
+    otherwise leave an older local report looking like the latest. Only when that attempt ran on
+    this host and its final message is here is there a pointer; never an older report instead, and
+    never one of another run (the history is this run's)."""
+    history = run.get("attempts")
+    if not isinstance(history, list):
+        return None
     adir = Path(adir)
-    latest = None
-    try:
-        siblings = [p for p in adir.parent.iterdir() if p != adir and store.ATTEMPT_RE.match(p.name)]
-    except OSError:
+    ended = [a for a in history if isinstance(a, dict) and a.get("model_ran") is True
+             and isinstance(a.get("finished_at"), str) and a.get("finished_at")
+             and isinstance(a.get("attempt_id"), str) and a["attempt_id"] != adir.name]
+    if not ended:
         return None
-    for path in siblings:
-        try:
-            att = store.read_json(path / "attempt.json")
-            res = store.read_json(path / "result.json")
-            ended_ns = (path / "result.json").stat().st_mtime_ns
-        except (OSError, ValueError):
-            continue
-        if not isinstance(att, dict) or not isinstance(res, dict) or not res.get("model_ran"):
-            continue
-        if att.get("name") != run.get("name") or att.get("attempt_id") != path.name:
-            continue
-        prior_id = (att.get("run") or {}).get("id") if isinstance(att.get("run"), dict) else None
-        if prior_id is not None and run.get("id") is not None and prior_id != run.get("id"):
-            continue  # a run of the same name that the work app no longer has: not this run's history
-        # the start (seconds), then the time the result was written (finer: two quick attempts)
-        key = (str(att.get("started_at") or att.get("created_at") or ""), ended_ns)
-        if latest is None or key > latest[0]:
-            latest = (key, path, att, res)
-    if latest is None:
+    last = max(ended, key=lambda a: a["finished_at"])
+    if last.get("host") != host or not store.ATTEMPT_RE.match(last["attempt_id"]):
         return None
-    _, path, att, res = latest
-    report = path / "report.out"
+    prior = adir.parent / last["attempt_id"]
+    report = prior / "report.out"
     try:
-        if not report.is_file() or report.is_symlink() or report.stat().st_size == 0:
+        att = store.read_json(prior / "attempt.json")
+        if not isinstance(att, dict) or att.get("attempt_id") != last["attempt_id"]:
             return None
-    except OSError:
+        if report.is_symlink() or not report.is_file() or report.stat().st_size == 0:
+            return None
+    except (OSError, ValueError):
         return None
-    exit_code = res.get("exit_code")
-    ended = f"{clock(res['written_at'])} UTC" if res.get("written_at") else "at an unknown time"
-    return {"attempt": path.name, "state": str(res.get("state") or "unknown"),
-            "exit": "-" if exit_code is None else exit_code, "ended": ended, "path": str(report)}
+    exit_code = last.get("exit_code")
+    return {"attempt": last["attempt_id"], "state": str(last.get("state") or "unknown"),
+            "exit": "-" if exit_code is None else exit_code,
+            "ended": f"{clock(last['finished_at'])} UTC", "path": str(report)}
 
 
 def previous_note(previous):
@@ -351,7 +341,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
     ws, logs = workspace(run), adir / "logs"
     logs.mkdir(mode=0o700, exist_ok=True)
     started = clock(started)
-    previous = previous_report(adir, run)
+    previous = previous_report(adir, run, store.host())
     brief_path, report, log = adir / "brief.md", adir / "report.out", adir / "worker.log"
     for k in ("AGENT_RUN_DIR", "AGENT_RUN_ATTEMPT", "AGENT_RUN_NAME"):
         env.pop(k, None)

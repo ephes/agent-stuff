@@ -3,9 +3,10 @@
 ## Unreleased
 
 - The work-app heartbeat names the heavy-slot holders above a lowered slot count (scout E 1209,
-  bundle 10, after `se-c4-heavyslot` saw more held than configured slots): `draining=<n>` after
+  bundle 10, after `se-c4-heavyslot` saw more held than configured slots): `held_above=<n>` after
   `held`, the part of `held` that is left from a larger count. `held` keeps its meaning (every real
-  holder). A heavy-slot status without the field (an older heavy-slot) sends no `draining`.
+  holder). A diagnosis only: the work app places runs by the other tokens. A heavy-slot status
+  without the field (an older heavy-slot) sends no `held_above`.
 
 - The work-app heartbeat `watchdog-<host>` carries the host's capacity (owner 2026-12-09):
   `load1 cores slots held waiting max_load` from `heavy-slot --status --json` (new setting

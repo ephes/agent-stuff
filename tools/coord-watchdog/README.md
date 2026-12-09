@@ -141,10 +141,13 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
 - usage, load and swap as in file mode; no feeder, queue or automerge checks;
 - it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle, with the
   host's capacity in the note: `findings N load1=<1-min load> cores=<n> slots=<n> held=<n>
-  draining=<n> waiting=<n> max_load=<x>` (from `heavy-slot --status --json`, `HEAVY_SLOT_BIN`; without it only
-  `load1` and `cores`). `held` counts every real holder; `draining` is the part of it that holds a
-  slot above a lowered count until its command ends (so `held` above `slots` explains itself; only
-  sent when the heavy-slot status has the field). The work app reads these tokens to place runs with host `any` on the less
+  held_above=<n> waiting=<n> max_load=<x>` (from `heavy-slot --status --json`, `HEAVY_SLOT_BIN`;
+  without it only `load1` and `cores`). `held` counts every real holder; `held_above` is the part of it that holds a
+  slot above the current count (a command admitted before the count was lowered, or an
+  `--exclusive` run, which takes every slot file of the pool), so `held` above `slots` explains
+  itself. `held_above` is a diagnosis for the reader of the heartbeat: the work app does not use it,
+  and it is only sent when the heavy-slot status has the field. The work app reads the other
+  tokens to place runs with host `any` on the less
   loaded host and to stop new starts on an overloaded one (work-ledger `docs/runs-api.md`, "Host
   placement"); the heartbeat is the only transport, so the watchdog must run on every execution
   host. Only the

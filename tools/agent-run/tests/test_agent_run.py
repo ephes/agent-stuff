@@ -517,7 +517,7 @@ class PreviousReportTests(Base):
         self.assertIn("no previous report", err1)
         second, brief2, _ = self.run_once("p1")
         self.assertIn(f"is in {first / 'report.out'}.", brief2)
-        self.assertIn(f"({first.name}, finished, exit 0, ended ", brief2)
+        self.assertIn(f"({first.name}, done, exit 0, ended ", brief2)
         third, brief3, err3 = self.run_once("p1")
         self.assertIn(f"is in {second / 'report.out'}.", brief3)
         self.assertNotIn(str(first), brief3)
@@ -530,29 +530,43 @@ class PreviousReportTests(Base):
         _, brief4, _ = self.run_once("p1")
         self.assertNotIn("Previous attempt", brief4)
 
-    def test_attempts_that_never_ran_or_belong_to_another_run_are_skipped(self):
+    def test_the_work_apps_history_decides_which_attempt_is_the_latest(self):
         name = "p2"
-        rdir = store.run_dir(name)
         current = store.attempt_dir(name, "c" * 8 + "-0000-4000-8000-" + "c" * 12)
 
-        def attempt(ch, started, model_ran=True, run_id=7, report="done\n"):
-            aid = ch * 8 + "-0000-4000-8000-" + ch * 12
-            adir = store.attempt_dir(name, aid)
-            store.write_json(adir / "attempt.json", {"name": name, "attempt_id": aid, "started_at": started,
-                                                     "run": {"name": name, "id": run_id}})
-            store.write_json(adir / "result.json", runner.make_result("failed", 1, "r", model_ran))
+        def aid(ch):
+            return ch * 8 + "-0000-4000-8000-" + ch * 12
+
+        def local(ch, report="done\n"):
+            adir = store.attempt_dir(name, aid(ch))
+            store.write_json(adir / "attempt.json", {"name": name, "attempt_id": aid(ch)})
             if report is not None:
                 (adir / "report.out").write_text(report)
             return adir
 
-        old = attempt("a", "2026-12-09T10:00:00+00:00")
-        attempt("b", "2026-12-09T11:00:00+00:00", model_ran=False, report=None)  # nothing ran
-        attempt("d", "2026-12-09T12:00:00+00:00", run_id=99)  # a run of the same name the app no longer has
-        self.assertEqual(old / "report.out",
-                         Path(launch.previous_report(current, {"name": name, "id": 7})["path"]))
-        attempt("e", "2026-12-09T13:00:00+00:00", report="")  # latest, but no final message
-        self.assertIsNone(launch.previous_report(current, {"name": name, "id": 7}))
-        self.assertTrue(rdir.is_dir())
+        def server(ch, hour, host="studio", model_ran=True, finished=True):
+            return {"attempt_id": aid(ch), "host": host, "state": "failed", "model_ran": model_ran,
+                    "exit_code": 1, "finished_at": f"2026-12-09T{hour:02d}:00:00+00:00" if finished else None}
+
+        def pick(*history):
+            got = launch.previous_report(current, {"name": name, "attempts": list(history)}, "studio")
+            return got and Path(got["path"]).parent.name
+
+        old = local("a")
+        local("d")  # a local directory the history does not name as the latest
+        self.assertEqual(aid("a"), pick(server("a", 10), server("b", 11, model_ran=False)))
+        self.assertIn("(" + aid("a") + ", failed, exit 1, ended 2026-12-09 10:00 UTC)",
+                      launch.PREVIOUS_NOTE.format(**launch.previous_report(
+                          current, {"name": name, "attempts": [server("a", 10)]}, "studio")))
+        # studio, then atlas, then studio again: the atlas attempt is the latest, its report is not here
+        self.assertIsNone(pick(server("a", 10), server("b", 11, host="atlas")))
+        self.assertIsNone(pick(server("a", 10), server("e", 12)))  # latest has no directory here
+        local("e", report="")
+        self.assertIsNone(pick(server("a", 10), server("e", 12)))  # latest without a final message
+        self.assertEqual(aid("a"), pick(server("a", 10), server("f", 13, finished=False)))  # not ended
+        self.assertIsNone(pick())  # first start
+        self.assertIsNone(launch.previous_report(current, {"name": name}, "studio"))  # no history
+        self.assertTrue(old.is_dir())
 
 
 class ProblemTests(Base):
@@ -614,6 +628,42 @@ class ProblemTests(Base):
         self.assertIn(f"attempt {aid} is ended", err.getvalue())
         self.assertFalse(problems.path(adir).exists())
         self.assertEqual("", problems.section(adir))
+
+    def test_every_accepted_problem_reaches_the_report(self):
+        aid = "d" * 8 + "-0000-4000-8000-" + "d" * 12
+        adir = store.attempt_dir("pr4", aid)
+        store.write_json(adir / "attempt.json", {"name": "pr4", "attempt_id": aid, "phase": "running"})
+        text = "\U0001F600" * problems.MAX_TEXT  # the worst JSON escaping
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            for _ in range(problems.MAX_ENTRIES):
+                self.assertEqual(0, problems.record(adir, aid, [text]))
+            self.assertEqual(2, problems.record(adir, aid, ["one more"]))
+        section = problems.section(adir)
+        self.assertEqual(problems.MAX_ENTRIES, section.count(text))
+        self.assertNotIn("dropped", section)
+
+    def test_a_hostile_problems_file_never_stalls_or_breaks_the_report(self):
+        aid = "b" * 8 + "-0000-4000-8000-" + "b" * 12
+        adir = store.attempt_dir("pr5", aid)
+        store.write_json(adir / "attempt.json", {"name": "pr5", "attempt_id": aid, "phase": "running"})
+        target = problems.path(adir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(target)  # a blocking open would hang here
+        self.assertEqual("", problems.section(adir))
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(2, problems.record(adir, aid, ["x"]))
+        self.assertIn("not a regular file", err.getvalue())
+        target.unlink()
+        outside = self.tmp / "outside.jsonl"
+        outside.write_text('{"text": "read through a link"}\n')
+        target.symlink_to(outside)
+        self.assertEqual("", problems.section(adir))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(2, problems.record(adir, aid, ["x"]))
+        self.assertEqual('{"text": "read through a link"}\n', outside.read_text())
+        target.unlink()
+        target.write_text("[" * 100_000 + "\n" + json.dumps({"text": "after"}) + "\n")
+        self.assertIn("1. (line dropped: not a recorded line)\n2. after\n", problems.section(adir))
 
     def test_limits_and_a_dead_runner_keeps_the_problems(self):
         aid = "e" * 8 + "-0000-4000-8000-" + "e" * 12

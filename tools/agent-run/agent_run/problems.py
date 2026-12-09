@@ -9,7 +9,9 @@ a secret or a second heading into the report.
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -19,7 +21,9 @@ FILE = "problems.jsonl"
 HEADING = "## Runner: harness problems"
 MAX_TEXT = 500        # characters of one problem
 MAX_ENTRIES = 50      # per attempt
-MAX_FILE = 256 * 1024 # bytes of the file the runner reads
+# Bytes of the file the runner reads. Room for every entry the command accepts, also in the worst
+# JSON escaping (an astral character becomes 12 bytes); the command refuses a line beyond it.
+MAX_FILE = MAX_ENTRIES * (12 * MAX_TEXT + 200)
 ACTIVE_PHASES = ("spawned", "running")
 NOTE = ("Harness problems: when the harness itself gets in your way (the runner, a review harness or"
         " relay, heavy-slot, the sandbox, a tool that fails or misbehaves), record each one when it"
@@ -53,13 +57,38 @@ def _inactive(adir, aid):
     return None
 
 
+def _read(file):
+    """At most MAX_FILE + 1 bytes of the worker-writable file, or None. Opened without following a
+    link and without blocking (a FIFO in its place never stalls the runner or ``deliver``), and
+    only a regular file is read."""
+    try:
+        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks, left = [], MAX_FILE + 1
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 16))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
 def _entries(adir):
     """The recorded lines, checked again: (text or None for a dropped line, why dropped)."""
-    try:
-        with open(path(adir), "rb") as fh:
-            data = fh.read(MAX_FILE + 1)
-    except OSError:
-        return []
+    data = _read(path(adir))
+    return [] if data is None else _parse(data)
+
+
+def _parse(data):
     cut = len(data) > MAX_FILE
     lines = data[:MAX_FILE].decode("utf-8", errors="replace").split("\n")
     if cut:
@@ -70,7 +99,7 @@ def _entries(adir):
             continue
         try:
             rec = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):  # a deeply nested line is just a bad line
             out.append((None, "not a recorded line"))
             continue
         text = rec.get("text") if isinstance(rec, dict) else None
@@ -110,11 +139,18 @@ def record(adir, aid, words):
         print("agent-run problem: the text has a secret-check finding (" + ", ".join(kinds)
               + "); describe the problem without the value. Nothing recorded", file=sys.stderr)
         return 1
-    if len(_entries(adir)) >= MAX_ENTRIES:
-        print(f"agent-run problem: {MAX_ENTRIES} problems already recorded for this attempt;"
-              " put the rest in your final message. Nothing recorded", file=sys.stderr)
-        return 2
     target = path(adir)
+    current = b""
+    if os.path.lexists(target):
+        current = _read(target)
+        if current is None:
+            print(f"agent-run problem: {target} is not a regular file; nothing recorded", file=sys.stderr)
+            return 2
+    line = len(json.dumps({"at": store.iso(), "text": text}, sort_keys=True)) + 1
+    if len(_parse(current)) >= MAX_ENTRIES or len(current) + line > MAX_FILE:
+        print(f"agent-run problem: {MAX_ENTRIES} problems (or their size) already recorded for this"
+              " attempt; put the rest in your final message. Nothing recorded", file=sys.stderr)
+        return 2
     store.ensure_dir(target.parent)
     store.journal_append(target, {"text": text})
     print(f"problem recorded ({len(_entries(adir))} in this attempt)")

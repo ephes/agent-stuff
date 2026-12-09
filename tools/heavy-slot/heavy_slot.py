@@ -548,8 +548,8 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
         "gate": gate,
         "slots": len(paths),
         "held": sum(s["state"] == "held" for s in slots),  # every real holder, those above the count too
-        # Of ``held``: holders above the count, left from a larger one; they end with their command.
-        "draining": sum(s["state"] == "held" and s.get("above", False) for s in slots),
+        # Of ``held``: slots above the count (left from a larger one) that a command or an exclusive run holds.
+        "held_above": sum(s["state"] == "held" and s.get("above", False) for s in slots),
         "waiting": len(waiting),
         "exclusive": exclusive[1] if exclusive[0] else None,
         "slot_states": slots,
@@ -566,8 +566,9 @@ def status(directory: Path, paths: list[Path], max_load: float, as_json: bool = 
     print(f"load\t{load}\tmax_load {snap['max_load']:g}\tgate {snap['gate']}\tcores {snap['cores']}")
     for slot in snap["slot_states"]:
         print(f"{slot['slot']}\t{slot['state']}" + (f"\t{slot['holder']}" if "holder" in slot else ""))
-    if snap["draining"]:
-        print(f"draining\t{snap['draining']}\theld above the count of {snap['slots']}, until their commands end")
+    if snap["held_above"]:
+        print(f"held_above\t{snap['held_above']}\theld above the count of {snap['slots']}"
+              " (slot files left from a larger count)")
     if snap["exclusive"]:
         print(f"exclusive\theld\t{snap['exclusive']}")
     for line in snap["waiters"]:

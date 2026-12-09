@@ -1,4 +1,5 @@
 """In-memory stand-in for the work app's runs API (docs/runs-api.md), for the runner tests."""
+import datetime
 import hashlib
 import json
 import re
@@ -168,7 +169,12 @@ class Handler(BaseHTTPRequestHandler):
                "pool": st.dispatch["pool"], "provider": st.dispatch["provider"],
                "model": run.get("model") or st.dispatch.get("model", ""),
                "effort": run.get("effort") or st.dispatch.get("effort", ""), "result": None}
-        answer = {"status": "started", "launch": st.launch, "run": dict(run), "attempt": dict(att),
+        # as the server: the full run carries its attempts, newest first
+        history = [{k: a.get(k) for k in ("attempt_id", "host", "state", "model_ran", "finished_at",
+                                          "exit_code")}
+                   for a in reversed(list(st.attempts.values())) if a["run"] == run["name"]]
+        answer = {"status": "started", "launch": st.launch, "run": dict(run, attempts=history),
+                  "attempt": dict(att),
                   "dispatch": dict(st.dispatch),
                   "review": dict(st.review) if run["kind"] == "clerk" else None,
                   "open_intents": [i for i in run["intents"] if not i.get("resolved")]}
@@ -246,6 +252,8 @@ class Handler(BaseHTTPRequestHandler):
                 parent = st.runs[run["parent"]]
                 parent["handoff_state"], parent["cleanup"] = "merged", "released"
             a["result"], a["digest"] = {"state": state}, d
+            a.update(model_ran=bool(body.get("model_ran")), exit_code=body.get("exit_code"),
+                     finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
             a["state"] = {"finished": "done"}.get(state, state)
             run["state"], run["current_attempt"] = state, None
             return self._send(200, {"state": state})
