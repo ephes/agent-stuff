@@ -250,8 +250,9 @@ settings, three read tools, no edits or commands), on the owner's second
 Claude account (`~/.claude-katharina`, a pool of its own again since
 2026-12-09), so the escalation does not draw on the account doing the work.
 `ESCALATION_CONFIG_DIR` and `ESCALATION_TOKEN_FILE` may name another account;
-for the main account set `ESCALATION_CONFIG_DIR=` (empty) and
-`ESCALATION_TOKEN_FILE=~/.config/claude-main/oauth-token`. The
+for the main account set `ESCALATION_CONFIG_DIR` to an empty value and
+`ESCALATION_TOKEN_FILE` to the main account's file
+(`~/.config/claude-main/oauth-token`). The
 command calls the real `claude`, not agent-run's token shim
 (`<run dir>/shim/claude`, which would load the worker's own token), clears the
 variables that would replace the login, and loads the chosen account's
