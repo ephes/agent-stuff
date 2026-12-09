@@ -673,9 +673,20 @@ def work_json(cfg: Config, *args: str) -> dict:
         detail = " ".join((r.stderr or r.stdout).split())[:200]
         raise WorkAppError(f"{' '.join(args[:3])} exit {r.returncode}: {detail}")
     try:
-        return json.loads(r.stdout or "{}")
+        data = json.loads(r.stdout or "{}")
     except ValueError:
         raise WorkAppError(f"{' '.join(args[:3])}: no JSON") from None
+    if not isinstance(data, dict):
+        raise WorkAppError(f"{' '.join(args[:3])}: the answer is no JSON object")
+    return data
+
+
+def rows(data: dict, key: str, what: str) -> list[dict]:
+    """``data[key]`` as a list of objects; WorkAppError for any other shape."""
+    value = data.get(key)
+    if not isinstance(value, list) or not all(isinstance(r, dict) for r in value):
+        raise WorkAppError(f"{what}: `{key}` is no list of objects")
+    return value
 
 
 def parse_iso(value: str | None) -> float | None:
@@ -699,22 +710,21 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     # The role (primary or not) comes from flags and heartbeats alone, validated: it also decides
     # whether the daily duties may run, which must not depend on the run lists below.
     try:
-        flags_doc = work_json(cfg, "flag", "list")
-        beats_doc = work_json(cfg, "heartbeats")
-        if not isinstance(flags_doc.get("flags"), list) or not isinstance(beats_doc.get("heartbeats"), list):
-            raise WorkAppError("flag list or heartbeats: the answer holds no list")
-        flags = flags_doc["flags"]
-        beats = {b["agent"]: parse_iso(b.get("last_seen")) for b in beats_doc["heartbeats"]}
-        named = {b["agent"] for b in beats_doc["heartbeats"]}
-    except (WorkAppError, KeyError, TypeError, AttributeError) as exc:
+        flags = rows(work_json(cfg, "flag", "list"), "flags", "flag list")
+        beat_rows = rows(work_json(cfg, "heartbeats"), "heartbeats", "heartbeats")
+        beats = {str(b.get("agent")): parse_iso(b.get("last_seen")) if isinstance(b.get("last_seen"), str)
+                 else None for b in beat_rows}
+        primary = next((f.get("value") for f in flags if f.get("name") == "watchdog_primary"), "") or "studio"
+        if not isinstance(primary, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", primary):
+            raise WorkAppError("flag watchdog_primary: not a host name")
+    except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         res.daily = False  # who is primary is unknown: no daily duty this cycle (it stays due)
         return True
-    primary = next((f.get("value") for f in flags if f.get("name") == "watchdog_primary"), "") or "studio"
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
     if primary != cfg.host:
         seen = beats.get(f"watchdog-{primary}")
-        if seen is None and f"watchdog-{primary}" in named:
+        if seen is None and f"watchdog-{primary}" in beats:
             res.daily = False  # the primary's heartbeat is there but unreadable: role unknown
         if seen is not None and now - seen <= cfg.f("PRIMARY_STALE_MIN") * 60:
             res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting nothing")
@@ -724,10 +734,8 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     try:
         # Imported runs ended before the switch; the 2-day margin only bounds the list size.
         recent = iso_utc(since - 2 * 86400)
-        unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs")
-        active = work_json(cfg, "run", "list", "--active").get("runs")
-        if not isinstance(unacked, list) or not isinstance(active, list):
-            raise WorkAppError("run list: the answer holds no list")
+        unacked = rows(work_json(cfg, "run", "list", "--unacknowledged", "--since", recent), "runs", "run list")
+        active = rows(work_json(cfg, "run", "list", "--active"), "runs", "run list")
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         return True
@@ -1093,13 +1101,15 @@ def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], i
         raise WorkAppError("run list truncated")
     groups: dict[str, list] = {}
     reports, withheld = 0, 0
-    for run in listing.get("runs") or []:
+    for run in rows(listing, "runs", "run list"):
+        if not isinstance(run.get("name"), str):
+            raise WorkAppError("run list: a run without a name")
         last = run.get("last_attempt") or {}
         fin = parse_iso(last.get("finished_at"))
         if fin is None or fin < floor or last.get("attempt_id") in seen:
             continue
         detail = work_json(cfg, "run", "show", run["name"])
-        for att in detail.get("attempts") or []:
+        for att in rows(detail, "attempts", "run show"):
             aid, fin = att.get("attempt_id"), parse_iso(att.get("finished_at"))
             if not aid or fin is None or fin < floor or aid in seen:
                 continue

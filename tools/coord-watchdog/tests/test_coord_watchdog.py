@@ -791,6 +791,11 @@ class WorkAppMode(unittest.TestCase):
         cfg = cw.Config.load(None, env={"CW_SOURCE": "workapp"})
         self.assertEqual(cfg.state_dir, cw.HOME / ".local/state/coord-watchdog")
 
+    def test_a_non_object_answer_is_unreadable(self):
+        (self.data / "flag.json").write_text("[]")
+        rc, out = self.run_check()
+        self.assertIn("workapp", self.keys(out))
+
     def test_clean_cycle_reads_no_files_and_reports_its_heartbeat(self):
         rc, out = self.run_check(args=("check", "-v"))
         self.assertEqual((rc, self.keys(out)), (0, []))
@@ -1156,6 +1161,27 @@ class DailyTest(unittest.TestCase):
                 cw.main(["check"])
         self.assertIn("workapp-unreachable", out.getvalue())
         self.assertTrue((self.tmp / "audit.args").exists())
+        # other malformed answers: never a crash of the check; a bad primary flag leaves the role unknown
+        cases = [({"flags": [{"name": "watchdog_primary", "value": 42}]}, {"runs": []}, False),
+                 ({"flags": []}, [], True), ({"flags": []}, {"runs": [None]}, True)]
+        for n, (flag_doc, run_doc, daily) in enumerate(cases):
+            (self.tmp / "audit.args").unlink(missing_ok=True)
+
+            def answer(cfg, *a, flag_doc=flag_doc, run_doc=run_doc):
+                doc = ({"heartbeats": []} if a == ("heartbeats",) else flag_doc if a[:2] == ("flag", "list")
+                       else run_doc)
+                if not isinstance(doc, dict):
+                    raise cw.WorkAppError("the answer is no JSON object")
+                return doc
+
+            with mock.patch.object(cw, "work_json", side_effect=answer):
+                out = io.StringIO()
+                env = dict(self.env, CW_NOW=str(T0), CW_STATE_DIR=str(self.tmp / f"s6-{n}"),
+                           CW_PROBLEMS_INTERVAL_MIN="0")
+                with mock.patch.dict(os.environ, env), redirect_stdout(out):
+                    cw.main(["check"])
+            self.assertIn("workapp-unreachable", out.getvalue(), n)
+            self.assertEqual(daily, (self.tmp / "audit.args").exists(), n)
 
     def test_daily_duties_run_after_the_check_released_its_lock(self):
         import fcntl
