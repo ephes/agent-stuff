@@ -31,9 +31,12 @@ slot pool, and slice ledger rather than copying them.
 Before committing a change you want reviewed by `gpt-6.2-sol`. This is the
 default reviewer for a Claude-family implementer and the only model the harness
 runs. `pi-review-loop` can run the same model through Pi, but it is a different
-harness: use it only when the user asks for Pi. Do not substitute Pi, Claude,
-another model, or your own verdict when this gate is unavailable — stop and
-report the blocked gate.
+harness: use it only when the user asks for Pi. The harness never substitutes
+Pi, Claude, another model, or your own verdict when this gate is unavailable.
+A blocked gate goes to the driver: use the alternative reviewer the brief or
+`multi-agent-coordination` (**Quota pacing**, rule 5) names, recorded as such;
+with none, report the gate as blocked (`cross-agent-review-cycle`, **Review
+Until Clean**).
 
 ### Security reviews on Daybreak
 
@@ -84,8 +87,12 @@ from the session records of the Codex home the review uses (`CODEX_REVIEW_HOME`
 or `~/.codex`; `tools/codex-quota-guard`, the same source as
 `work usage collect-codex`) and fails closed while a window is at 100% and has
 not reset: `PROVIDER_ERROR` with `failure_kind` `quota`, exit `2`, Codex never
-started. That is a blocked review, not a verdict: stop and report it; do not
-substitute another reviewer. The owner may allow a credit-funded run with
+started. That is a blocked review, not a verdict. The harness never
+substitutes another reviewer; the driver uses the documented alternative
+(`claude-review-loop --model claude-opus-5-5 --effort high`, recorded as the
+same-family exception of `multi-agent-coordination`, **Quota pacing**, rule 5)
+or reports the gate as blocked (`cross-agent-review-cycle`, **Review Until
+Clean**). The owner may allow a credit-funded run with
 `CODEX_QUOTA_ALLOW_CREDITS=1`; `CODEX_QUOTA_MAX_PERCENT` lowers the threshold.
 With no reading at all (a fresh machine) the guard does not block.
 
@@ -161,8 +168,11 @@ With no reading at all (a fresh machine) the guard does not block.
      invalid invocation (a rejected `--model`, a model that does not match
      `--cyber-access-program`, `--cumulative` without a baseline) also writes an `INVALID` result when its
      `--run-dir` is new or empty; a used directory is never written to. Retry once with a fresh
-     `--run-dir`; if it fails again, stop and report — do not substitute
-     another reviewer.
+     `--run-dir`; if it fails again, the gate is blocked: the harness never
+     substitutes another reviewer, and the driver continues as
+     `cross-agent-review-cycle`, **Review Until Clean**, says (the named
+     alternative, recorded, or a blocked gate resumed when the reviewer is
+     back; never a park).
    - `3` → every review slot is busy (default ten, shared per user with no
      other harness). Ten concurrent reviews is unusual: check the slot
      metadata under `--lock-dir` before waiting, and report the contention

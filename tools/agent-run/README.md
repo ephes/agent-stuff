@@ -82,8 +82,13 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   exported and a PATH shim in the attempt directory lets nested `claude` calls (reviews) read it
   from the file; without it the keychain login is used, which expires after a few days on a
   headless host. The headless runner note is appended.
-- **Codex** (`codex`): `codex-quota-guard` runs directly before the process start (any refusal,
-  e.g. exit 3: nothing starts, reservation released), then `codex exec --skip-git-repo-check -m
+- Every brief (Claude and Codex) ends with a `Clock:` line: the attempt's recorded start
+  (`started_at`) in UTC, so the worker can pace long steps (the rules' ~10-hour bound) against
+  `date -u`.
+- **Codex** (`codex`): `codex-quota-guard --quiet` runs directly before the process start (any
+  refusal, e.g. exit 3: nothing starts, reservation released; the guard's quota-block line, which
+  window is full until when, is part of the `not started` report, any other guard failure only
+  generically), then `codex exec --skip-git-repo-check -m
   <gpt-6.2-sol|gpt-6.2-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
   sandbox_workspace_write.network_access=true -c approval_policy=never --add-dir ~/.cache/uv
   --add-dir ~/.claude --add-dir ~/.cargo --add-dir ~/.npm --add-dir ~/.cache/heavy-slot

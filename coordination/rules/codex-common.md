@@ -1,6 +1,6 @@
 
 ## Rules (all slices)
-- Be token-economical. Workspace: __W__. Make a fresh SSH clone (git@github.com:ephes/<repo>) there. NEVER write under ~/projects. Use the shared tool caches: ~/.cache/uv, ~/.npm and ~/.cargo are writable for you, so do NOT set UV_CACHE_DIR, npm_config_cache or CARGO_HOME (a per-job cache rebuilds every wheel cold and was a main cause of the Studio load peaks). Only if a write there actually fails with "Operation not permitted", point that one tool into __W__/.cache/<tool> (UV_CACHE_DIR=__W__/.cache/uv, ...) and say so in your report; workspace-gc removes the finished workspace with a uv cache only at .cache/uv.
+- Workspace: __W__. Make a fresh SSH clone (git@github.com:ephes/<repo>) there. NEVER write under ~/projects. Use the shared tool caches: ~/.cache/uv, ~/.npm and ~/.cargo are writable for you, so do NOT set UV_CACHE_DIR, npm_config_cache or CARGO_HOME (a per-job cache rebuilds every wheel cold and was a main cause of the Studio load peaks). Only if a write there actually fails with "Operation not permitted", point that one tool into __W__/.cache/<tool> (UV_CACHE_DIR=__W__/.cache/uv, ...) and say so in your report; workspace-gc removes the finished workspace with a uv cache only at .cache/uv.
 - Load cap (Studio load up to 897 when all jobs tested at once): run every full test suite, full gate chain and cold dependency build through `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot -- <command>` (e.g. `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot -- just test`, `~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot -- sh -c 'just lint && just typecheck && just test'`). It waits for one of 3 machine-wide slots; exit 75 means no slot within 2 h: report it, do not loop. Focused single tests need no slot. pytest: at most `-n 4`, never `-n auto`.
 - Confirm `git remote get-url origin` is under github.com/ephes/. If it isn't, stop.
 - Read AGENTS.md and README for the default branch, conventions and test commands.
@@ -14,7 +14,7 @@
 - No deploys, no releases or tags, no host access (ssh/ansible), no work-app writes.
 - Commit messages must not mention AI or tools.
 - If a browser or DB test can't run in the sandbox: say exactly which check could not run (with the command); the merge clerk runs it outside the sandbox.
-- If anything is unclear or blocked, stop that slice and report it; continue with the next independent one.
+- Unclear points inside the brief's goal (design, scope, which of two readings): decide on the evidence (code, docs, tests, history) and give your reasoning in the final message (owner 2026-12-09: "nie gefragt, nie geparkt"). Skip a slice only when something outside your control blocks it (an access or tool the sandbox lacks, a real C-class owner decision); name the blocker and continue with the next independent one.
 
 ## Final message (≤12 lines)
 Per slice: the slug, COMMITTED <sha> on your local branch or SKIPPED with the reason, the test results (and blocked gates). Last line: the HANDOFF line (see the end).
