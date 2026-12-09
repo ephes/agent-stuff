@@ -1248,10 +1248,13 @@ class LogTest(Fixture):
     def start_with_a_log_that_hangs(self, *args, limit=60):
         """heavy-slot with a log write that never returns. Returns the process and a function that waits
         for the writer and gives its pid."""
+        # Two processes can come here at the same moment (the writer of the admission's line and the
+        # one of the end line of a command that is done at once): each prepares the mark under its own name.
         p, mark = self.start_changed("def hang(*args):\n"
-                                     "    with open(sys.argv[2] + '.new', 'w') as mark:\n"
+                                     "    new = f'{sys.argv[2]}.{os.getpid()}'\n"
+                                     "    with open(new, 'w') as mark:\n"
                                      "        mark.write(str(os.getpid()))\n"
-                                     "    os.rename(sys.argv[2] + '.new', sys.argv[2])\n"
+                                     "    os.rename(new, sys.argv[2])\n"
                                      "    time.sleep(120)\n"
                                      "hs.write_line = hang\n"
                                      f"hs.LOG_WRITER_LIMIT = {limit}\n", *args)
@@ -1261,9 +1264,22 @@ class LogTest(Fixture):
             return int(mark.read_text())
         return p, writer
 
-    def records(self):
+    def lines(self):
         return [json.loads(line) for path in sorted(self.folder.glob("*.jsonl")) if path.is_file()
                 for line in path.read_text().splitlines()]  # JSON Lines: every line is a record
+
+    def records(self):
+        """The lines of admissions and give-ups."""
+        return [record for record in self.lines() if record["event"] != "end"]
+
+    def ends(self):
+        """The lines that close an admission."""
+        return [record for record in self.lines() if record["event"] == "end"]
+
+    def admitted(self, count=1):
+        """Wait for ``count`` admission lines. The process that waits for the command's end was started
+        beside the writer of that line and lets the polite signals pass like it."""
+        self.assertTrue(self.wait_for(lambda: len(self.records()) == count), self.lines())
 
     @staticmethod
     def day(back=0):
@@ -1289,7 +1305,8 @@ class LogTest(Fixture):
         self.assertLess(record["waited_s"], 5)
         [path] = self.folder.iterdir()
         self.assertNotIn("hunter2", path.read_text())
-        self.assertEqual((path.read_text()[0], path.read_text().count("\n")), ("{", 1))
+        # two lines: the admission and its end
+        self.assertEqual((path.read_text()[0], path.read_text().count("\n")), ("{", 2))
         self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         # the log folder is no part of the pool's status
@@ -1352,6 +1369,172 @@ class LogTest(Fixture):
         rc, out, err = self.finish(self.start("--", "sh", "-c", inner))
         self.assertEqual((rc, out), (0, "inner\n"), err)
         self.assertEqual([r["label"] for r in self.records()], ["sh"])
+
+    @macos_log
+    def test_the_end_of_the_command_is_logged(self):
+        p = self.start("--label", "gate", "--", "sh", "-c", "sleep 0.5; exit 3", AGENT_RUN_NAME="demo-run")
+        self.assertEqual(self.finish(p)[0], 3)
+        [start], [end] = self.records(), self.ends()
+        # the admission's own fields again, so that the line stands for itself
+        self.assertEqual(end, dict(start, event="end", started=start["t"], t=end["t"], held_s=end["held_s"]))
+        self.assertTrue(0.5 <= end["held_s"] < 10, end)
+        self.assertGreaterEqual(end["t"], start["t"])
+        self.assertEqual(len(self.lines()), 2)
+
+    @macos_log
+    def test_a_command_that_is_cut_off_gets_its_end_line(self):
+        # What ends a process group politely reaches the log's processes too, they are in the command's
+        # group. They let that pass, and the one that waits goes when the command has gone. The command
+        # sets the default itself (a test run that was started in the background has inherited "ignore"
+        # for SIGINT and SIGQUIT, and Python has a handler of its own for SIGINT) and says when it has.
+        for count, name in enumerate(hs.GROUP_SIGNALS, 1):
+            with self.subTest(name):
+                number = int(getattr(signal, name))
+                ready = self.tmp / f"ready-{name}"
+                code = (f"import signal, sys, time; signal.signal({number}, signal.SIG_DFL); "
+                        "open(sys.argv[1], 'w').close(); time.sleep(30)")
+                p = self.start("--", sys.executable, "-c", code, str(ready))
+                self.admitted(count)
+                self.assertTrue(self.wait_for(ready.exists), "the command did not start")
+                os.killpg(p.pid, number)
+                self.assertEqual(self.finish(p)[0], -number)
+                self.assertEqual(len(self.ends()), count)
+        self.assertEqual([end["pid"] for end in self.ends()], [start["pid"] for start in self.records()])
+
+    @macos_log
+    def test_a_kill_of_the_command_alone_is_logged_and_a_kill_of_its_group_ends_the_writer(self):
+        p = self.start("--", "sleep", "30")
+        self.admitted()
+        os.kill(p.pid, signal.SIGKILL)
+        self.assertEqual(self.finish(p)[0], -signal.SIGKILL)  # finish(): no process is left in the group
+        [end] = self.ends()
+        self.assertEqual(end["pid"], p.pid)
+        p = self.start("--", "sleep", "30")
+        self.admitted(2)
+        os.killpg(p.pid, signal.SIGKILL)
+        self.assertEqual(self.finish(p)[0], -signal.SIGKILL)
+        self.assertEqual(self.ends(), [end])  # nobody was left to write that end
+
+    @macos_log
+    def test_only_an_admission_gets_an_end_line(self):
+        self.hold()
+        self.assertEqual(self.finish(self.start("--max-wait", "0.3", "--", "true"))[0], hs.EX_TEMPFAIL)
+        self.assertEqual(([record["event"] for record in self.records()], self.ends()), (["gave_up"], []))
+
+    @macos_log
+    def test_nested_call_and_exclusive_run_have_one_end_each(self):
+        inner = f"{sys.executable} {BIN} -- echo inner"
+        self.assertEqual(self.finish(self.start("--", "sh", "-c", inner))[0], 0)
+        self.assertEqual(self.finish(self.start("--exclusive", "--", "true"))[0], 0)
+        self.assertEqual([(end["label"], end["exclusive"]) for end in self.ends()],
+                         [("sh", False), ("true [exclusive]", True)])
+
+    @macos_log
+    def test_a_command_that_cannot_be_started_is_closed_too(self):
+        rc, _, err = self.finish(self.start("--", str(self.tmp / "nope")))
+        self.assertEqual(rc, hs.EX_NOEXEC, err)
+        [end] = self.ends()
+        self.assertLess(end["held_s"], 5)
+
+    @macos_log
+    def test_the_writers_time_limit_is_for_a_line_and_not_for_the_command(self):
+        p, _ = self.start_changed("hs.LOG_WRITER_LIMIT = 1\n", "--", "sleep", "2.5")
+        self.assertEqual(self.finish(p)[0], 0)
+        [end] = self.ends()
+        self.assertGreaterEqual(end["held_s"], 2.5)
+
+    STALL = ("write = hs.write_line\n"
+             "def stalls(directory, pool, day, line):\n"
+             "    if b'\"event\": \"%s\"' in line:\n"
+             "        open(sys.argv[2], 'w').close()\n"
+             "        time.sleep(%d)\n"
+             "    return write(directory, pool, day, line)\n"
+             "hs.write_line = stalls\n")  # the write of one kind of line takes that many seconds longer
+
+    @macos_log
+    def test_an_end_line_that_hangs_holds_up_nothing(self):
+        p, mark = self.start_changed(self.STALL % ("end", 120) + "hs.LOG_WRITER_LIMIT = 2\n", "--", "echo", "ran")
+        # This returns although the write never does: the writer keeps none of the caller's pipes.
+        self.assertEqual(Fixture.finish(self, p, timeout=20), (0, "ran\n", ""))
+        self.assertTrue(self.wait_for(mark.exists), "the end line was not tried")
+        self.assertTrue(self.settled(p.pid))  # the alarm, two minutes before the write would return
+        self.assertEqual((len(self.records()), self.ends()), (1, []))
+
+    @macos_log
+    def test_a_start_line_that_is_slow_to_write_does_not_stretch_the_end(self):
+        # The end is watched by a process of its own: three seconds of writing the admission's line are
+        # no part of the half second the command ran, and the end line does not wait for them.
+        p, _ = self.start_changed(self.STALL % ("start", 3), "--", "sleep", "0.5")
+        self.assertEqual(self.finish(p)[0], 0)
+        self.assertEqual([record["event"] for record in self.lines()], ["end", "start"])
+        self.assertLess(self.ends()[0]["held_s"], 2.5)
+
+    @macos_log
+    def test_a_cut_off_while_the_start_line_is_written_keeps_both_lines(self):
+        code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_DFL); time.sleep(30)"
+        p, mark = self.start_changed(self.STALL % ("start", 2), "--", sys.executable, "-c", code)
+        self.assertTrue(self.wait_for(mark.exists), "the start line was not tried")
+        self.assertEqual(self.lines(), [])  # still being written
+        os.killpg(p.pid, signal.SIGTERM)
+        self.assertEqual(self.finish(p)[0], -signal.SIGTERM)
+        self.assertEqual(sorted(record["event"] for record in self.lines()), ["end", "start"])
+
+    WHERE = ("wait = hs.await_end\n"
+             "def marked(pid):\n"
+             "    with open(sys.argv[2] + '.new', 'w') as mark:\n"
+             "        mark.write(os.getcwd())\n"
+             "    os.rename(sys.argv[2] + '.new', sys.argv[2])\n"
+             "    return wait(pid)\n"
+             "hs.await_end = marked\n")  # the mark says in which folder the process waits for the command
+
+    @macos_log
+    def test_the_process_that_waits_leaves_the_callers_folder(self):
+        # It may wait for hours: it keeps no folder or volume busy that the command itself has left.
+        home = self.tmp / "home"
+        home.mkdir()
+        p, mark = self.start_changed(f"os.chdir({str(home)!r})\n" + self.WHERE, "--", "true")
+        self.assertEqual(self.finish(p)[0], 0)
+        [end] = self.ends()
+        self.assertEqual((mark.read_text(), end["cwd"]), ("/", os.path.realpath(home)))
+
+    @macos_log
+    def test_a_pool_given_by_a_relative_path_gets_both_lines(self):
+        # ... unless the pool is found from that folder: then both detached processes stay in it.
+        home = self.tmp / "home"
+        home.mkdir()
+        p, mark = self.start_changed(f"os.chdir({str(home)!r})\n" + self.WHERE, "--dir", "slots", "--", "true")
+        self.assertEqual(self.finish(p)[0], 0)
+        self.folder = home / "slots" / hs.LOG
+        self.assertEqual(sorted(record["event"] for record in self.lines()), ["end", "start"])
+        self.assertEqual(mark.read_text(), os.path.realpath(home))
+
+    @macos_log
+    def test_await_end(self):
+        def waited(pid):
+            signal.alarm(20)  # ends the test run when the wait does not return
+            try:
+                began = time.monotonic()
+                hs.await_end(pid)
+                return time.monotonic() - began
+            finally:
+                signal.alarm(0)
+
+        child = os.fork()
+        if child == 0:
+            time.sleep(0.5)
+            os._exit(0)
+        self.assertGreaterEqual(waited(child), 0.4)
+        self.assertLess(waited(child), 0.4)  # ended, and its parent has not asked for it yet
+        os.waitpid(child, 0)
+        self.assertLess(waited(child), 0.4)  # no such process
+
+    def test_end_line(self):
+        day, line = hs.end_line(b'{"t": "2026-12-09T18:00:00+0100", "event": "start", "pid": 5, "cmd": "x"}\n', 12.34)
+        record = json.loads(line)
+        self.assertEqual(day, record["t"][:10])
+        self.assertEqual({key: value for key, value in record.items() if key != "t"},
+                         {"event": "end", "pid": 5, "cmd": "x", "started": "2026-12-09T18:00:00+0100", "held_s": 12.3})
+        self.assertTrue(line.endswith(b"}\n") and line.count(b"\n") == 1)
 
     def test_unusable_log_never_stops_the_command(self):
         elsewhere = self.tmp / "elsewhere"
@@ -1582,7 +1765,8 @@ class LogTest(Fixture):
         self.assertEqual(os.path.realpath(self.dir), os.path.realpath(second))
         self.assertEqual(list(second.iterdir()), [])
         day_file = first / hs.LOG / f"{self.day()}.jsonl"
-        self.assertEqual(len(day_file.read_text().splitlines()), 1)  # still the one line of before
+        # still the two lines of before (admission and end): the end line goes nowhere either
+        self.assertEqual(len(day_file.read_text().splitlines()), 2)
 
     @macos_log
     def test_nothing_in_the_log_folder_is_ever_removed(self):
@@ -1642,7 +1826,7 @@ class LogTest(Fixture):
                 p = self.start("--dir", str(pool), "--", "true", AGENT_RUN_NAME="next")
                 self.assertEqual(self.finish(p)[0], 0)
                 text = path.read_text()
-                self.assertTrue(text.startswith(cut + "{") and text.count("\n") == 1, text)
+                self.assertTrue(text.startswith(cut + "{") and text.count("\n") == 2, text)
                 report = json.loads(self.finish(self.start("--dir", str(pool), "--stats", "--json"))[1])
                 self.assertEqual(report["days"][0]["by_run"], counted)
 
@@ -1664,7 +1848,8 @@ class LogTest(Fixture):
                 mock.patch.dict(os.environ, {"AGENT_RUN_NAME": wide * 500}):
             _, line = hs.record_line("start", slot=f"slot-{hs.MAX_SLOTS - 1}.lock", waited_s=31536000.0,
                                      label=wide * 120, cmd=hs.shown_command([wide * 80] * 40), exclusive=True)
-        text = line.decode("ascii")
+        text = hs.end_line(line, 366 * 86400.0)[1].decode("ascii")  # the end line is the longer of the two
+        self.assertGreater(len(text), len(line))
         record = json.loads(text)
         self.assertEqual([len(record[key]) for key in ("cmd", "cwd", "host", "label", "run")],
                          [400, 400, 255, 120, 120])
@@ -1700,7 +1885,11 @@ class LogTest(Fixture):
         self.write_day(0, {"event": "start", "run": "a", "waited_s": 10}, {"event": "start", "run": "a", "waited_s": 30},
                        {"event": "start", "run": "", "cwd": ws, "waited_s": 20.26}, {"event": "gave_up", "waited_s": 7200},
                        "not json", "[1]", '{"event": "start", "waited_s": 1e999}', {"event": "other"},
-                       "[" * 100000)
+                       "[" * 100000,
+                       # ended today: an hour and 50 minutes for a, half an hour for ws-demo, one without a time
+                       {"event": "end", "run": "a", "waited_s": 10, "held_s": 3600},
+                       {"event": "end", "run": "a", "waited_s": 30, "held_s": 3000.04},
+                       {"event": "end", "run": "", "cwd": ws, "held_s": 1800}, {"event": "end", "held_s": "long"})
         self.write_day(1, {"event": "start", "run": "b", "cwd": "/tmp/x", "waited_s": 0},
                        {"event": "start", "run": "b", "waited_s": 20})
         self.write_day(2, {"event": "start", "run": "outside the window"})
@@ -1708,16 +1897,20 @@ class LogTest(Fixture):
         self.assertEqual((rc, err), (0, ""))
         # median and longest wait: of the admissions (0, 10, 20.26, 30 -> 15.13); waited_h: with the give-up
         self.assertEqual(out.splitlines(), [
-            "day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\tmost admissions",
-            f"{self.day()}\t4\t1\t15\t30\t2.0\ta 2, unknown 1, ws-demo 1",
-            f"{self.day(1)}\t2\t0\t10\t20\t0.0\tb 2"])
+            "day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\theld_h\tmost admissions\tmost slot time",
+            f"{self.day()}\t4\t1\t15\t30\t2.0\t2.3\ta 2, unknown 1, ws-demo 1\t"
+            "a 1.8 h, ws-demo 0.5 h, unknown 0.0 h",
+            f"{self.day(1)}\t2\t0\t10\t20\t0.0\t0.0\tb 2\t"])
         rc, out, err = self.finish(self.start("--stats", "2", "--json"))
         self.assertEqual((rc, err), (0, ""))
         report = json.loads(out)
         self.assertEqual(report["host"], hs.socket.gethostname().split(".")[0])
         self.assertEqual(report["days"][0], {"day": self.day(), "runs": 4, "gave_up": 1, "wait_median_s": 15.1,
                                              "wait_max_s": 30.0, "waited_s": 7260.3,
-                                             "by_run": {"a": 2, "ws-demo": 1, "unknown": 1}})
+                                             "by_run": {"a": 2, "ws-demo": 1, "unknown": 1},
+                                             "ended": 4, "held_s": 8400.0,
+                                             "held_by_run": {"a": 6600.0, "ws-demo": 1800.0, "unknown": 0.0}})
+        self.assertEqual((report["days"][1]["ended"], report["days"][1]["held_by_run"]), (0, {}))
         self.assertEqual(report["days"][1]["wait_median_s"], 10.0)
         self.assertEqual([row["day"] for row in report["days"]], [self.day(), self.day(1)])
 
@@ -1727,7 +1920,9 @@ class LogTest(Fixture):
         rc, out, _ = self.finish(self.start("--stats"))
         self.assertEqual(rc, 0)
         [row] = out.splitlines()[1:]
-        self.assertTrue(row.endswith("\tr0 1, r1 1, r2 1, r3 1, r4 1, +2 more"), row)
+        self.assertTrue(row.endswith("\tr0 1, r1 1, r2 1, r3 1, r4 1, +2 more\t"), row)
+        self.assertEqual(hs.top_five({f"r{k}": 3600.0 * k for k in range(7)}, lambda held: f"{held / 3600:.0f} h"),
+                         "r6 6 h, r5 5 h, r4 4 h, r3 3 h, r2 2 h, +2 more")
 
     def test_stats_without_a_log_reads_nothing_and_creates_nothing(self):
         rc, out, err = self.finish(self.start("--stats"))

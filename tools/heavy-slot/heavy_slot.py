@@ -17,7 +17,8 @@ CPUs: the admitted command is told so through its environment (pytest-xdist's ``
 takes the pool's exclusive lock and then every slot, so no other heavy step runs beside it. Waiters
 register in ``waiting/``, so ``--status`` (and ``--status --json`` for the watchdog heartbeat) shows the
 queue next to the load and the threshold. On macOS every admission is one line in ``log/<day>.jsonl``
-(who, what, how long it waited), appended by a detached process so that no caller waits for the log;
+(who, what, how long it waited), appended by a detached process so that no caller waits for the log.
+A second detached process waits for the command to end and appends a line with the time in between;
 ``--stats`` sums the last days up.
 
 Python 3 stdlib only (3.9+). See README.md.
@@ -34,6 +35,7 @@ import math
 import os
 import re
 import resource
+import select
 import signal
 import socket
 import stat
@@ -48,7 +50,11 @@ DEFAULT_CONFIG = "~/.config/heavy-slot/config"
 WAITING = "waiting"  # waiter registry (one locked file per waiting caller)
 EXCLUSIVE = "exclusive.lock"  # serializes --exclusive callers (their own pool of one)
 LOG = "log"  # admission log: one JSON line per admitted command, one file per day
-LOG_WRITER_LIMIT = 10  # seconds the detached writer of a log line may live
+LOG_WRITER_LIMIT = 10  # seconds a detached process of the log may take for writing one line
+# What ends a process group politely (Ctrl-C, a tool's time limit, a closed terminal). The detached
+# processes of the log are in the command's group and let these pass, so that a run that was cut off
+# has its lines too.
+GROUP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
 ACL_TYPE_EXTENDED = 0x100  # macOS <sys/acl.h>
 DEFAULT_STATS_DAYS = 7
 MAX_STATS_DAYS = 366
@@ -501,6 +507,46 @@ def record_line(event: str, **fields) -> tuple[str, bytes]:
     return time.strftime("%Y-%m-%d", now), (json.dumps(record, sort_keys=True) + "\n").encode("ascii")
 
 
+def end_line(start: bytes, held: float) -> tuple[str, bytes]:
+    """The record that closes an admission, as its day and its JSON line: the fields of the admission's
+    line ``start``, with the time of the end as ``t``, the admission's own time as ``started`` and the
+    seconds in between as ``held_s``."""
+    record = json.loads(start)
+    now = time.localtime()
+    record.update(event="end", started=record.get("t"), t=time.strftime("%Y-%m-%dT%H:%M:%S%z", now),
+                  held_s=round(held, 1))
+    return time.strftime("%Y-%m-%d", now), (json.dumps(record, sort_keys=True) + "\n").encode("ascii")
+
+
+def await_end(pid: int) -> None:
+    """Return when process ``pid`` has ended: at once when there is no such process (any more). The
+    kernel tells (kqueue), so nothing is polled and no pid is asked about twice. OSError when the
+    process cannot be watched."""
+    queue = select.kqueue()
+    try:
+        try:
+            queue.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
+        except ProcessLookupError:
+            return
+        queue.control(None, 1)
+    finally:
+        queue.close()
+
+
+def log_end(directory: Path, pool: os.stat_result, command: int, start: bytes, admitted: float) -> None:
+    """Wait until the command (process ``command``, admitted at ``admitted`` on the monotonic clock) has
+    ended, then append the end line to the log. The work of the second detached process of an admission
+    (``note``). No alarm runs while it waits, a command may run for hours; writing the end line has
+    LOG_WRITER_LIMIT seconds like every line. For those hours it leaves the caller's working directory,
+    so that it keeps no folder or volume busy that the command itself has left, unless the pool is
+    given by a relative path: then that directory is where the pool is found."""
+    if directory.is_absolute():
+        os.chdir("/")
+    await_end(command)
+    end_after(LOG_WRITER_LIMIT)
+    write_line(directory, pool, *end_line(start, time.monotonic() - admitted))
+
+
 def log_folder(directory: Path, pool: os.stat_result) -> int | None:
     """The log folder of the pool ``pool`` as an open descriptor, or None when it is not to be used.
 
@@ -602,17 +648,27 @@ def note(directory: Path, event: str, **fields) -> None:
     container, a Linux child subreaper), and asking the kernel about that is a system call a
     sandbox may answer with a signal: no log there.
 
-    The writer finds the pool by its path again, so the caller notes which directory that path
-    names now (one ``stat``), and the writer writes below that directory or not at all.
+    For an admission the first child starts a second process beside the writer, detached like it:
+    it waits until the command has ended and appends the end line (``log_end``). The caller is
+    the process that becomes the command, so its pid is the command's. That process does not wait
+    for the writer, so a line that is slow to write neither delays the end line nor counts as time
+    the command ran. Asleep in the kernel meanwhile, it costs a process and no CPU.
 
-    A log that hangs costs that line and nothing else: an alarm ends the first child and the writer
-    after LOG_WRITER_LIMIT seconds (SIGALRM), and both stay in the caller's process group, so
-    whatever ends that group ends them too. No process to be had, or no list of the descriptors the
-    first child inherited: no line."""
+    Both find the pool by its path again, so the caller notes which directory that path names now
+    (one ``stat``), and they write below that directory or not at all.
+
+    A log that hangs costs that line and nothing else: an alarm ends the first child, and each of
+    the two processes while it writes, after LOG_WRITER_LIMIT seconds (SIGALRM). All of them stay
+    in the caller's process group. A kill of that group ends them at once. What ends the group
+    politely (GROUP_SIGNALS) they let pass, from the first child on, so a run that is cut off has
+    both of its lines; the writer is done within its time limit, and the other process goes as soon
+    as the command has gone. No process to be had, or no list of the descriptors the first child
+    inherited: no line."""
     if sys.platform != "darwin":
         return
     caller = os.getpid()
     try:
+        admitted = time.monotonic()
         day, line = record_line(event, **fields)
         pool = os.stat(directory)
         child = os.fork()
@@ -621,14 +677,18 @@ def note(directory: Path, event: str, **fields) -> None:
         else:
             end_after(LOG_WRITER_LIMIT)
             detach()
+            for name in GROUP_SIGNALS:
+                signal.signal(getattr(signal, name), signal.SIG_IGN)
             if os.fork() == 0:
                 end_after(LOG_WRITER_LIMIT)
                 write_line(directory, pool, day, line)
+            elif event == "start" and os.fork() == 0:
+                log_end(directory, pool, caller, line, admitted)
     except Exception:  # information only: whatever goes wrong here must not stop the command
         pass
     finally:
         if os.getpid() != caller:
-            os._exit(0)  # the first child and the writer end here, whatever happened
+            os._exit(0)  # the first child and the detached processes end here, whatever happened
 
 
 def who(record: dict) -> str:
@@ -701,7 +761,9 @@ def day_records(path: Path) -> list[dict] | None:
 
 def summary(directory: Path, days: int) -> list[dict]:
     """Per day with a readable log file (newest first): admissions, give-ups, the median and the longest
-    wait of the admissions, all waiting of the day (give-ups included) and admissions per run."""
+    wait of the admissions, all waiting of the day (give-ups included), admissions per run, and of the
+    commands that ended that day their number and the time between admission and end, in all and per
+    run."""
     out = []
     today = datetime.date.today()
     for back in range(days):
@@ -715,11 +777,24 @@ def summary(directory: Path, days: int) -> list[dict]:
         by_run = {}
         for record in admitted:
             by_run[who(record)] = by_run.get(who(record), 0) + 1
+        ended = [record for record in records if record.get("event") == "end"]
+        held = {}
+        for record in ended:
+            held[who(record)] = held.get(who(record), 0.0) + seconds(record.get("held_s"))
         out.append({"day": day, "runs": len(waits), "gave_up": len(lost),
                     "wait_median_s": round(statistics.median(waits), 1) if waits else 0.0,
                     "wait_max_s": round(waits[-1], 1) if waits else 0.0,
-                    "waited_s": round(sum(waits) + sum(lost), 1), "by_run": by_run})
+                    "waited_s": round(sum(waits) + sum(lost), 1), "by_run": by_run,
+                    "ended": len(ended), "held_s": round(sum(held.values()), 1),
+                    "held_by_run": {name: round(value, 1) for name, value in held.items()}})
     return out
+
+
+def top_five(values: dict, shown) -> str:
+    """The five names with the largest values, each with ``shown(value)``, and how many more there are."""
+    top = sorted(values.items(), key=lambda item: (-item[1], item[0]))
+    text = ", ".join(f"{single_line(name)[:40]} {shown(value)}" for name, value in top[:5])
+    return text + (f", +{len(top) - 5} more" if len(top) > 5 else "")
 
 
 def stats(directory: Path, days: int, as_json: bool = False) -> int:
@@ -728,14 +803,12 @@ def stats(directory: Path, days: int, as_json: bool = False) -> int:
     if as_json:
         print(json.dumps({"host": socket.gethostname().split(".")[0], "days": rows}, sort_keys=True))
         return 0
-    print("day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\tmost admissions")
+    print("day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\theld_h\tmost admissions\tmost slot time")
     for row in rows:
-        top = sorted(row["by_run"].items(), key=lambda item: (-item[1], item[0]))
-        shown = ", ".join(f"{single_line(name)[:40]} {count}" for name, count in top[:5])
-        if len(top) > 5:
-            shown += f", +{len(top) - 5} more"
         print(f"{row['day']}\t{row['runs']}\t{row['gave_up']}\t{row['wait_median_s']:.0f}\t"
-              f"{row['wait_max_s']:.0f}\t{row['waited_s'] / 3600:.1f}\t{shown}")
+              f"{row['wait_max_s']:.0f}\t{row['waited_s'] / 3600:.1f}\t{row['held_s'] / 3600:.1f}\t"
+              f"{top_five(row['by_run'], str)}\t"
+              f"{top_five(row['held_by_run'], lambda held: f'{held / 3600:.1f} h')}")
     return 0
 
 
