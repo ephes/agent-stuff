@@ -6,7 +6,7 @@ Skills and command prompts for Claude Code.
 
 | Skill | Purpose |
 |-------|---------|
-| `cross-agent-review-cycle` (shared policy) | Canonical value-driven different-family review loop, loaded from `../codex/skills/cross-agent-review-cycle`; owns continuation, stopping, containment, and commit-gate rules |
+| `cross-agent-review-cycle` (shared policy) | Canonical different-family review loop (fix and re-review until the last round is clean; no park, no owner question about rounds), loaded from `../codex/skills/cross-agent-review-cycle`; owns continuation, containment, and commit-gate rules |
 | `goal-handoff` | Generate a compact goal condition for another agent session |
 | `handoff-impl` | Generate an implementation prompt for a second agent |
 | `handoff-review` | Generate a code review prompt for a second agent |

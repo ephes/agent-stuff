@@ -45,7 +45,12 @@ in the ledger:
   --summary "..." --project matters --stage implementing --owner claude
   --checked-at now`) and record each later instruction as a note.
 - `work items` filtered to stage `implementing`, `pushed` and `parked`, and the
-  notes of items the mandate names, for work in flight.
+  notes of items the mandate names, for work in flight. Nothing stays parked
+  because of review rounds (owner 2026-12-09: "nie gefragt, nie geparkt"): a
+  slice that an agent parked under the old round rule is re-dispatched within
+  the mandate, and its brief carries the review-until-clean rule
+  (`cross-agent-review-cycle`, **Review Until Clean**). Never ask the owner
+  whether to continue it.
 - `work responses` for unconsumed owner answers.
 
 If no mandate is recorded, say so in the status report and dispatch only what
@@ -64,7 +69,7 @@ Claude Code: start with `CronList` on every load, including when resuming a
 session. Identify this skill's jobs by their prompt prefix
 `Periodic coordinator check (coordinator-start)`, including the old unversioned
 prompt. Pick the prompt for the current flow (`~/.config/coordination/source`):
-v1 below *until the cutover*, v2 (work app) *from the cutover*. Compare the
+v1 below *until the cutover*, v3 (work app) *from the cutover*. Compare the
 stored prompt's first line with the first line of that prompt; a job with the
 other flow's prompt counts as stale.
 
@@ -134,7 +139,7 @@ Periodic coordinator check (coordinator-start) v1.
 ## Periodic check prompt (from the cutover: work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v2 (work app).
+Periodic coordinator check (coordinator-start) v3 (work app).
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1 prompt.
 The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only); never write there.
 0. Heartbeat: work heartbeat coordinator --note "periodic check" (coord-watchdog reports it after 45 minutes
@@ -150,7 +155,9 @@ The old directory ~/workspaces/ws-work-planning/coordination is frozen (read onl
    cutover_at> (runs imported from the old directory keep their old acknowledgement state and are not
    handled again): for each run, work run show
    <name> (report, handoff, cleanup, attempts), act on it (a worker's result into the ledger; a failed or
-   unknown run: read the report/log tail, then work run restart <name> or leave it with a note), then
+   unknown run: read the report/log tail, then work run restart <name>; a clerk blocked by a temporary blocker
+   (unavailable reviewer or tool, a gate it could not fix) is restarted once the blocker clears, never left
+   lying; review rounds are never a reason to stop; only a finally unmergeable handoff is released), then
    work run ack <name> --attempt <attempt_id> (the attempt shown; a restart is a new attempt with its own ack).
    Watchdog: new notes on work item coord-watchdog and ~/.local/state/coord-watchdog/latest.json on the
    primary host (flag watchdog_primary, default studio). Repos: work show repos-sync-studio and
@@ -159,7 +166,9 @@ The old directory ~/workspaces/ws-work-planning/coordination is frozen (read onl
    minute) creates a clerk run merge-<job> for every implement run whose handoff is stored and starts queued clerk
    and implement runs; the work app decides limits (6 implement, 4 clerks, one integration per repo) and quota in
    start. Verify: work run list --kind clerk --active, and that implement runs with handoff_state stored do not
-   pile up (work run list --kind implement --json). A clerk with an unresolved intent: work run show
+   pile up (work run list --kind implement --json). Blocked clerks: failed clerk runs whose handoff is
+   still open (work run list --kind clerk --json; not merged, not released) get work run restart once their
+   blocker clears, also after their ack. A clerk with an unresolved intent: work run show
    merge-<job>, check the remote, work run resolve-intent merge-<job> --note "<evidence>". A handoff that will
    not be merged: work run release <job> --reason "dropped <why>". Supply (replaces feeder/autoround): when a
    scout run finished, ~/projects/agent-stuff/tools/agent-run/bin/agent-run plan-round <scout> --dry-run, then

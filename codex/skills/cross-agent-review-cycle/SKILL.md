@@ -1,14 +1,15 @@
 ---
 name: cross-agent-review-cycle
-description: Use before committing an implementation slice when a configurable different-family reviewer should inspect the slice, or when coordinating value-driven fix/re-review cycles with Claude, Codex, or Pi. Claude and Pi reviews use their supervised review harnesses.
+description: Use before committing an implementation slice when a configurable different-family reviewer should inspect the slice, or when coordinating fix/re-review cycles with Claude, Codex, or Pi that run until the last round is clean (no park, no owner question about rounds). Claude and Pi reviews use their supervised review harnesses.
 ---
 
 # Cross-Agent Review Cycle
 
 ## Purpose
 
-Run a value-driven independent review loop before committing an implementation
-slice. Default to a different model family from the implementer. An explicit user
+Run an independent review loop before committing an implementation slice:
+fix and re-review until the last round is clean (**Review Until Clean**).
+Default to a different model family from the implementer. An explicit user
 choice overrides this default; record same-family reviews accurately.
 
 ## Reviewer Selection
@@ -117,7 +118,9 @@ slice:
   narrowing on the old ones;
 - a Critical survived one repair; or
 - the implementer could not reproduce an accepted finding, or its repair did
-  not make the reproduction pass.
+  not make the reproduction pass; or
+- round 4 of the slice, or a later round, is still not clean (**Review Until
+  Clean**, step 4).
 
 Do not escalate for a small repair delta (docs, tests, a local fix) that one
 re-review can close, or because the model is expensive.
@@ -127,29 +130,29 @@ implementers `high` -> `max`, Codex implementers (`gpt-6.2-sol`) `medium` ->
 `high` - with the explicit instruction to find the root cause and treat the
 design as the finding: replace or simplify the mechanism (an existing tool, a
 narrower accepted input, refusing the unsupported case before any side effect)
-rather than patch the next hole, and stop and propose a simpler design if new
+rather than patch the next hole, and switch to a simpler design itself if new
 holes appear again. Record the escalation, its trigger and both effort levels in
 the slice's review summary, and on the work item in a campaign. A Codex
 implementer already at `gpt-6.2-sol` `high` has one model step left: when its
 component still produces new Criticals, or the failure turns out to be a
 design or architecture question, re-dispatch it on `gpt-6.2-astra` at `high`
 (`codex exec -m gpt-6.2-astra -c model_reasoning_effort=high`) and record the
-switch like an effort step. An implementer with no step left: when a
-**Hard-case escalation** trigger holds, make that call; otherwise put the design choice to
-the operator (**Judging the evidence a repair offers**). Any other model-tier
+switch like an effort step. An implementer with no step left simplifies the
+design itself (**Judging the evidence a repair offers**); a **Hard-case
+escalation** call may help when one of its triggers holds. The design choice
+never goes to the owner. Any other model-tier
 escalation from the table above stays a deliberate, recorded choice.
 
 De-escalate at the slice boundary: the next slice starts at the role's default
-effort again, except an escalated re-dispatch of a parked slice (below).
+effort again.
 
-Escalation is not a round-cap reset. Rounds at the higher effort belong to the
-same slice: the `--slice-id` ledger keeps counting and exit `4` still ends the
-loop, and in a coordinated campaign the 2-non-clean-round park still applies.
-A parked slice gets no further round. The coordinator either leaves it parked
-or re-dispatches the work as a new slice with a changed design and a fresh
-`--slice-id`: it starts at the escalated effort, has its own 2-round park, and
-de-escalation happens at the slice after it. Record the choice on the work
-item; neither is an owner ask.
+Escalation keeps the loop going. Rounds at the higher effort belong to the same
+slice, and the review continues until its last round is clean (**Review Until
+Clean**). When the redesign replaces the mechanism, the worker may start a fresh
+`--slice-id` so the ledger measures the new design; it records that in the
+review summary, and on the work item in a campaign. A coordinator may also
+re-dispatch the slice at the escalated effort with a changed design. None of
+this is an owner ask, and no slice is parked.
 
 Reviewer effort does not escalate. `codex-review-loop` already runs at `high`,
 the highest effort its session-record check proves for `gpt-6.2-sol`; no higher
@@ -173,8 +176,9 @@ Call it only when one of these holds:
   Warning after one exchange. One exchange means the implementer rejected the
   finding with evidence (**Judging a finding**), the next round stated that
   evidence as a verification goal, and the reviewer raised the finding again.
-- **Not converging**: a `--slice-id` round returned exit `4` (ledger status
-  `escalate`, which means stop; it is a trigger for this call, not the call).
+- **Not converging**: round 4 or later still not clean, or a confirmed exit
+  `4` from a `--slice-id` round (**Review Until Clean**; ledger status
+  `escalate`); it is a trigger for this optional call, not the call.
 - **Hard problem**: two consecutive repairs of one finding failed and the
   failure is reasoning, not missing context; or a design question has no clear
   answer in the code, the specs and the brief; or a defect is reproduced and
@@ -239,111 +243,123 @@ How it fits the other rules:
 - The call is not a review. It adds no round to the ledger, cannot return
   `CLEAN`, and does not replace the valid review the commit gate needs. Every
   Claude-family review still runs through `claude-review-loop`.
-- One call per dispute or problem. It does not decide what belongs to the
-  user: scope, accepting a Warning, deferring a Critical, a C-class decision.
+- One call per dispute or problem. The answer advises; the worker decides
+  (**Review Until Clean**, step 5). It never decides a C-class matter
+  (`multi-agent-coordination`, **Decision classes**).
 - No fallback. If the model or the account is unavailable or out of quota,
-  proceed as if this section did not exist: stop and report, or park.
-- After exit `4` the answer allows at most one more round on the same
-  `--slice-id`, the re-review of the repair it led to. Any result of that
-  round that is not clean ends the loop as before.
-- In a coordinated campaign the 2-round park is unchanged by default: the
-  worker parks, and the coordinator may make the call while it investigates. A
-  campaign brief may instead say "escalate once, then park": at the park
-  point whoever runs the review makes one call if a trigger holds, the slice
-  gets one further round for the repair, and it parks if that round is not
-  clean.
+  proceed as if this section did not exist: the worker decides the dispute or
+  simplifies the design itself and the loop goes on.
+- The call never ends or pauses the loop. After it, the review continues until
+  the last round is clean, also after exit `4`.
 - Record the call in the slice's review summary, and on the work item in a
   campaign: trigger, model and effort from the invocation, account, verdict,
   and what followed.
 
-## Cycle Continuation and Stopping Rule
+## Review Until Clean
 
-Do not use a fixed numeric cap. A valid review is one that completed with a
-parseable verdict from the selected reviewer; harness,
-tooling, or lifecycle failures do not count. After every valid review,
-adjudicate the findings and decide whether another fix/re-review cycle has
-substantial expected value.
+Owner rule 2026-12-09 ("Ich werde bitte nie gefragt und es wird bitte nie
+geparkt. Das mit dem parken ist eine Unsitte."): a slice is fixed and
+re-reviewed until its last round is clean. This holds for every review these
+skills drive, in a coordinated campaign and outside one, and it replaces the
+older value-driven stopping rule, the 2-round park and every "ask before another
+round" rule.
 
-Retry an invalid review with a fresh run when practical. If the required
-reviewer remains unavailable, stop and report the blocked review gate; absence
-of findings from a failed attempt is not a clean result.
+A valid review is one that completed with a parseable verdict from the selected
+reviewer; harness, tooling, or lifecycle failures do not count. Retry an invalid
+review with a fresh run directory. If the selected reviewer stays unavailable,
+use the alternative the brief or `multi-agent-coordination` (**Quota pacing**,
+rule 5) names; with none, report the gate as blocked and resume it as soon as
+the reviewer is back. A blocked gate is a pause on tooling, never a reason to
+park the slice or ask the owner, and a failed attempt's missing findings are
+never a clean result.
 
-Continue when at least one of these applies:
+The loop:
 
-- a Critical or Warning finding remains and an in-scope, practical repair is
-  available;
-- the review found a concrete correctness, safety, operator-workflow,
-  requirements, regression, or documentation-sync risk;
-- a repair materially changed the affected path and independent re-review would
-  meaningfully reduce residual risk; or
-- an aligned Suggestion identifies a plausible defect or missing regression
-  whose repair value is material relative to its cost and churn.
+1. After every valid review, adjudicate each finding (**Judging a finding**):
+   fix it, reject it with evidence that disproves it (an executed check, a
+   cited line, a reproduction that does not fail - an opinion is not evidence),
+   or - only for a pre-existing finding outside
+   the repair gate (**Re-review scope containment**) - record it as a follow-up
+   item. Every rejection and deferral carries a written rationale in the review
+   summary. A Critical the worker accepts as real is always fixed in the slice,
+   never deferred.
+2. After any fix, run a fresh re-review of the repair delta, each round in its
+   own new `mktemp -d` run directory. The commit gate cannot be satisfied
+   without it.
+3. Repeat until the last round is clean. There is no round cap; a round count
+   never ends the loop.
+4. When the loop does not converge - round 4 or a later round is still not
+   clean, or, in any round, a **confirmed exit `4`** (below) - take the
+   **Effort escalation** step and simplify the design instead of patching the
+   next hole - replace the mechanism with an existing tool, accept a narrower
+   input, refuse the unsupported case before any side effect, or move a part
+   that can be delivered on its own into a follow-up item. The slice must still meet its
+   acceptance criteria; a simplification never drops required behavior
+   silently. Anything cut is named in the report as not delivered and carried
+   forward as a follow-up item, and the slice is not reported as complete for
+   it. Then continue the loop.
+5. Disputed findings are the worker's call. When the reviewer raises a
+   rejected Critical or Warning again, the worker weighs the evidence once more
+   and decides; a **Hard-case escalation** call may supply an independent
+   opinion when one of its triggers holds, but it is optional. The decision and
+   its reasoning go into the review summary and the final report, and the next
+   round's context states the rejected finding with its evidence as a settled
+   point for the reviewer to check, not to re-argue. A finding rejected this
+   way no longer makes a round not clean.
+6. Merge (or commit) only after a clean last round.
+7. Never park a slice because of its review rounds, and never ask the owner
+   whether to run another round, to accept or defer a finding, or to settle a
+   dispute. The coordinator and the owner learn the outcome from the report.
 
-Stop when any of these applies:
+Suggestions stay value-driven: fix the ones that are cheap and aligned or point
+at a plausible defect or missing regression; decline the rest with a short
+rationale. A Suggestion never keeps the loop open on its own and never blocks
+the merge, but a code change made for one is a repair delta like any other and
+gets its re-review before the merge.
 
-- the reviewer returns `CLEAN` and no accepted Critical or Warning from an
-  earlier round remains unresolved;
-- all remaining Suggestions are low-impact, speculative, stylistic, repetitive,
-  out of scope, or explicitly deferred/rejected with concrete rationale;
-- another cycle would mostly seek reviewer agreement rather than reduce a
-  demonstrated risk;
-- expected repair/review cost or churn exceeds the likely risk reduction; or
-- progress is blocked by unavailable tooling, evidence, authorization, or an
-  external dependency.
+An accepted Critical or Warning from an earlier round stays open until its fix
+is verified; it does not disappear because a narrower re-review is `CLEAN`.
+After each round, record briefly why another round follows or that the last
+round was clean.
 
-Apply these rules in this order:
-
-1. An unresolved Critical or Warning never disappears because a narrower
-   re-review is `CLEAN`.
-2. When an in-scope practical repair exists and its expected risk reduction is
-   substantial relative to its cost and churn, continue.
-3. When a needed repair is blocked or no longer has substantial expected value,
-   stop the loop, report the residual risk, and do not commit unless the commit
-   gate below is satisfied. The agent cannot defer a blocked Critical on its own
-   authority; a remaining Warning requires explicit user acceptance before
-   commit.
-4. After repairing an accepted Critical or Warning, continue for one independent
-   re-review of that repair delta; the commit gate cannot be satisfied without
-   it.
-5. With no unresolved Critical or Warning, use all remaining continuation
-   conditions, the Suggestion conditions, and diminishing returns to decide
-   whether another cycle adds substantial value.
-
-Cycle count is a diminishing-returns signal, not a stopping rule. As rounds
-accumulate, require clearer evidence of incremental value. After each review,
-record briefly why another cycle is justified or why the loop is stopping.
-
-For Claude/Pi reviews, `--slice-id` computes two of these stopping conditions from
-the recorded rounds - a required finding that survived two repairs, and a
-Critical/Warning count that has not fallen across two consecutive rounds - and
-returns exit `4` when either fires. Treat that as the loop ending: adjudicate
-and report, rather than opening another round (**Hard-case escalation** allows
-one call and one round first). Judgment still owns every other
-condition here; the ledger only removes the ones that depend on remembering
-earlier rounds.
-Do not continue merely because the verdict is not `CLEAN`, and do not stop
-merely because an arbitrary round count was reached.
-
-Exception for coordinated campaigns (`multi-agent-coordination`): after 2
-review rounds that are not clean, a worker parks the slice and reports to its
-coordinator instead of opening a third round. A Warning that would need user
-acceptance before commit parks the slice too. Parking is not an owner ask; the
-coordinator investigates or leaves the slice parked. A campaign brief may put
-one **Hard-case escalation** call before the park.
+For Claude, Pi and Codex reviews, `--slice-id` computes two non-convergence
+signals from the recorded rounds - a required finding that survived two repairs,
+and a Critical/Warning count that has not fallen across two consecutive rounds -
+and returns exit `4` when either fires. The ledger counts raw findings, so an
+exit `4` is **confirmed** only when, leaving out findings rejected with
+evidence (step 5), an accepted Critical or Warning is still open and either
+an accepted finding has survived two repairs or the accepted Critical/Warning
+count has not fallen across two consecutive rounds. A confirmed exit `4`
+triggers step 4; any other exit `4` is handled like exit `1`. Whether a round
+is clean is judged on the whole gate, never on that round's report alone: the
+round is clean only when no Critical or Warning of the gate is unresolved -
+neither the ones it reports nor an accepted one from an earlier round whose
+repair no round has verified yet. Exit `4` never means the findings are resolved, and it
+never ends the loop.
 
 The same harnesses run the B-class pre-action check in
 `multi-agent-coordination` (**Decision classes**): before a new deploy path,
 migration, shared-service change or retirement, a different-family reviewer
 with fresh context gets the plan, the evidence and the recovery path as context
 files and answers "why could this be wrong even if implemented correctly?".
-The round and park rules above apply unchanged; a parked check never proceeds
-on the same plan, only a changed plan gets a new check.
+The loop above applies unchanged: a finding changes the plan, the changed plan
+is checked again, and the live step runs only after a clean round. From round 4
+the plan gets simpler (a smaller live step, an existing mechanism), not another
+patch.
 
-A round is **not clean** when it leaves an unresolved Critical or Warning.
-A Suggestion-only round is not "not clean": once its Suggestion dispositions
-are recorded (fixed, deferred or rejected with rationale), it has converged,
-and the worker proceeds to the commit gate instead of parking or asking the
-owner. `claude-review-loop` reports such a round as `SUGGESTIONS_ONLY` (exit
+A round is **not clean** when it leaves an unresolved Critical or Warning:
+one the worker has neither fixed and verified by a re-review, nor rejected
+with evidence that disproves it, nor (only when pre-existing and outside the
+repair gate) deferred as a follow-up item with a rationale (**Review Until
+Clean**, steps 1 and 5) - counting the whole gate, including accepted
+findings of earlier rounds whose repair no round has verified yet (a repair
+verified in an earlier round stays verified). A round is
+**clean** otherwise. A Suggestion-only round, or an exit `0`, is clean only on
+the same condition: once its Suggestion dispositions are recorded (fixed,
+deferred or rejected with rationale) and no Critical or Warning of the gate is
+unresolved, it has converged, and the worker proceeds to the commit gate; an
+earlier accepted finding whose repair no round has verified yet keeps the loop
+going. `claude-review-loop` reports such a round as `SUGGESTIONS_ONLY` (exit
 `0`); `codex-review-loop` and `pi-review-loop` report it as `ISSUES` (exit `1`)
 whose findings are all Suggestions - read the severities, not only the exit
 code. A failed review (exit `2`) is neither: it reviewed nothing, so retry it
@@ -371,10 +387,10 @@ For every re-review:
   caused by or directly coupled to the repair, or when the finding directly
   invalidates the original acceptance criteria, safety boundary, persisted
   evidence, or claimed fix;
-- record other pre-existing or unrelated findings as follow-up work instead of
-  repairing them recursively in the current loop. A deferred Warning still
-  requires explicit user acceptance before commit, and a Critical cannot be
-  deferred this way; and
+- record other pre-existing or unrelated findings as follow-up items with a
+  rationale instead of repairing them recursively in the current loop. The
+  worker decides this itself; no owner acceptance is asked. A Critical cannot
+  be deferred this way; and
 - stop broad re-review if successive rounds keep discovering unrelated concerns
   rather than regressions from the latest repair.
 
@@ -389,15 +405,19 @@ Commit only when:
 
 - at least one valid review from the selected reviewer completed and its findings were
   adjudicated, and
-- no Critical or Warning findings remain, and
+- the last round is clean (**Review Until Clean**): every Critical and
+  Warning is fixed and verified by a re-review, rejected with evidence that
+  disproves it, or - pre-existing and outside the repair gate - deferred as a
+  follow-up item with a rationale, and
+- every code change since that round's review, including Suggestion fixes and
+  a rebase that changed the reviewed code, has had its own re-review, and
 - Suggestions are fixed, explicitly deferred with rationale, or rejected with
   rationale, and
 - required checks and docs are complete.
 
-If substantial review value is exhausted while Critical or Warning findings
-remain, stop, report the residual risk, and do not commit without explicit user
-direction. The agent may never defer or accept a Critical on its own authority;
-only an explicit user override can release that gate.
+There is no other way through the gate: no owner acceptance, no park. While
+the last round is not clean, the loop continues. A Critical the worker accepts
+as real is fixed before the merge, never shipped deferred.
 
 ## Supervising A Noninteractive Implementer
 
@@ -506,13 +526,15 @@ correctly and it hung only at exit.
    enforced: without it every round re-sends the whole slice and the reviewer
    keeps finding new unrelated concerns in code it already passed.
 
-   Interpret exit `0` as clean (or, for `claude-review-loop`, `SUGGESTIONS_ONLY`:
-   converged with Suggestions to dispose of), `1` as findings, `2` as a
+   Interpret exit `0` as a clean harness result (or, for `claude-review-loop`,
+   `SUGGESTIONS_ONLY`: Suggestions to dispose of); the round is clean only when
+   no Critical or Warning of the whole gate is unresolved (**Review Until
+   Clean**), `1` as findings, `2` as a
    failed/invalid review,
-   `3` as lock contention, and `4` as findings plus a ledger verdict that the
-   loop is not converging - stop, report the residual risk, and do not start
-   another round on your own authority (the one exception is **Hard-case
-   escalation**). Exit `4` never means the findings are resolved. Read
+   `3` as lock contention, and `4` as findings plus a ledger signal that the
+   loop is not converging - take the effort step, simplify the design (**Review
+   Until Clean**, step 4) and continue. Exit `4` never means the findings are
+   resolved. Read
    `$run_dir/result.json` when it exists; a
    scoped clean result still requires explicit judgment about skips, truncations,
    or redactions. A non-empty-run-directory rejection (exit `2`) and lock
@@ -756,8 +778,11 @@ accepted/fixed/rejected/deferred counts in the driving agent's cycle summary.
 
 ## Handling Findings
 
-- Critical: fix before commit unless the user explicitly changes scope.
-- Warning: fix before commit, or ask the user before accepting the risk.
+- Critical: fix before commit. If the worker judges it wrong, reject it with
+  evidence (**Judging a finding**).
+- Warning: fix before commit, reject it with evidence, or - when it is
+  pre-existing and outside the repair gate - record it as a follow-up item with
+  a rationale. Never ask the owner.
 - Suggestion: fix when low-cost and aligned; otherwise defer or reject with a
   concrete rationale.
 - For re-review, verify only the accepted prior findings plus the repair delta.
@@ -772,8 +797,9 @@ A reviewer is a source of claims, not verdicts you owe agreement to.
   the failure it claims before accepting it: reviewers have reported a check-mode
   failure that does not occur, and read a slash-containing branch name as a
   missing path. Record the evidence and reject the finding. If the reviewer
-  raises a rejected Critical or Warning again, do not argue for another round:
-  that is a dispute for **Hard-case escalation**.
+  raises a rejected Critical or Warning again, decide it yourself and record
+  why (**Review Until Clean**, step 5); a **Hard-case escalation** call is
+  optional.
 - Give a small-delta review the unchanged context it needs. A reviewer shown
   only an incremental diff has inferred a bypass that the unchanged guard
   directly above it prevents. State those invariants in the review context
@@ -804,10 +830,10 @@ A reviewer is a source of claims, not verdicts you owe agreement to.
   narrowing on one argument, the design is the finding. Three rounds once spent
   their Criticals on a hand-rolled encoder for git tree entries - submodules,
   unreadable paths, alternate indexes - each repair introducing the next defect.
-  The fix was not a fourth round but letting git build the tree. Stop and put
-  that choice to the operator instead of buying another round of patches; an
-  approved escalated re-dispatch (**Effort escalation**) can carry the
-  redesign.
+  The fix was not a fourth round of patches but letting git build the tree.
+  Make that simplification yourself (**Effort escalation**, **Review Until
+  Clean** step 4) and continue the loop; do not put the choice to the owner or
+  park the slice.
 - Review a repair delta as its own change, not as a smaller version of a
   reviewed one. In one observed cycle every Critical in round 2 was introduced
   by round 1's repairs: the fix for a secret-exposure warning wrote a raw

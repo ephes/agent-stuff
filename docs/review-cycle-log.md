@@ -2,6 +2,35 @@
 
 Status: active log
 
+## 2026-12-09 — Parked slices let the Codex quota expire: review until clean, never park
+
+- Expected: a slice whose review does not come back clean keeps converging
+  until it can merge, so finished work reaches main and the Codex quota is
+  spent on it.
+- Actual: on 2026-12-08/09 eight slices were parked under the round rules
+  instead of being driven to a clean round, and the Codex weekly quota that
+  would have carried their re-reviews expired unused at the reset.
+  The rules also contradicted each other: the skills said "park after 2
+  rounds", `rules/common.md` "park after ~5", `claude-common.md` "~4 more
+  rounds, then report", a campaign brief "at most 3 rounds".
+- Impact: finished work stalled, quota was lost, and the owner got questions
+  he had ruled out ("Ich werde bitte nie gefragt und es wird bitte nie
+  geparkt. Das mit dem parken ist eine Unsitte.", 2026-12-09).
+- Fix: one rule everywhere - fix and re-review until the last round is clean;
+  no round cap, no park, no owner question about review rounds; from round 4
+  without convergence raise effort and simplify the design instead of
+  patching; the worker decides disputed findings with a recorded reason; merge
+  only after a clean last round. Exit `4` of the review ledgers is now a
+  signal to simplify, not a stop. Owner questions remain only for real
+  C-class matters (security, money, people). The coordinator re-dispatches
+  slices parked under the old rule.
+- Status: resolved.
+
+Promotion: promoted - `cross-agent-review-cycle`, Review Until Clean (and
+`multi-agent-coordination`, `work-ledger`, `coordinator-start`, the three
+review-loop skills, the handoff skills, `coordination/rules` and
+`coordination/templates`)
+
 ## 2026-11-12 — Darwin review sandbox: fixed-size policy, Bash failures reported
 
 - Expected: the reviewer's Bash runs in Claude's OS sandbox however many

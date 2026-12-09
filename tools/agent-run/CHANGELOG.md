@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A clerk's closing section now carries two per-attempt overrides of its saved brief: every attempt
+  works in its own fresh worktree `<checkout>-$AGENT_RUN_ATTEMPT` (a checkout an earlier attempt left,
+  for example after a blocker, is never reused or removed), and the review rule of owner 2026-12-09
+  (fix and re-review until the last round is clean; never park; never ask the owner about review
+  rounds). The closing section is composed per attempt, so clerk runs created before this change
+  get both on their next attempt.
 - Fix: a run's effort reaches the worker. The work app's start answer carried the reservation's
   pool defaults in `dispatch` (worker effort empty), so every Claude worker logged `effort=-` and
   ran with the `claude -p` default although the run was created with `--effort medium`. The runner

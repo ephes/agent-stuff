@@ -27,11 +27,14 @@ instructions below into the generated prompt so a fresh session can act without
 reconstructing policy. This is one independent review round; the driver owns
 adjudication, repairs, further rounds, and commit authorization.
 
-- Continue only while review/repair has substantial risk-reduction value; no
-  fixed round cap, mandatory second pass, or loop merely to obtain `CLEAN`.
-  Accepted material findings need repair, required checks, and fresh independent
-  scoped re-review. Low-value/advisory closure needs explicit disposition and
-  rationale; never relabel unresolved findings or advisory closure `CLEAN`.
+- The driver continues until the last round is clean (canonical **Review Until
+  Clean**): no round cap, no parking, no owner question about review rounds.
+  Accepted findings need repair, required checks, and fresh independent scoped
+  re-review; from round 4 without convergence the driver raises effort and
+  simplifies the design (the slice still meets its acceptance criteria), and
+  it decides disputed findings on the evidence with recorded reasoning. Suggestions need explicit disposition and rationale and never keep
+  the loop open on their own; never relabel unresolved findings or advisory
+  closure `CLEAN`.
 - For follow-up or resumed context, carry the accepted finding baseline, each
   finding's severity/status/evidence and fixed/rejected/deferred rationale,
   reviewed revision or snapshot, repair delta, unchanged invariants, reviewer
@@ -45,8 +48,8 @@ adjudication, repairs, further rounds, and commit authorization.
   for every Critical, repair-caused/coupled Warning, or finding invalidating
   acceptance criteria, safety boundaries, persisted evidence, or the claimed
   fix. Record other concerns as follow-up rather than recursive scope growth;
-  an unresolved Warning still needs owner acceptance before commit, and a
-  Critical cannot be deferred by the agent. Record why any whole-slice reopening
+  the driver decides such deferrals itself (no owner acceptance), and a
+  Critical cannot be deferred. Record why any whole-slice reopening
   is necessary.
 - Carry explicit reviewer/model/effort choices; otherwise use canonical
   selection. Claude uses the installed `claude-review-loop` harness, default

@@ -214,8 +214,9 @@ def record_for(*, result, model, effort, run_dir, baseline_ref=None,
 def assess(rounds):
     """Decide whether another fix/re-review round is still worth running.
 
-    Returns (status, reason). `escalate` means stop the loop and hand the
-    residual risk to the user - not that the findings are resolved.
+    Returns (status, reason). `escalate` means the patches are not
+    converging: raise effort and simplify the design, then keep reviewing until
+    clean. It never means the findings are resolved.
     """
     if not rounds:
         return PROGRESS, "no recorded rounds for this slice"
@@ -233,8 +234,8 @@ def assess(rounds):
     if repeated:
         return ESCALATE, (
             f"a {repeated['severity']} finding on {repeated['path']} has now "
-            f"survived {repeated['rounds']} consecutive rounds; another round "
-            "of the same conversation will not fix it"
+            f"survived {repeated['rounds']} consecutive rounds; raise effort and "
+            "simplify the design instead of patching it again"
         )
 
     if required == 0:
@@ -248,7 +249,8 @@ def assess(rounds):
         history = ", ".join(str(required_count(r)) for r in rounds[-(stalled + 1):])
         return ESCALATE, (
             f"the Critical/Warning count has not decreased across {stalled} "
-            f"consecutive rounds ({history}); stop and report the residual risk"
+            f"consecutive rounds ({history}); raise effort and simplify the "
+            "design, then continue until clean"
         )
 
     return PROGRESS, (

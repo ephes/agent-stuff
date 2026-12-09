@@ -68,7 +68,7 @@ max 40) or `--agent <name>` on any command, which overrides it.
   rarely: only for C-class decisions (`multi-agent-coordination`,
   **Decision classes**) and the rare acceptance checks only the owner can do
   (**Rules**, *Acceptance requests are rare*). Unknown means
-  investigate or park, not ask.
+  investigate and decide, never ask and never park (owner 2026-12-09).
 - **Pick up answers** (`work responses`) at the start of a coordination turn;
   act on each one, then `work consume <id>`.
 - **Report usage** for the weekly windows only. On the Studio (from the
@@ -196,7 +196,7 @@ items with it, and never use it as a topic.
   order or horizon. `--expedite` / `--no-expedite` express booleans, but the
   token API rejects changes to this owner-only flag. Expedite does not
   override rank order.
-- At each quota reset and weekly, summarize in chat what ran, what is parked
+- At each quota reset and weekly, summarize in chat what ran, what is blocked
   and the coordinator's next candidates, so the owner can re-steer.
 - `work plan --format queue` prints the plan as a queue listing for reading
   or comparison; it never overwrites `coordination/codex/queue.txt`. The
@@ -254,6 +254,12 @@ verified, not the one you expect.
 | `accepted` | the owner signed off via an acceptance request or directly in the UI; only the owner can sign off |
 | `blocked` / `parked` / `dropped` | cannot move / paused or finished at a checkpoint / abandoned (only the owner reopens it) |
 
+Agents never set `parked` to give up on a slice: review rounds run until the
+last round is clean (`cross-agent-review-cycle`, **Review Until Clean**), and
+an item that cannot move because of a real external blocker is `blocked` with
+that reason (owner 2026-12-09: "es wird bitte nie geparkt"). `parked` stays for
+the owner's own pauses and for items that already carry it.
+
 Reviewed is not merged, merged is not installed, installed is not accepted.
 Items with history cannot be deleted; retire them as `dropped`.
 
@@ -267,7 +273,8 @@ Items with history cannot be deleted; retire them as `dropped`.
   you just re-verified them), not when you edited the item.
 - **Owner requests** are only C-class decisions (`multi-agent-coordination`,
   **Decision classes**) and rare acceptance checks (below): merges,
-  routine deploys, parked reviews and planning proposals are never asked. Each request is one plain-language sentence saying what changes for
+  routine deploys, review rounds, disputed findings, design choices and
+  planning proposals are never asked. Each request is one plain-language sentence saying what changes for
   the owner, plus a recommendation and the safe default if he does not answer
   (`Retire the Minecraft server? Nobody has played since June. I recommend
   retiring it; without an answer it keeps running.`). One decision per

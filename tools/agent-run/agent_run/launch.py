@@ -104,6 +104,7 @@ def clerk_closing(run, bundle, meta, review, prior):
         "- `agent-run intent --sha <merge sha> --branch <integration branch> --deploy-target"
         " <service|none>` BEFORE the push, `agent-run integrated --sha <merge sha> --deploy"
         " ok|none|failed|unclear` after push and deploy. A failed `intent` means: do not push.",
+        clerk_overrides(run),
     ]
     for p in prior or []:
         lines.append(
@@ -112,6 +113,21 @@ def clerk_closing(run, bundle, meta, review, prior):
             " on the remote. If it is there, do not integrate again: check the deploy state,"
             " record `agent-run intent` with the same sha and then `agent-run integrated`.")
     return "\n".join(lines) + "\n"
+
+
+def clerk_overrides(run):
+    """Per-attempt rules that override the saved brief (it may predate them)."""
+    checkout = workspace(run) / repo_short(run.get("repo"))
+    return (f"- Worktree (overrides every older path in the steps above): create your fresh worktree at"
+            f" {checkout}-$AGENT_RUN_ATTEMPT (this attempt's id), work only there and clean up only"
+            " that one. A checkout an earlier attempt left is not yours: do not reuse, change or"
+            " remove it.\n"
+            "- Review rounds (owner 2026-12-09; overrides every older round limit, park or ask rule"
+            " above): fix and re-review until the last round is clean; never park, never ask the owner"
+            " about review rounds; when round 4 or later is still not clean, or an exit 4 is confirmed"
+            " on the adjudicated findings in any round, raise effort and simplify the design; decide disputed findings on the evidence and give your reasoning in the report;"
+            " merge only after a clean last round (agent-stuff coordination/rules/common.md,"
+            " \"Review rounds\").")
 
 
 def reviewer_note(review, origin_pool):
