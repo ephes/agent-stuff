@@ -39,6 +39,11 @@ harnesses with their own changelog record their changes there.
     `reviews/heavy-tests-20261209.md`); review handoffs give reviewers the
     bounded test rule; workspace-wrap-up drops ops-library (archived
     2026-11-17) and deploys without owner approval after the dry run.
+  - Accounts: manual Claude usage reports run from the coordinator's own
+    session, one call per account with its own pool and the main reading with
+    `CLAUDE_CONFIG_DIR` unset (file-flow prompt v1.1, work-app prompt v4); a
+    regular Claude review switches accounts only from a session without
+    agent-run's token shim (inside a worker it runs on the worker's account).
   - Outdated rules removed: leftover park and round-cap wording,
     owner approval for routine deploys, the "until the cutover" file flow as
     main text.
