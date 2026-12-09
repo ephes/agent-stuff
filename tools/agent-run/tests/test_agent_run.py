@@ -405,7 +405,7 @@ class RunTests(Base):
             self.assertIn(flag, argv)
         self.assertEqual("gpt-6.2-sol", argv[argv.index("-m") + 1])
         brief = (self.only_attempt("cx2") / "brief.md").read_text()
-        self.assertIn("## Rules (all slices)", brief)
+        self.assertIn("# Codex rules (all runs)", brief)
         self.assertNotIn("__W__", brief)
         self.assertNotIn("Runner note", brief)
         self.assertIn("Clock: this attempt started at", brief)
