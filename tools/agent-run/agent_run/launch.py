@@ -210,6 +210,14 @@ PREVIOUS_NOTE = ("\n\nPrevious attempt (runner): this run already ran on this ho
                  " of the work app take precedence over it.\n")
 
 
+def _instant(text):
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
 def previous_report(adir, run, host):
     """The final message (``report.out``) of the run's latest ended attempt whose worker ran, for
     the next attempt's brief: ``{"attempt", "state", "exit", "ended", "path"}`` or None.
@@ -228,7 +236,12 @@ def previous_report(adir, run, host):
              and isinstance(a.get("attempt_id"), str) and a["attempt_id"] != adir.name]
     if not ended:
         return None
-    last = max(ended, key=lambda a: a["finished_at"])
+    stamped = [(_instant(a["finished_at"]), a) for a in ended]
+    stamped = [(t, a) for t, a in stamped if t is not None]
+    if not stamped:
+        return None
+    # newest first in the history: on a tie the first (newest) one wins
+    last = max(stamped, key=lambda pair: pair[0])[1]
     if last.get("host") != host or not store.ATTEMPT_RE.match(last["attempt_id"]):
         return None
     prior = adir.parent / last["attempt_id"]
@@ -237,6 +250,9 @@ def previous_report(adir, run, host):
         att = store.read_json(prior / "attempt.json")
         if not isinstance(att, dict) or att.get("attempt_id") != last["attempt_id"]:
             return None
+        local_run = att.get("run") if isinstance(att.get("run"), dict) else {}
+        if local_run.get("id") is not None and run.get("id") is not None and local_run["id"] != run["id"]:
+            return None  # a directory of another run's attempt
         if report.is_symlink() or not report.is_file() or report.stat().st_size == 0:
             return None
     except (OSError, ValueError):

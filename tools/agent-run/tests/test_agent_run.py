@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -564,6 +565,15 @@ class PreviousReportTests(Base):
         local("e", report="")
         self.assertIsNone(pick(server("a", 10), server("e", 12)))  # latest without a final message
         self.assertEqual(aid("a"), pick(server("a", 10), server("f", 13, finished=False)))  # not ended
+        # finished_at compared as instants, not as text (".5" sorts before "Z" in text)
+        b, a = server("b", 10), server("a", 10)
+        b["finished_at"], a["finished_at"] = "2026-12-09T10:00:00.500000+00:00", "2026-12-09T10:00:00Z"
+        local("b")
+        self.assertEqual(aid("b"), pick(a, b))
+        # a local directory of the same attempt id recorded for another run id
+        store.update_json(old / "attempt.json", run={"name": name, "id": 99})
+        got = launch.previous_report(current, {"name": name, "id": 7, "attempts": [server("a", 10)]}, "studio")
+        self.assertIsNone(got)
         self.assertIsNone(pick())  # first start
         self.assertIsNone(launch.previous_report(current, {"name": name}, "studio"))  # no history
         self.assertTrue(old.is_dir())
@@ -632,6 +642,7 @@ class ProblemTests(Base):
     def test_every_accepted_problem_reaches_the_report(self):
         aid = "d" * 8 + "-0000-4000-8000-" + "d" * 12
         adir = store.attempt_dir("pr4", aid)
+        (adir / "logs").mkdir()
         store.write_json(adir / "attempt.json", {"name": "pr4", "attempt_id": aid, "phase": "running"})
         text = "\U0001F600" * problems.MAX_TEXT  # the worst JSON escaping
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -641,6 +652,34 @@ class ProblemTests(Base):
         section = problems.section(adir)
         self.assertEqual(problems.MAX_ENTRIES, section.count(text))
         self.assertNotIn("dropped", section)
+
+    def test_a_torn_last_line_and_concurrent_calls(self):
+        aid = "a" * 8 + "-0000-4000-8000-" + "a" * 12
+        adir = store.attempt_dir("pr6", aid)
+        store.write_json(adir / "attempt.json", {"name": "pr6", "attempt_id": aid, "phase": "running"})
+        (adir / "logs").mkdir()
+        problems.path(adir).write_text('{"text": "torn')  # a write cut off without its newline
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, problems.record(adir, aid, ["next"]))
+        self.assertIn("1. (line dropped: not a recorded line)\n2. next\n", problems.section(adir))
+        with redirect_stdout(io.StringIO()):
+            for n in range(problems.MAX_ENTRIES - 3):
+                self.assertEqual(0, problems.record(adir, aid, [f"p{n}"]))
+        results = []
+
+        def call(n):
+            results.append(problems.record(adir, aid, [f"race {n}"]))
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            threads = [threading.Thread(target=call, args=(n,)) for n in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual([0, 2], sorted(results))
+        section = problems.section(adir)
+        self.assertEqual(1, section.count("race "))
+        self.assertIn(f"{problems.MAX_ENTRIES}. race ", section)
 
     def test_a_hostile_problems_file_never_stalls_or_breaks_the_report(self):
         aid = "b" * 8 + "-0000-4000-8000-" + "b" * 12
@@ -652,7 +691,7 @@ class ProblemTests(Base):
         self.assertEqual("", problems.section(adir))
         with redirect_stderr(io.StringIO()) as err:
             self.assertEqual(2, problems.record(adir, aid, ["x"]))
-        self.assertIn("not a regular file", err.getvalue())
+        self.assertIn("cannot be opened as a regular file", err.getvalue())
         target.unlink()
         outside = self.tmp / "outside.jsonl"
         outside.write_text('{"text": "read through a link"}\n')
@@ -662,12 +701,22 @@ class ProblemTests(Base):
             self.assertEqual(2, problems.record(adir, aid, ["x"]))
         self.assertEqual('{"text": "read through a link"}\n', outside.read_text())
         target.unlink()
+        logs = target.parent
+        logs.rename(self.tmp / "real-logs")
+        (self.tmp / "real-logs" / problems.FILE).write_text('{"text": "through a linked directory"}\n')
+        logs.symlink_to(self.tmp / "real-logs")
+        self.assertEqual("", problems.section(adir))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(2, problems.record(adir, aid, ["x"]))
+        logs.unlink()
+        logs.mkdir()
         target.write_text("[" * 100_000 + "\n" + json.dumps({"text": "after"}) + "\n")
         self.assertIn("1. (line dropped: not a recorded line)\n2. after\n", problems.section(adir))
 
     def test_limits_and_a_dead_runner_keeps_the_problems(self):
         aid = "e" * 8 + "-0000-4000-8000-" + "e" * 12
         adir = store.attempt_dir("pr3", aid)
+        (adir / "logs").mkdir()
         store.write_json(adir / "attempt.json", {"name": "pr3", "attempt_id": aid, "phase": "running"})
         self.assertEqual(2, problems.record(adir, aid, ["x" * (problems.MAX_TEXT + 1)]))
         self.assertEqual(2, problems.record(adir, aid, ["  "]))

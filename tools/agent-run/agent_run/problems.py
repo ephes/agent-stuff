@@ -8,6 +8,7 @@ a secret or a second heading into the report.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -57,25 +58,47 @@ def _inactive(adir, aid):
     return None
 
 
-def _read(file):
-    """At most MAX_FILE + 1 bytes of the worker-writable file, or None. Opened without following a
-    link and without blocking (a FIFO in its place never stalls the runner or ``deliver``), and
-    only a regular file is read."""
+def _open(adir, flags):
+    """A descriptor of ``logs/problems.jsonl`` (worker-writable): neither the directory nor the file
+    is followed through a link, the open never blocks (a FIFO), and only a regular file is kept.
+    None when there is no such file."""
     try:
-        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        dfd = os.open(Path(adir) / "logs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        chunks, left = [], MAX_FILE + 1
-        while left > 0:
-            chunk = os.read(fd, min(left, 1 << 16))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            left -= len(chunk)
-        return b"".join(chunks)
+        fd = os.open(FILE, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dfd)
+    except OSError:
+        return None
+    finally:
+        os.close(dfd)
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except OSError:
+        pass
+    os.close(fd)
+    return None
+
+
+def _read_fd(fd):
+    """At most MAX_FILE + 1 bytes from the start of the file."""
+    chunks, offset = [], 0
+    while offset <= MAX_FILE:
+        chunk = os.pread(fd, min(MAX_FILE + 1 - offset, 1 << 16), offset)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        offset += len(chunk)
+    return b"".join(chunks)
+
+
+def _read(adir):
+    fd = _open(adir, os.O_RDONLY)
+    if fd is None:
+        return None
+    try:
+        return _read_fd(fd)
     except OSError:
         return None
     finally:
@@ -84,7 +107,7 @@ def _read(file):
 
 def _entries(adir):
     """The recorded lines, checked again: (text or None for a dropped line, why dropped)."""
-    data = _read(path(adir))
+    data = _read(adir)
     return [] if data is None else _parse(data)
 
 
@@ -139,21 +162,26 @@ def record(adir, aid, words):
         print("agent-run problem: the text has a secret-check finding (" + ", ".join(kinds)
               + "); describe the problem without the value. Nothing recorded", file=sys.stderr)
         return 1
-    target = path(adir)
-    current = b""
-    if os.path.lexists(target):
-        current = _read(target)
-        if current is None:
-            print(f"agent-run problem: {target} is not a regular file; nothing recorded", file=sys.stderr)
-            return 2
-    line = len(json.dumps({"at": store.iso(), "text": text}, sort_keys=True)) + 1
-    if len(_parse(current)) >= MAX_ENTRIES or len(current) + line > MAX_FILE:
-        print(f"agent-run problem: {MAX_ENTRIES} problems (or their size) already recorded for this"
-              " attempt; put the rest in your final message. Nothing recorded", file=sys.stderr)
+    fd = _open(adir, os.O_RDWR | os.O_CREAT | os.O_APPEND)
+    if fd is None:
+        print(f"agent-run problem: {path(adir)} cannot be opened as a regular file; nothing recorded",
+              file=sys.stderr)
         return 2
-    store.ensure_dir(target.parent)
-    store.journal_append(target, {"text": text})
-    print(f"problem recorded ({len(_entries(adir))} in this attempt)")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # count, size and append as one step (concurrent calls)
+        current = _read_fd(fd)
+        tail = b"" if not current or current.endswith(b"\n") else b"\n"  # a torn last line stays apart
+        line = (json.dumps({"at": store.iso(), "text": text}, sort_keys=True) + "\n").encode()
+        if len(_parse(current)) >= MAX_ENTRIES or len(current) + len(tail) + len(line) > MAX_FILE:
+            print(f"agent-run problem: {MAX_ENTRIES} problems (or their size) already recorded for"
+                  " this attempt; put the rest in your final message. Nothing recorded", file=sys.stderr)
+            return 2
+        os.write(fd, tail + line)
+        os.fsync(fd)
+        count = len(_parse(current + tail + line))
+    finally:
+        os.close(fd)
+    print(f"problem recorded ({count} in this attempt)")
     return 0
 
 
