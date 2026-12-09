@@ -67,6 +67,8 @@ class Fixture(unittest.TestCase):
             "CW_HERDR_BIN": str(self.bin / "herdr"),
             "CW_CLAUDE_BIN": str(self.bin / "claude"),
             "CW_NOW": str(T0),
+            # The daily duties have their own tests (DailyTest); here they would reach the network.
+            "CW_PROBLEMS_INTERVAL_MIN": "0", "CW_LOCK_AUDIT_INTERVAL_MIN": "0",
         }
         self.write_ps()
 
@@ -750,6 +752,7 @@ class WorkAppMode(unittest.TestCase):
             "CW_WORK_BIN": str(self.bin / "work"), "CW_HERDR_BIN": str(self.bin / "herdr"),
             "CW_DIAG_ENABLED": "0", "CW_NOW": str(T0),
             "CW_HEAVY_SLOT_BIN": str(self.bin / "heavy-slot"),  # run with PYTHON_BIN
+            "CW_PROBLEMS_INTERVAL_MIN": "0", "CW_LOCK_AUDIT_INTERVAL_MIN": "0",
         }
 
     def tearDown(self):
@@ -909,3 +912,227 @@ class SwitchFileTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DailyTest(unittest.TestCase):
+    """The daily duties: harness-problem digest (work-app runs API) and the lock audit."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="cw-daily-"))
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.data = self.tmp / "data"
+        (self.data / "show").mkdir(parents=True)
+        self.calls = self.tmp / "calls.log"
+        # `work run list --since X --json` -> data/runs.json, `work run show NAME --json` -> data/show/NAME.json
+        write_exe(self.bin / "work",
+                  f'echo "work $*" >> {self.calls}\n'
+                  f'[ -e {self.data}/down ] && {{ echo "unreachable" >&2; exit 1; }}\n'
+                  'case "$1 $2" in\n'
+                  '  "flag list") echo \'{"flags": []}\' ;;\n'
+                  f'  "heartbeats --json") cat {self.data}/heartbeats.json ;;\n'
+                  '  "run list")\n'
+                  '    case "$*" in *--active*|*--unacknowledged*) echo \'{"runs": []}\' ;;'
+                  f' *) cat {self.data}/runs.json ;; esac ;;\n'
+                  f'  "run show") cat {self.data}/show/$3.json ;;\n'
+                  'esac\nexit 0\n')
+        write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
+        self.audit_out = self.tmp / "audit.json"
+        self.audit_rc = self.tmp / "audit.rc"
+        self.audit_rc.write_text("0")
+        write_exe(self.bin / "lock-audit",  # run as PYTHON_BIN <bin> ... : a python script
+                  "import sys, pathlib\n"
+                  f"pathlib.Path({str(self.tmp / 'audit.args')!r}).write_text(' '.join(sys.argv[1:]))\n"
+                  f"print(pathlib.Path({str(self.audit_out)!r}).read_text())\n"
+                  f"sys.exit(int(pathlib.Path({str(self.audit_rc)!r}).read_text()))\n")
+        (self.tmp / "repo-a").mkdir()
+        beats = [{"agent": a, "last_seen": cw.iso_utc(T0), "note": ""} for a in ("coordinator", "watchdog-studio")]
+        (self.data / "heartbeats.json").write_text(json.dumps({"heartbeats": beats}))
+        self.reports([])
+        self.audit([])
+        self.env = {
+            "CW_SOURCE": "workapp", "CW_HOST": "studio", "CW_STATE_DIR": str(self.tmp / "state"),
+            "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOADAVG": "1.0", "CW_LOAD_THRESHOLD": "40",
+            "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
+            "CW_WORK_BIN": str(self.bin / "work"), "CW_HERDR_BIN": str(self.bin / "herdr"),
+            "CW_DIAG_ENABLED": "0", "CW_HEAVY_SLOT_BIN": str(self.tmp / "none"),
+            "CW_LOCK_AUDIT_BIN": str(self.bin / "lock-audit"),
+            "CW_LOCK_AUDIT_PATHS": f"{self.tmp}/repo-a {self.tmp}/missing",
+            "CW_LOCK_AUDIT_ALLOWLIST": str(self.tmp / "no-allowlist.toml"),
+        }
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def reports(self, runs):
+        """runs: [(name, [(attempt_id, finished_ts, report)])]; the last attempt is the newest."""
+        rows = []
+        for name, attempts in runs:
+            last = attempts[-1]
+            rows.append({"name": name, "last_attempt": {"attempt_id": last[0], "finished_at": cw.iso_utc(last[1])}})
+            (self.data / "show" / f"{name}.json").write_text(json.dumps({"name": name, "attempts": [
+                {"attempt_id": a, "finished_at": cw.iso_utc(f), "report": r} for a, f, r in attempts]}))
+        (self.data / "runs.json").write_text(json.dumps({"runs": rows, "count": len(rows), "truncated": False}))
+
+    def audit(self, findings, errors=(), rc=None):
+        self.audit_out.write_text(json.dumps({"findings": findings, "errors": list(errors)}))
+        self.audit_rc.write_text(str(rc if rc is not None else (2 if errors else 1 if findings else 0)))
+
+    @staticmethod
+    def report(*problems):
+        rows = "\n".join(f"{n}. {p}" for n, p in enumerate(problems, 1))
+        return ("done\n\n## Runner review relay\n1. round 1 CLEAN\n\n" + cw.PROBLEMS_HEADING
+                + "\nRecorded by the worker with `agent-run problem` during this attempt, in that order:\n"
+                + rows + "\n2. (line dropped: not a recorded line)\n\n## Runner closeout\n1. not a problem\n")
+
+    def run_check(self, now=T0, extra=None):
+        beats = [{"agent": a, "last_seen": cw.iso_utc(now), "note": ""} for a in ("coordinator", "watchdog-studio")]
+        (self.data / "heartbeats.json").write_text(json.dumps({"heartbeats": beats}))
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, dict(self.env, CW_NOW=str(now), **(extra or {}))), redirect_stdout(out):
+            rc = cw.main(["check"])
+        return rc
+
+    def notes(self):
+        """The work-app notes of the calls log (a note may span several lines)."""
+        text = self.calls.read_text() if self.calls.exists() else ""
+        entries = []
+        for line in text.splitlines():
+            if line.startswith(("work ", "herdr ")):
+                entries.append(line)
+            elif entries:
+                entries[-1] += "\n" + line
+        return [e for e in entries if e.startswith("work note coord-watchdog")]
+
+    def test_heading_matches_the_runner(self):
+        sys.path.insert(0, str(TOOL.parent / "agent-run"))
+        from agent_run import problems
+        self.assertEqual(problems.HEADING, cw.PROBLEMS_HEADING)
+
+    def test_three_reports_two_same_problems_counted_2_and_1_then_nothing(self):
+        stall = "codex-review-loop stalled twice in the sandbox, used the relay instead"
+        self.reports([
+            ("r1", [("a1", T0 - 3600, self.report(stall))]),
+            ("r2", [("a2", T0 - 1800, self.report("heavy-slot  queue  hung for 2 h"))]),
+            ("r3", [("a0", T0 - 7200, "first attempt, no section"),
+                    ("a3", T0 - 600, self.report(stall.upper()))]),
+        ])
+        self.run_check(extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        notes = self.notes()
+        self.assertEqual(1, len(notes), notes)
+        body = self.calls.read_text()
+        self.assertIn("3 Meldung(en) in 3 Bericht(en)", body)
+        self.assertIn(f"2x {stall} (runs: r1, r3)", body)
+        self.assertIn("1x heavy-slot queue hung for 2 h (runs: r2)", body)
+        self.assertNotIn("not a problem", body)
+        self.assertNotIn("herdr", body)  # a digest is no interruption
+        # the next day, no new report: nothing is reported, and no report is read again
+        self.calls.unlink()
+        self.run_check(now=T0 + 86400, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        self.assertEqual([], self.notes())
+        self.assertNotIn("run show", self.calls.read_text())
+        # a new attempt of a known run is read; the earlier attempts are not counted again
+        self.reports([("r1", [("a1", T0 - 3600, self.report(stall)),
+                              ("a4", T0 + 2 * 86400 - 60, self.report("relay refused the base"))])])
+        self.calls.unlink()
+        self.run_check(now=T0 + 2 * 86400, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        body = self.calls.read_text()
+        self.assertIn("1 Meldung(en) in 1 Bericht(en)", body)
+        self.assertNotIn(stall, body)
+
+    def test_once_a_day_and_not_on_the_secondary(self):
+        self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
+        self.run_check(extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        self.calls.unlink()
+        self.reports([("r2", [("a2", T0 + 60, self.report("y failed"))])])
+        self.run_check(now=T0 + 300, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        self.assertNotIn("run show", self.calls.read_text())
+        self.calls.unlink()
+        self.run_check(now=T0 + 86400, extra={"CW_HOST": "atlas", "CW_STATE_DIR": str(self.tmp / "s2"),
+                                              "CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        self.assertNotIn("run show", self.calls.read_text())  # the primary studio is fresh
+
+    def test_secret_shaped_text_is_not_passed_on(self):
+        token = "ghp_" + "a1B2" * 9
+        self.reports([("r1", [("a1", T0 - 60, self.report(f"auth failed with {token}",
+                                                          "value [REDACTED:token] in the log", "ok line"))])])
+        self.run_check(extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        state_dir = self.tmp / "state"
+        everything = self.calls.read_text() + "".join(p.read_text() for p in state_dir.iterdir() if p.is_file())
+        self.assertNotIn(token, everything)
+        self.assertNotIn("REDACTED", everything)
+        self.assertIn("1x ok line", everything)
+        self.assertIn("2 wegen Secret-Verdacht nicht weitergegeben", everything)
+
+    def test_unreadable_work_app_keeps_the_cursor_and_retries_later(self):
+        self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
+        (self.data / "down").touch()
+        self.run_check(extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        state = json.loads((self.tmp / "state" / "state.json").read_text())
+        self.assertEqual({"retry_at": T0 + 3600}, state["harness_problems"])
+        (self.data / "down").unlink()
+        self.calls.unlink()
+        self.run_check(now=T0 + 600, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        self.assertEqual([], self.notes())
+        self.run_check(now=T0 + 3700, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})
+        self.assertIn("1x x failed", self.calls.read_text())
+
+    def finding(self, pkg, fid, version="1.0", sev="HIGH", fixed="1.1", lockfile="/p/repo-a/uv.lock"):
+        return {"lockfile": lockfile, "ecosystem": "PyPI", "package": pkg, "version": version, "id": fid,
+                "aliases": [], "severity": sev, "fixed": fixed, "group": "main", "summary": "", "allowed": ""}
+
+    def test_lock_audit_reports_each_new_finding_once(self):
+        extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}
+        self.audit([self.finding("filelock", "GHSA-b", sev="LOW", fixed="4.2.12"),
+                    self.finding("filelock", "GHSA-a", sev="MODERATE", fixed="4.3.0"),
+                    self.finding("nbconvert", "GHSA-c", fixed="7.17.2")])
+        self.run_check(extra=extra)
+        args = (self.tmp / "audit.args").read_text()
+        self.assertIn(f"--json --exclude */vault-migration/* {self.tmp}/repo-a", args)
+        self.assertNotIn("missing", args)
+        self.assertNotIn("--allowlist", args)  # no allowlist file there
+        body = self.calls.read_text()
+        self.assertIn("2 Paketversion(en) mit neuen Advisories", body)
+        self.assertIn("/p/repo-a/uv.lock: filelock 1.0 (main) 2 neu, max MODERATE, fix 4.3.0: GHSA-a, GHSA-b", body)
+        self.assertIn("nbconvert 1.0 (main) 1 neu, max HIGH, fix 7.17.2: GHSA-c", body)
+        # the next day: the same findings report nothing, a new advisory one line
+        self.calls.unlink()
+        self.audit([self.finding("filelock", "GHSA-a"), self.finding("filelock", "GHSA-b"),
+                    self.finding("nbconvert", "GHSA-c"), self.finding("nbconvert", "GHSA-d")])
+        self.run_check(now=T0 + 86400, extra=extra)
+        notes = self.notes()
+        self.assertEqual(1, len(notes))
+        self.assertIn("1 Paketversion(en)", notes[0])
+        self.assertIn("GHSA-d", notes[0])
+        self.assertNotIn("GHSA-a", notes[0])
+
+    def test_lock_audit_error_is_reported_and_never_clean(self):
+        extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}
+        self.audit([self.finding("filelock", "GHSA-a")])
+        self.run_check(extra=extra)
+        self.calls.unlink()
+        self.audit([], errors=["OSV POST https://api.osv.dev/v1/querybatch: timed out"])
+        self.run_check(now=T0 + 86400, extra=extra)
+        body = self.calls.read_text()
+        self.assertIn("Lock-Audit unvollständig", body)
+        self.assertIn("timed out", body)
+        # the known finding survived the failed run: it is not reported as new again
+        self.calls.unlink()
+        self.audit([self.finding("filelock", "GHSA-a")])
+        self.run_check(now=T0 + 2 * 86400, extra=extra)
+        self.assertEqual([], self.notes())
+        # a crash without JSON is an error as well
+        self.audit_out.write_text("Traceback ...")
+        self.calls.unlink()
+        self.run_check(now=T0 + 3 * 86400, extra=extra)
+        self.assertIn("Lock-Audit unvollständig", self.calls.read_text())
+
+    def test_long_digests_are_split_into_notes(self):
+        extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}
+        self.audit([self.finding(f"pkg{n:02d}", f"GHSA-{n:02d}") for n in range(40)])
+        self.run_check(extra=extra)
+        notes = self.notes()
+        self.assertGreater(len(notes), 1)
+        self.assertTrue(all(len(n) < 1600 for n in notes))
+        self.assertEqual(40, sum(n.count("GHSA-") for n in notes))

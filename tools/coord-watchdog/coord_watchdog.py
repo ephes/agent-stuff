@@ -73,6 +73,21 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     # Workapp heartbeat: this host's load and heavy-slot queue (`heavy-slot --status --json`), read by
     # the work app's host placement (work-ledger docs/runs-api.md, "Host placement").
     "HEAVY_SLOT_BIN": (str(Path(__file__).resolve().parents[1] / "heavy-slot/bin/heavy-slot"), "str"),
+    # Daily duties of the reporting instance (0 disables one). Harness problems: the
+    # `## Runner: harness problems` sections of finished attempts (work-app mode only).
+    "PROBLEMS_INTERVAL_MIN": ("1440", "float"),
+    "PROBLEMS_LOOKBACK_DAYS": ("7", "float"),
+    # Lockfiles of the public infrastructure repos against OSV (tools/lock-audit); one line per
+    # new finding. Space-separated paths and globs; a missing path is skipped.
+    "LOCK_AUDIT_INTERVAL_MIN": ("1440", "float"),
+    "LOCK_AUDIT_PATHS": (" ".join(f"~/projects/{r}" for r in (
+        "echoport", "fastdeploy", "graphyard", "homelab", "mailgun-relay", "nyxmon", "ops-control",
+        "ops-deploy", "ops-library", "opsgate", "voxhelm", "work-ledger")), "str"),
+    # vault-migration holds the password migration (real user data, scout G 1209): never sent.
+    "LOCK_AUDIT_EXCLUDE": ("*/vault-migration/*", "str"),
+    "LOCK_AUDIT_BIN": (str(Path(__file__).resolve().parents[1] / "lock-audit/bin/lock-audit"), "str"),
+    "LOCK_AUDIT_ALLOWLIST": (str(Path(__file__).resolve().parents[1] / "lock-audit/allowlist.toml"), "str"),
+    "LOCK_AUDIT_TIMEOUT_SEC": ("600", "float"),
     # Workers that katharina/atlas-run.sh hands to atlas: progress is read there.
     "ATLAS_SSH": ("ssh -o BatchMode=yes -o ConnectTimeout=10 atlas", "str"),
     "ATLAS_COORD_DIR": ("", "str"),  # default: COORD_DIR (atlas-run.sh uses the same path)
@@ -380,6 +395,7 @@ class Finding:
 class CheckResult:
     findings: list[Finding] = field(default_factory=list)
     info: list[str] = field(default_factory=list)
+    reporting: bool = True  # False: the secondary instance while the primary is fresh
 
     def add(self, key: str, kind: str, detail: str) -> None:
         self.findings.append(Finding(key, kind, detail))
@@ -779,6 +795,7 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         check_swap(cfg, now, state, res)
         if not report:
             res.findings = []
+            res.reporting = False
         return res
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)
@@ -823,10 +840,11 @@ def send_message(cfg: Config, findings: list[Finding], now: float) -> bool:
     return rc == 0
 
 
-def notify(cfg: Config, title: str, body: str, now: float) -> None:
-    """Stage (c): file always, herdr and the work-app note best effort."""
+def notify(cfg: Config, title: str, body: str, now: float, herdr: bool = True) -> None:
+    """Stage (c): file always, herdr and the work-app note best effort. The daily digests pass
+    ``herdr=False``: they are no interruption."""
     log_line(cfg, "notifications.log", f"{title} | {body}", now)
-    if cfg.b("NOTIFY_HERDR"):
+    if herdr and cfg.b("NOTIFY_HERDR"):
         rc, out = run_quiet([cfg.s("HERDR_BIN"), "notification", "show", title,
                              "--body", body[:300], "--sound", "request"], 15)
         if rc != 0:
@@ -984,6 +1002,202 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
             known[k]["notified"] = True
 
 
+# ---------------------------------------------------------------- daily duties
+
+PROBLEMS_HEADING = "## Runner: harness problems"  # agent-run problems.HEADING
+PROBLEM_ROW = re.compile(r"^\d+\. (.+)$")
+NOTE_CHARS = 1400  # one work-app note (the note command cuts at 1500)
+
+
+def due(cfg: Config, state: dict, name: str, interval_key: str, now: float) -> bool:
+    if cfg.f(interval_key) <= 0:
+        return False
+    st = state.get(name) or {}
+    return now >= st.get("retry_at", 0) and now - st.get("last_run", 0) >= cfg.f(interval_key) * 60
+
+
+def notify_lines(cfg: Config, title: str, head: str, lines: list[str], now: float) -> None:
+    """One notification (no herdr) per chunk of whole lines that fits one work-app note."""
+    chunks: list[list[str]] = [[]]
+    for line in lines:
+        if chunks[-1] and len(head) + sum(len(x) + 1 for x in chunks[-1]) + len(line) > NOTE_CHARS:
+            chunks.append([])
+        chunks[-1].append(line[:NOTE_CHARS - len(head) - 1])
+    for n, chunk in enumerate(chunks, 1):
+        part = f" ({n}/{len(chunks)})" if len(chunks) > 1 else ""
+        notify(cfg, title + part, head + "\n" + "\n".join(chunk), now, herdr=False)
+
+
+def report_problems(report: str) -> list[str]:
+    """The recorded lines of every ``## Runner: harness problems`` section of one report (dropped
+    lines left out)."""
+    out, inside = [], False
+    for line in report.split("\n"):
+        if line.startswith("## "):
+            inside = line.rstrip() == PROBLEMS_HEADING
+            continue
+        m = PROBLEM_ROW.match(line) if inside else None
+        if m and not m.group(1).startswith("(line dropped:"):
+            out.append(" ".join(m.group(1).split()))
+    return out
+
+
+def secret_kinds(text: str) -> list[str] | None:
+    """Secret-check kinds in ``text`` (agent-run's secretscan, the runner's own check); None when the
+    check cannot be loaded: then no text is passed on."""
+    try:
+        path = str(Path(__file__).resolve().parents[1] / "agent-run")
+        if path not in sys.path:
+            sys.path.insert(0, path)
+        from agent_run import secretscan
+    except Exception:  # noqa: BLE001 - any import failure means: pass no text on
+        return None
+    kinds = sorted({f.kind for f in secretscan.scan_text(text)})
+    return kinds + (["redacted"] if "[REDACTED:" in text else [])
+
+
+def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], int, int, int]:
+    """New harness-problem lines since the cursor: (summary lines, problems counted, reports with
+    problems, lines withheld by the secret check). The cursor is the set of attempts already read (pruned below the
+    floor); runs come from ``work run list --since`` (creation time, LOOKBACK_DAYS before the floor),
+    reports from ``work run show``. State changes only when every read worked."""
+    st = state.setdefault("harness_problems", {})
+    lookback = cfg.f("PROBLEMS_LOOKBACK_DAYS") * 86400
+    first = st.setdefault("first", now - cfg.f("PROBLEMS_INTERVAL_MIN") * 60)
+    floor = max(first, now - lookback)
+    seen: dict = dict(st.get("seen") or {})
+    listing = work_json(cfg, "run", "list", "--since", iso_utc(floor - lookback))
+    if listing.get("truncated"):
+        raise WorkAppError("run list truncated")
+    groups: dict[str, list] = {}
+    reports, withheld = 0, 0
+    for run in listing.get("runs") or []:
+        last = run.get("last_attempt") or {}
+        fin = parse_iso(last.get("finished_at"))
+        if fin is None or fin < floor or last.get("attempt_id") in seen:
+            continue
+        detail = work_json(cfg, "run", "show", run["name"])
+        for att in detail.get("attempts") or []:
+            aid, fin = att.get("attempt_id"), parse_iso(att.get("finished_at"))
+            if not aid or fin is None or fin < floor or aid in seen:
+                continue
+            seen[aid] = fin
+            texts = report_problems(att.get("report") or "")
+            reports += bool(texts)
+            for text in texts:
+                kinds = secret_kinds(text)
+                if kinds is None or kinds:
+                    withheld += 1
+                    continue
+                g = groups.setdefault(text.casefold(), [0, text, []])
+                g[0] += 1
+                if run["name"] not in g[2]:
+                    g[2].append(run["name"])
+    st["seen"] = {a: f for a, f in seen.items() if f >= floor}
+    lines = []
+    for count, text, runs in sorted(groups.values(), key=lambda g: (-g[0], g[1])):
+        more = f" +{len(runs) - 3}" if len(runs) > 3 else ""
+        lines.append(f"{count}x {text} (runs: {', '.join(runs[:3])}{more})")
+    return lines, sum(g[0] for g in groups.values()), reports, withheld
+
+
+def daily_problems(cfg: Config, state: dict, now: float) -> None:
+    st = state.setdefault("harness_problems", {})
+    backup = json.loads(json.dumps(st))
+    try:
+        lines, total, reports, withheld = collect_problems(cfg, state, now)
+    except WorkAppError as exc:
+        state["harness_problems"] = dict(backup, retry_at=now + 3600)
+        log_line(cfg, "watchdog.log", f"harness problems: work app not readable: {exc}", now)
+        return
+    st = state["harness_problems"]
+    st["last_run"] = now
+    st.pop("retry_at", None)
+    log_line(cfg, "watchdog.log", f"harness problems: {len(lines)} new text(s) in {reports} report(s),"
+             f" {withheld} withheld", now)
+    if not lines and not withheld:
+        return
+    head = (f"{total} Meldung(en) in {reports} Bericht(en)"
+            + (f"; {withheld} wegen Secret-Verdacht nicht weitergegeben" if withheld else ""))
+    notify_lines(cfg, "Harness-Meldungen (Tag)", head, lines or ["(nur zurückgehaltene Meldungen)"], now)
+
+
+def lock_audit_cmd(cfg: Config) -> list[str]:
+    import glob
+    paths = []
+    for raw in cfg.s("LOCK_AUDIT_PATHS").split():
+        paths += sorted(glob.glob(os.path.expanduser(raw))) if any(c in raw for c in "*?[") else (
+            [os.path.expanduser(raw)] if os.path.exists(os.path.expanduser(raw)) else [])
+    cmd = [cfg.s("PYTHON_BIN"), cfg.s("LOCK_AUDIT_BIN"), "--json"]
+    for pat in cfg.s("LOCK_AUDIT_EXCLUDE").split():
+        cmd += ["--exclude", pat]
+    allow = cfg.s("LOCK_AUDIT_ALLOWLIST")
+    if allow and os.path.exists(os.path.expanduser(allow)):
+        cmd += ["--allowlist", os.path.expanduser(allow)]
+    return cmd + paths if paths else []
+
+
+def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
+    """``lock-audit --json`` over LOCK_AUDIT_PATHS: one line per package version with a new advisory
+    (the ids, highest severity, the fix that clears them, the group). An error (exit 2, a network
+    failure) is reported once per run and never counts as clean: the known findings stay."""
+    st = state.setdefault("lock_audit", {})
+    st["last_run"] = now
+    cmd = lock_audit_cmd(cfg)
+    if not cmd:
+        log_line(cfg, "watchdog.log", "lock audit: no path of LOCK_AUDIT_PATHS exists", now)
+        return
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=cfg.f("LOCK_AUDIT_TIMEOUT_SEC"))
+        data = json.loads(r.stdout)
+        errors = list(data.get("errors") or [])
+        if r.returncode not in (0, 1) and not errors:
+            errors = [f"exit {r.returncode}: {' '.join(r.stderr.split())[:200]}"]
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        data, errors = {}, [f"{type(exc).__name__}: {str(exc)[:200]}"]
+    if errors:
+        log_line(cfg, "watchdog.log", f"lock audit failed: {errors[0]}", now)
+        notify_lines(cfg, "Lock-Audit unvollständig", "Kein Ergebnis, nicht sauber:", errors[:5], now)
+        return
+    findings = data.get("findings") or []
+    known: dict = st.get("known") or {}
+    current = {}
+    fresh: dict[tuple, list[dict]] = {}
+    for f in findings:
+        key = "|".join((f["lockfile"], f["package"], f["id"]))
+        current[key] = known.get(key, now)
+        if key not in known:
+            fresh.setdefault((f["lockfile"], f["package"], f["version"], f["group"]), []).append(f)
+    st["known"] = current
+    log_line(cfg, "watchdog.log", f"lock audit: {len(findings)} finding(s), {len(fresh)} new package"
+             " version(s)", now)
+    if not fresh:
+        return
+    tools = str(Path(__file__).resolve().parents[1] / "lock-audit")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    from lock_audit import SEVERITY_RANK, version_key
+    lines = []
+    for (lockfile, pkg, version, group), fs in sorted(fresh.items()):
+        ids = sorted(f["id"] for f in fs)
+        worst = max((f["severity"] for f in fs), key=lambda s: SEVERITY_RANK.get(s, 0))
+        fixes = [f["fixed"] for f in fs if f["fixed"] != "-"]
+        fix = max(fixes, key=version_key) if fixes else "-"
+        label = lockfile.replace(str(HOME), "~", 1)
+        lines.append(f"{label}: {pkg} {version} ({group}) {len(ids)} neu, max {worst}, fix {fix}:"
+                     f" {', '.join(ids[:3])}{f' +{len(ids) - 3}' if len(ids) > 3 else ''}")
+    notify_lines(cfg, "Lock-Audit: neue Sicherheitsbefunde",
+                 f"{len(lines)} Paketversion(en) mit neuen Advisories", lines, now)
+
+
+def daily(cfg: Config, state: dict, now: float) -> None:
+    """The daily duties of the reporting instance (after the check, under the same lock)."""
+    if cfg.workapp and due(cfg, state, "harness_problems", "PROBLEMS_INTERVAL_MIN", now):
+        daily_problems(cfg, state, now)
+    if due(cfg, state, "lock_audit", "LOCK_AUDIT_INTERVAL_MIN", now):
+        daily_lock_audit(cfg, state, now)
+
+
 # ---------------------------------------------------------------- diag supervisor
 
 
@@ -1128,6 +1342,8 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
         escalate(cfg, state, res, now)
         if cfg.workapp:
             report_alive(cfg, res, now)
+        if res.reporting:
+            daily(cfg, state, now)
         state["last_check"] = now
         save_state(state_path, state)
         state_after = state
