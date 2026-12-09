@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Slot width (owner 2026-12-09, after the first look at the admission log): a slot stands for four
+  CPUs, and an admitted command is told so. heavy-slot sets `PYTEST_XDIST_AUTO_NUM_WORKERS=4`
+  (pytest-xdist's `-n auto`) and `PYTHON_CPU_COUNT=4` (Python 3.13 and later: `os.cpu_count()`,
+  `os.process_cpu_count()`) in the command's environment unless the caller has set them, also to
+  an empty value. heavy-slot sets nothing for `--exclusive`, for a command that runs without a
+  slot and for a nested call that reuses an admission; what the environment holds already stays.
+  Reason: emerge-frontend's `-n auto` comes from
+  the repo's `addopts` and gave a slotted run up to eight test processes (six such runs on the
+  Studio in the log's first half hour); one of them beside three other runs took the load to 18,
+  over the threshold of 16, while a slot was free. An explicit `-n <count>` is untouched.
+  heavy-slot's own CPU count (default `max_load`, `cores` in `--status`) now comes from `sysconf`,
+  so it stays the machine's inside a slot.
 - Admission log, macOS only (owner 2026-12-09: too many heavy test runs): every admission appends one JSON
   line to `<dir>/log/<day>.jsonl` (time, host, slot, seconds waited, label, command line without
   the values of `NAME=value` words, working directory, agent-run name, exclusive), a give-up after

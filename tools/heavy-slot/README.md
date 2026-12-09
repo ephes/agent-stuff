@@ -8,6 +8,7 @@ H=~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot   # on PATH as `heavy-s
 $H -- just test                      # waits for a free slot and a load below the threshold, then runs
 $H --label "daybook gates" -- sh -c 'just lint && just typecheck && just test'
 $H --slots 2 --max-wait 600 -- uv run pytest -n 4
+$H -- uv run pytest tests/app        # a repo whose own config says `-n auto` gets four workers ("Slot width")
 $H --exclusive --label "locust 200u" -- just loadtest   # load test: alone, every slot held
 $H --status                          # load 9.80  max_load 16  gate open  cores 16, then one line per slot
 $H --status --json                   # the same as one JSON object (coord-watchdog heartbeat)
@@ -166,6 +167,35 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   folder was taken just before). And the writer opens the pool's folder for reading, so a pool
   the user may enter but not list gets no log.
 
+## Slot width (2026-12-09)
+
+A slot stands for four CPUs. The coordination rules allow a test run at most four parallel workers
+(`coordination/rules/common.md`: "not -n auto"), but nothing held a command to that when the count
+came from the repo's own configuration. Owner 2026-12-09, after the first look at the admission
+log: emerge-frontend's `addopts` say `-n auto`, its conftest answers that with up to eight workers,
+and one such run beside three others took the Studio's load to 18, over the threshold of 16, while
+a slot was free.
+
+- **What the command gets.** An admitted command has `PYTEST_XDIST_AUTO_NUM_WORKERS=4` and
+  `PYTHON_CPU_COUNT=4` in its environment. pytest-xdist takes the first for `-n auto` and
+  `-n logical`. Python 3.13 and later answers `os.cpu_count()` and `os.process_cpu_count()` with
+  the second: that reaches a repo that works out its worker count itself (emerge-frontend's
+  `pytest_xdist_auto_num_workers` hook) and the default size of Python's process and thread pools.
+- **What stays as it is.** A count on the command line (`pytest -n 8`), and everything that asks
+  neither pytest-xdist nor Python: `xcodebuild`, `cargo`, native thread pools.
+- **Saying otherwise.** A variable the caller has set, also to an empty value, is left alone:
+  `PYTHON_CPU_COUNT= PYTEST_XDIST_AUTO_NUM_WORKERS= heavy-slot -- <command>` runs the command with
+  the machine's count.
+- **Where heavy-slot sets nothing.** For `--exclusive` (that run holds every slot), for a command
+  that runs without a slot (`WARNING … running WITHOUT a slot`), and for a nested call that reuses
+  an admission. What is in the environment already stays there in all three cases: the caller's
+  own values, and inside an admission the width that the outer call set.
+- **heavy-slot itself counts the machine** (`sysconf`, not `os.cpu_count()`): the default
+  `max_load` and `cores` in `--status` are the same inside a slot as outside.
+- **Limits.** Python before 3.13 ignores `PYTHON_CPU_COUNT`: plain `-n auto` is still held to four
+  there by the first variable, a conftest that counts the CPUs itself is not. An `--exclusive` run
+  started inside another pool's admission (a lane in front of it) keeps that admission's width.
+
 ## Behaviour
 
 - The slots are `slot-0.lock` … `slot-<N-1>.lock` in the slot directory.
@@ -203,7 +233,8 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   running the command.
 - The command gets `HEAVY_SLOT_HELD=<slot file>`,
   `HEAVY_SLOT_HELD_DIR=<canonical pool directory>` and
-  `HEAVY_SLOT_HELD_FD=<inherited descriptor>`. A nested call can reuse
+  `HEAVY_SLOT_HELD_FD=<inherited descriptor>`, and the two variables of
+  "Slot width" above. A nested call can reuse
   admission when the slot belongs to its requested pool and the descriptor
   still holds that slot. It verifies the slot name again after confirming
   the lock. If the entry changed, it acquires a slot normally and leaves
