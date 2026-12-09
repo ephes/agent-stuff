@@ -844,6 +844,14 @@ class ClerkTests(Base):
             {"provider": "codex", "model": "gpt-6.2-sol"}, "claude"))
         self.assertIn("do not integrate", launch.reviewer_note(None, "claude"))
 
+    def test_clerk_closing_overrides_worktree_and_review_rules(self):
+        run = {"name": "merge-impl-r1-demo", "parent": "impl-r1-demo", "repo": "ephes/demo"}
+        text = launch.clerk_closing(run, "/b/x.bundle", {"head": "a" * 40, "base": "b" * 40},
+                                    None, [])
+        checkout = str(launch.workspace(run) / "demo")
+        self.assertIn(f"worktree at {checkout}-$AGENT_RUN_ATTEMPT", text)
+        self.assertIn("never park, never ask the owner", text)
+        self.assertIn("until the last round is clean", text)
 
 class ScheduleTests(Base):
     def test_other_scheduler_host_does_nothing(self):

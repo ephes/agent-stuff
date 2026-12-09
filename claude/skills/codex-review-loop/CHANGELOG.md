@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Review until clean (owner 2026-12-09): exit `4` (slice ledger: not
+  converging) no longer ends the loop. Treat its findings like exit `1`; when
+  the signal holds on the adjudicated findings (a finding rejected with
+  evidence does not count), raise the implementer's effort and simplify the
+  design; continue until the last round is clean; never park and never ask the owner about review rounds
+  (`cross-agent-review-cycle`, **Review Until Clean**). Exit `3` is reported
+  with its slot holder instead of asking the user. The shared ledger's
+  `convergence.reason` texts now say to simplify instead of to stop. A valid
+  exit `1`/`4` round passes the commit gate only through the driver's
+  adjudication (every Critical/Warning rejected with evidence, Suggestions
+  disposed, bundle skips/truncations/redactions checked); it is never
+  relabeled `CLEAN`.
 - The review model is now `gpt-6.2-sol` (was `gpt-6.1-sol`), still at `high`
   by default and `medium` on request, with the same fail-closed pin: any other
   model, a reroute or a different effort in the session record is

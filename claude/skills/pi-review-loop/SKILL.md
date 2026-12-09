@@ -1,6 +1,6 @@
 ---
 name: pi-review-loop
-description: "Use when you want a fresh-context code-review gate before committing — runs Pi only with the approved OpenAI Codex GPT-6.2 Sol model (`gpt-6.2-sol`) at medium (or, on request, high) reasoning over the current git diff in a bounded, observable loop. Never falls back to Claude/Anthropic, local models, OpenRouter, or another provider. Drives review → fix → re-review under the value-driven stopping rules in cross-agent-review-cycle. Triggers: \"have pi review this\", \"pi review before commit\", \"run the pi review loop\"."
+description: "Use when you want a fresh-context code-review gate before committing — runs Pi only with the approved OpenAI Codex GPT-6.2 Sol model (`gpt-6.2-sol`) at medium (or, on request, high) reasoning over the current git diff in a bounded, observable loop. Never falls back to Claude/Anthropic, local models, OpenRouter, or another provider. Drives review → fix → re-review under cross-agent-review-cycle until the last round is clean (no park, no owner question about rounds). Triggers: \"have pi review this\", \"pi review before commit\", \"run the pi review loop\"."
 ---
 
 The CLI requires Python 3.10+. Invoke it as `python3 <skill>/bin/pi-review-loop`
@@ -83,7 +83,7 @@ implement and fix; Pi reviews with fresh context.
    Add `--slice-id <id>`, the same id on every round, to record the round in the
    cross-round ledger at `~/.cache/review-loop/ledger/`. That ledger is shared
    with `claude-review-loop`, so a slice reviewed by both keeps one history and
-   the stopping rules see all of it.
+   its convergence signals see all of it.
 
 3. Interpret by exit code (and read `result.json`):
    - `0` → CLEAN. If it printed `(scoped)`, the bundle skipped/truncated files
@@ -92,8 +92,9 @@ implement and fix; Pi reviews with fresh context.
    - `1` → ISSUES. Fix each listed `[Severity] path: message`, then re-run a FRESH
      review (not an edit of the old one).
      If every finding is a Suggestion, the round is Suggestion-only: record the
-     dispositions and stop; it does not count as "not clean" for the park rule
-     (`cross-agent-review-cycle`). This harness has no separate
+     dispositions and proceed to the commit gate; the round is clean when no
+     accepted Critical or Warning of the gate is still unverified
+     (`cross-agent-review-cycle`, **Review Until Clean**). This harness has no separate
      `SUGGESTIONS_ONLY` state, unlike `claude-review-loop`.
    - `2` → failed review (INVALID / CRASHED / STALLED / STALLED_RETRY /
      PROVIDER_ERROR). This is NOT a clean review. Inspect `result.json` `error`,
@@ -118,23 +119,28 @@ implement and fix; Pi reviews with fresh context.
    - `4` → the review completed, and the slice ledger says the loop is not
      converging: the same required finding survived two repair rounds, or the
      Critical/Warning count has not fallen across two consecutive rounds. Read
-     `convergence.reason`, stop the loop, and report the residual risk to the
-     user. Only `--slice-id` runs can return this. `cross-agent-review-cycle`,
-     **Hard-case escalation**, allows one escalation call and one round first.
+     `convergence.reason`, treat the findings like `1`; when the exit `4` is **confirmed** on
+     the adjudicated findings (`cross-agent-review-cycle`, **Review Until
+     Clean**, defines it), raise the implementer's effort one step and
+     simplify the design (step 4 there). Either way continue; it never ends
+     the loop.
+     Only `--slice-id` runs can return this.
    - `3` → all bounded review slots are busy. Do not report this as a CLEAN
      review and do not claim a review is queued unless you explicitly run a
-     separate wait/retry wrapper. Either retry later, inspect stale slot metadata,
-     or ask the user whether to raise/lower `--max-concurrent`.
+     separate wait/retry wrapper. Either retry later with a fresh run directory,
+     or inspect stale slot metadata and report the holder.
 
-4. Drive fix/re-review rounds under the stopping rules in
-   `cross-agent-review-cycle`, not a fixed round cap and not a loop toward
-   `CLEAN`. Freeze the first review's accepted findings as the repair baseline
-   and scope every later round to that baseline plus the repair delta. Stop and
-   report the outstanding items when a required finding survives two attempted
-   fix rounds, when two consecutive rounds fail to reduce the Critical/Warning
-   count, when successive rounds only narrow the same argument, or when the
-   verdict is Suggestion-only. Record after each round why the loop continued or
-   stopped.
+4. Drive fix/re-review rounds under `cross-agent-review-cycle`, **Review Until
+   Clean**: fix and re-review until the last round is clean, with no fixed
+   round cap, no park and no owner question about rounds. Freeze the first
+   review's accepted findings as the repair baseline and scope every later
+   round to that baseline plus the repair delta. When an exit `4` is confirmed
+   on the adjudicated findings or round 4 is still not clean, raise the implementer's effort one
+   step and simplify the design instead of patching. Decide disputed findings
+   yourself on the evidence and record why. A Suggestion-only verdict is clean
+   once its dispositions are recorded and no accepted Critical or Warning
+   whose repair is still unverified remains. Record after each round why
+   the loop continues or that the last round was clean.
 
 ## Hard rules
 
@@ -151,10 +157,15 @@ implement and fix; Pi reviews with fresh context.
   mandatory code-review gate. If the approved GPT model is unavailable or its
   authentication fails, fail closed and report the blocker; do not substitute
   another model, provider, or transport.
-- A commit-gate "clean" means exit `0` AND you are satisfied any `(scoped)` skips
-  are irrelevant. Exit `1`/`2`/`3`/`4` are never clean; a Suggestion-only exit
-  `1` passes the commit gate only through its recorded Suggestion dispositions,
-  never by being relabeled `CLEAN`.
+- A clean harness result means exit `0` AND you are satisfied any `(scoped)`
+  skips are irrelevant. Exit `1`/`2`/`3`/`4` are never a clean harness result
+  and are never relabeled `CLEAN`. A valid exit `1`/`4` round passes the
+  commit gate only through the driver's adjudication under
+  `cross-agent-review-cycle`, **Review Until Clean**: every Critical and
+  Warning rejected with evidence that disproves it (or, pre-existing and
+  outside the repair gate, deferred as a follow-up item), every Suggestion
+  disposed, and the bundle's skips, truncations and redactions in
+  `result.json` checked and judged irrelevant. Exits `2` and `3` never pass.
 - Bounded parallelism only — the harness enforces a per-user slot pool. It
   defaults to 10 concurrent Pi reviews, the same as the Claude and Codex
   harnesses, so sessions in different repositories do not queue behind each

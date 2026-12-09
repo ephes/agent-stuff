@@ -1,6 +1,6 @@
 ---
 name: codex-review-loop
-description: "Use when a change needs a fresh-context review by GPT-6.2 Sol before committing — runs `gpt-6.2-sol` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue model with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under the value-driven stopping rules in cross-agent-review-cycle. Triggers: \"have sol review this\", \"gpt-6.2-sol review\", \"codex review before commit\", \"run the codex review loop\"."
+description: "Use when a change needs a fresh-context review by GPT-6.2 Sol before committing — runs `gpt-6.2-sol` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue model with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under cross-agent-review-cycle until the last round is clean (no park, no owner question about rounds). Triggers: \"have sol review this\", \"gpt-6.2-sol review\", \"codex review before commit\", \"run the codex review loop\"."
 ---
 
 The CLI requires Python 3.10+. Invoke it as `python3 <skill>/bin/codex-review-loop`
@@ -146,8 +146,9 @@ With no reading at all (a fresh machine) the guard does not block.
      treat it as clean within that scope and decide whether the gaps matter.
    - `1` → ISSUES. Verify each finding at its source before acting on it.
      If every finding is a Suggestion, the round is Suggestion-only: record the
-     dispositions and stop; it does not count as "not clean" for the park rule
-     (`cross-agent-review-cycle`). This harness has no separate
+     dispositions and proceed to the commit gate; the round is clean when no
+     accepted Critical or Warning of the gate is still unverified
+     (`cross-agent-review-cycle`, **Review Until Clean**). This harness has no separate
      `SUGGESTIONS_ONLY` state, unlike `claude-review-loop`.
    - `2` → failed review: `INVALID`, `CRASHED`, `STALLED`, or `PROVIDER_ERROR`,
      refined by `failure_kind` (`model_mismatch`, `model_unproven`,
@@ -164,13 +165,20 @@ With no reading at all (a fresh machine) the guard does not block.
      another reviewer.
    - `3` → every review slot is busy (default ten, shared per user with no
      other harness). Ten concurrent reviews is unusual: check the slot
-     metadata under `--lock-dir` before waiting, and ask the user rather than
-     looping on retries.
+     metadata under `--lock-dir` before waiting, and report the contention
+     and its holder rather than looping on retries; retry later with a fresh
+     `--run-dir`.
    - `4` → the review completed and the slice ledger says the loop is not
-     converging. Stop and report the residual risk (`cross-agent-review-cycle`,
-     **Hard-case escalation**, allows one escalation call and one round first).
+     converging. Treat the findings like `1`; when the exit `4` is **confirmed** on
+     the adjudicated findings (`cross-agent-review-cycle`, **Review Until
+     Clean**, defines it), raise the implementer's effort one step and
+     simplify the design (step 4 there). Either way continue; it never ends
+     the loop.
 
-4. Drive further rounds under `cross-agent-review-cycle`, not a round cap.
+4. Drive further rounds under `cross-agent-review-cycle`, **Review Until
+   Clean**: fix and re-review until the last round is clean, with no round
+   cap, no park and no owner question about rounds. Merge only after a clean
+   last round.
 
 ## What makes a verdict count
 
@@ -450,10 +458,15 @@ CODEX_REVIEW_RUN_SANDBOX=1 python3.14 -m unittest tests.test_sandbox_powsybl -v
   level is offered: none has been proven for `gpt-6.2-sol` in the session
   record, and effort escalation (`cross-agent-review-cycle`) raises the
   implementer, not this reviewer.
-- A commit-gate "clean" is exit `0` plus your judgement that any `(scoped)`
-  omissions do not matter. Exits `1`–`4` are never clean; a Suggestion-only
-  exit `1` passes the commit gate only through its recorded Suggestion
-  dispositions, never by being relabeled `CLEAN`.
+- A clean harness result is exit `0` plus your judgement that any `(scoped)`
+  omissions do not matter. Exits `1`–`4` are never a clean harness result and
+  are never relabeled `CLEAN`. A valid exit `1`/`4` round passes the commit
+  gate only through the driver's adjudication under
+  `cross-agent-review-cycle`, **Review Until Clean**: every Critical and
+  Warning rejected with evidence that disproves it (or, pre-existing and
+  outside the repair gate, deferred as a follow-up item), every Suggestion
+  disposed, and the bundle's skips, truncations and redactions in
+  `result.json` checked and judged irrelevant. Exits `2` and `3` never pass.
 - Up to ten concurrent reviews by default (`--max-concurrent`,
   `CODEX_REVIEW_MAX_CONCURRENT`). Live holders honor the lowest limit any of
   them requested, so one run started with `--max-concurrent 1` serializes

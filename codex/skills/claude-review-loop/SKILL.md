@@ -1,6 +1,6 @@
 ---
 name: claude-review-loop
-description: Run a progress-driven, fail-closed Claude Code review gate over the current git worktree with a configurable Claude model, working in a sandboxed throwaway copy of the repository. Use for fresh-context different-family reviews before commit, including requests for Opus, Fable, Sonnet, or an explicitly selected Claude model; drive fix and re-review rounds under the value-driven stopping rules in cross-agent-review-cycle, never an unbounded loop toward CLEAN.
+description: Run a progress-driven, fail-closed Claude Code review gate over the current git worktree with a configurable Claude model, working in a sandboxed throwaway copy of the repository. Use for fresh-context different-family reviews before commit, including requests for Opus, Fable, Sonnet, or an explicitly selected Claude model; drive fix and re-review rounds under cross-agent-review-cycle until the last round is clean (no park, no owner question about rounds).
 ---
 
 The CLI requires Python 3.10+. Invoke it as `python3 <skill>/bin/claude-review-loop`
@@ -279,7 +279,9 @@ are not allowed. Separate harness invocations may run concurrently.
    a `--context-file`. A reviewer shown only an incremental diff has inferred a
    host-guard bypass that the unchanged code directly above it prevents.
 
-   `escalate` means stop the loop and hand the residual risk to the user; it is
+   `escalate` means the patches are not converging: raise the implementer's
+   effort, simplify the design and keep reviewing until clean
+   (`cross-agent-review-cycle`, **Review Until Clean**); it is
    not a verdict that the findings are resolved, and it exits `4` so a driver
    that only knows `0`/`1` cannot mistake it for ordinary findings. A failed
    round is not recorded: it reviewed nothing.
@@ -310,10 +312,12 @@ are not allowed. Separate harness invocations may run concurrently.
      whether those omissions or substitutions matter. Forbidden tool use and
      delegation are detected by the harness and cannot produce exit `0`.
    - `0` -> SUGGESTIONS_ONLY. The reviewer answered ISSUES, but every finding
-     is a Suggestion: the round converged with nothing that blocks the commit
-     gate. Make the proportionality decision below (fix in-scope Suggestions
-     that materially help, record why the rest are declined) and stop; do not
-     park or ask the owner. `structured_output.verdict` stays `ISSUES`, and
+     is a Suggestion: the round reports nothing that blocks the commit gate.
+     Make the proportionality decision below (fix in-scope Suggestions
+     that materially help, record why the rest are declined) and proceed to
+     the commit gate; this round is clean when no accepted Critical or Warning
+     of the gate is still unverified. If you changed code for a
+     Suggestion, re-review that delta first. `structured_output.verdict` stays `ISSUES`, and
      `(scoped)` means the same as for CLEAN; `result.json` reports it as
      `scoped_pass` (true for either passing state), while `scoped_clean`
      stays CLEAN-only; the slice ledger's own `scoped` flag records bundle
@@ -344,56 +348,60 @@ are not allowed. Separate harness invocations may run concurrently.
    - `4` -> the review completed, and the slice ledger says the loop is not
      converging: the same required finding survived two repair rounds, or the
      Critical/Warning count has not fallen across two consecutive rounds. Read
-     `convergence.reason`, stop the loop, and report the residual risk to the
-     user. Only `--slice-id` runs can return this. `cross-agent-review-cycle`,
-     **Hard-case escalation**, allows one escalation call and one round first.
+     `convergence.reason`, treat the findings like exit `1`; when the exit `4` is **confirmed** on
+     the adjudicated findings (`cross-agent-review-cycle`, **Review Until
+     Clean**, defines it), raise the implementer's effort one step and
+     simplify the design (step 4 there). Either way continue; it never ends
+     the loop.
+     Only `--slice-id` runs can return this.
    - `3` -> all bounded review slots are busy. No reviewer result is created.
      Retry later, inspect stale slot metadata, or deliberately adjust
      `--max-concurrent`. Any later attempt must use a fresh `--run-dir` because
      bundle artifacts were already written before slot acquisition.
 
-4. Drive fix/re-review rounds under the stopping rules in
-   `cross-agent-review-cycle` — "Cycle Continuation and Stopping Rule" and
-   "Re-review scope containment". That skill owns continuation, stopping, scope
-   containment, and the commit gate. Do not restate or reinterpret those rules
-   here, and do not substitute a fixed round cap for them.
+4. Drive fix/re-review rounds under `cross-agent-review-cycle` — "Review
+   Until Clean" and "Re-review scope containment". That skill owns
+   continuation, scope containment, and the commit gate. Do not restate or
+   reinterpret those rules here, and do not substitute a fixed round cap for
+   them.
 
-   The short form, when that skill is not loaded: continue only while a round
-   reduces a demonstrated risk; freeze the first review's accepted findings as
-   the repair baseline; scope every later round to that baseline plus the repair
-   delta rather than re-auditing the whole slice - `--record-baseline` and
-   `--baseline-ref` enforce that scope in the bundle instead of asking the
-   reviewer to honor it. Re-run the caller's required checks after every
-   material fix, then start the next review from a fresh `--run-dir`.
+   The short form, when that skill is not loaded: fix and re-review until the
+   last round is clean (no Critical or Warning left that is neither fixed and
+   verified by a re-review nor rejected with evidence that disproves it; only a
+   pre-existing finding outside the repair gate may be deferred as a follow-up
+   item). There is no
+   round cap; never park the slice and never ask the owner about another round.
+   Freeze the first review's accepted findings as the repair baseline and scope
+   every later round to that baseline plus the repair delta rather than
+   re-auditing the whole slice - `--record-baseline` and `--baseline-ref`
+   enforce that scope in the bundle instead of asking the reviewer to honor it.
+   Re-run the caller's required checks after every material fix, then start the
+   next review from a fresh `--run-dir`.
 
-   Round count is a diminishing-returns signal, not a stopping rule on its own:
-   as rounds accumulate, require clearer evidence that the next one reduces
-   risk, and record after each round why the loop continued or stopped. Pass
-   `--slice-id` and the harness computes the first two conditions below for you
-   and exits `4` when either fires. Stop and report the exact outstanding items
-   when any of these applies:
-
-   - the same substantive required finding survives two consecutive attempted
-     fix rounds without new evidence or a narrower failure;
-   - two consecutive rounds fail to reduce the Critical/Warning count;
-   - successive rounds only narrow the same argument and the remaining repair is
-     mechanical — carry it forward as a named verification item instead;
-   - findings oscillate between incompatible requirements;
-   - the fix needs scope or authority the caller did not grant;
-   - the verdict is Suggestion-only (see below); or
-   - a caller-provided time or cost budget cannot fit another fix, checks, and
-     fresh review.
-
-   A new Critical/Warning found in any round is still fixed and re-reviewed
-   while time and authority remain. These conditions end the loop; they do not
-   release the commit gate. Stopping with an unresolved Critical or Warning
-   means reporting the residual risk to the user, not committing.
+   Pass `--slice-id` and the harness computes two non-convergence signals and
+   exits `4` when either fires: the same required finding survived two
+   consecutive fix rounds, or two consecutive rounds failed to reduce the
+   Critical/Warning count. A confirmed exit `4` in any round (judged on
+   the adjudicated findings as `cross-agent-review-cycle` defines it), or
+   round 4 or a later round still not being clean, each on its own means the
+   patches are not converging: raise the implementer's effort one step and
+   simplify the design (an existing tool, a narrower accepted input,
+   refusing the unsupported case before any side effect, or cutting the part
+   that can be delivered on its own into a follow-up item, while the slice
+   still meets its acceptance criteria), then continue. Findings that
+   oscillate between incompatible requirements, or a reviewer that repeats a
+   finding the caller rejected with evidence, are the caller's decision: decide
+   on the evidence, record the reasoning, and state it in the next round's
+   context as a settled point. Merge only after a clean last round.
 
    Treat a Suggestion-only verdict (`SUGGESTIONS_ONLY`, exit `0`) as terminal
-   for this loop by default: make an
+   for this loop by default - unless an accepted Critical or Warning from an
+   earlier round still has an unverified repair; then continue until a round
+   verifies it. Otherwise make an
    explicit proportionality decision, implement in-scope suggestions that
    materially improve the change, record a concise reason for declining the
-   rest, and stop. Another round on a Suggestion-only verdict needs a concrete
+   rest, and stop (a code change made for a Suggestion still gets a re-review
+   of its delta before the commit gate). Another round on a Suggestion-only verdict needs a concrete
    recorded reason beyond seeking reviewer agreement. A declined Suggestion is
    still not `CLEAN`; include the disposition in the next review context if a
    further round is justified. A Suggestion-only verdict may be accepted as
@@ -417,10 +425,16 @@ are not allowed. Separate harness invocations may run concurrently.
 
 ## Hard rules
 
-- A commit-gate "clean" means exit `0` AND you are satisfied any `(scoped)` skips
-  are irrelevant AND the review was direct. For `SUGGESTIONS_ONLY` it also
-  needs the recorded Suggestion dispositions. Exit `1`/`2`/`3`/`4` are never
-  clean.
+- A clean harness result means exit `0` AND you are satisfied any `(scoped)`
+  skips are irrelevant AND the review was direct. For `SUGGESTIONS_ONLY` it
+  also needs the recorded Suggestion dispositions. Exit `1`/`2`/`3`/`4` are
+  never a clean harness result and are never relabeled `CLEAN`. A valid exit
+  `1`/`4` round passes the commit gate only through the driver's adjudication
+  under `cross-agent-review-cycle`, **Review Until Clean**: every Critical and
+  Warning rejected with evidence that disproves it (or, pre-existing and
+  outside the repair gate, deferred as a follow-up item), Suggestions
+  disposed, and the bundle's skips, truncations and redactions in
+  `result.json` checked and judged irrelevant. Exit `2`/`3` never pass.
 - Direct review only: no Claude Code `Agent` tool, Task-style delegation,
   subagents, or parallel reviewer fanout. The harness rejects those tool events.
 - Bounded parallelism: independent harness invocations use a per-user slot pool

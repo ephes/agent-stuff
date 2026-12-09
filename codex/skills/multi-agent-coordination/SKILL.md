@@ -59,7 +59,7 @@ cutover**. **From the cutover** the same roles work like this:
   runs imported from the old directory keep their old acknowledgement state. The
   watchdog runs on studio and atlas from the work app (flag
   `watchdog_primary` decides which one reports).
-- `coordinator-start` holds both periodic check prompts (v1 file flow, v2
+- `coordinator-start` holds both periodic check prompts (v1 file flow, v3
   work app).
 
 ## Roles
@@ -87,12 +87,16 @@ cutover**. **From the cutover** the same roles work like this:
   integration branch, verify with `git ls-remote`, deploy (A-class,
   **Decision classes**), update the ledger, and append `<job>\t<repo>\t<merge
   sha>` to `coordination/codex/merged.txt` (or `<job>\t<repo>\t<reason>` to
-  `dropped.txt` when it is not merged; a parked clerk keeps the rebased work
-  in its own worktree first). That line takes the job out of the merge
-  backlog. Right after it, unless it parked, the clerk removes the Codex clone
-  (`workspace-gc remove --apply --codex-idle-hours 0 <clone>`) and its own
-  worktree (`workspace-gc remove --apply`). A parked clerk leaves all of that
-  in place. The daily `workspace-gc` run removes the rest: the closed job's
+  `dropped.txt` when the job is finally not merged: nothing left, already
+  merged, superseded). That line takes the job out of the merge backlog. Right
+  after it the clerk removes the Codex clone (`workspace-gc remove --apply
+  --codex-idle-hours 0 <clone>`) and its own worktree (`workspace-gc remove
+  --apply`). A clerk blocked by something outside the review loop - a failing
+  gate it cannot fix, a reviewer or tool that is unavailable - writes no line,
+  keeps the rebased work and its worktree in place and reports the blocker;
+  the coordinator starts a new clerk for the job once the blocker clears.
+  Review rounds never block a clerk: it reviews until clean
+  (`cross-agent-review-cycle`, **Review Until Clean**). The daily `workspace-gc` run removes the rest: the closed job's
   Codex clone after 6 hours idle, the clerk's worktree under the usual class
   A rules (48 hours idle), and the two workspace directories once the job is
   closed, no git repository is left in them and nothing in them changed for 6
@@ -151,12 +155,14 @@ the campaign's values, because workers see nothing else.
 | Claude worker effort | `high` | - |
 | Review of Codex work | `claude-review-loop --model claude-opus-5-5 --effort high`, on the account of the session that runs it | same |
 | Escalation model | `claude-fable-5-2` at `high` with `CLAUDE_CONFIG_DIR=~/.claude-katharina` | same |
-| After 2 not-clean rounds | park | escalate once, then park if still not clean |
+| Review rounds (owner 2026-12-09) | fix → re-review until the last round is clean; from round 4 without convergence effort up and simplify the design; no park, no owner question | same |
 | Delivery | Codex commits `codex-q/<job>` locally in its clone; a Claude clerk fetches it, reviews, merges locally, pushes the integration branch and deploys | open a merge request only; people merge in the GitLab web UI |
 
 - An override changes a value, not a rule. The different-family review gate,
-  the commit gate, the fail-closed harness rules and the **Decision classes**
-  stay as they are.
+  the commit gate, the review-until-clean rule, the fail-closed harness rules
+  and the **Decision classes** stay as they are. No campaign brief may bring
+  back a round cap, a park after N rounds or an owner question about review
+  rounds.
 - The escalation model is for hard cases only. Its triggers, input, answer and
   recording are in `cross-agent-review-cycle`, **Hard-case escalation**; a
   campaign may change the model, the effort or the account, not the triggers.
@@ -236,8 +242,10 @@ root on the owner's hosts themselves. Classify every action before it runs:
   with fresh context reviews the plan, the evidence and the recovery path
   adversarially: "why could this be wrong even if implemented correctly?"
   (`cross-agent-review-cycle` harnesses, plan and evidence as context files).
-  Clean → proceed. After at most 2 rounds that are not clean, park; do not
-  ask the owner.
+  Clean → proceed. Not clean → change the plan and check it again until a
+  round is clean (`cross-agent-review-cycle`, **Review Until Clean**); from
+  round 4 make the plan simpler instead of patching it. Never park the check
+  and never ask the owner about it.
 - **C, owner decides, rarely**: giving up a capability someone uses,
   irreversible loss of valuable data, new costs or external commitments,
   noticeable changes for the family. Each ask is one plain-language sentence
@@ -245,8 +253,17 @@ root on the owner's hosts themselves. Classify every action before it runs:
   he does not answer (e.g. "Retire the Minecraft server? Nobody has played
   since June. I recommend retiring it; without an answer it keeps running.").
   Never bundle it with other asks or hide it in design notes or a plan.
-- **Unknown** means investigate or leave it parked. Uncertainty is never a
-  reason to ask the owner.
+- **Unknown** means investigate, then classify: A → act, B → act after its
+  check, C → the owner decides as above (only a real C-class matter found by
+  the investigation goes to him). While the class is still unclear, nothing
+  runs live; the worker goes on with everything else. Uncertainty is never a
+  reason to ask the owner or to park the work.
+- **Owner questions are only for C-class matters** - real security, money or
+  people topics that these rules already reserve for him (**C** above, and the
+  owner reservations a brief names, such as releases). Internal decisions
+  (review rounds, disputed findings, design choices, scope cuts inside the
+  mandate, which reviewer to use) are the worker's or coordinator's, decided
+  with a recorded reason.
 - **The order binds execution.** "Port/implement a remove route" never means
   running it live. Removing a running service needs a reason, a real usage
   check (logs, logins, clients), a tested restore path, and C-class owner
@@ -255,8 +272,8 @@ root on the owner's hosts themselves. Classify every action before it runs:
   Vaultwarden, Home Assistant, backups (Echoport, MinIO), Traefik and the work
   app. Routine A/B changes to them are fine.
 - **Inform via a short digest** in the owner's chat with the coordinator: at
-  most 5 points per day on what was done and what is parked. Only real outages or failed rollbacks go out
-  immediately.
+  most 5 points per day on what was done and what is blocked (and by what).
+  Only real outages or failed rollbacks go out immediately.
 - **Answer bursts**: when owner answers arrive seconds apart (e.g. more than 5
   in a minute), treat the C-class answers in that burst as unconfirmed and
   re-ask each one separately, later, on its own.
@@ -307,7 +324,7 @@ asks for it in chat, the coordinator applies it and notes the instruction.
 Claiming work changes stage to `implementing` and owner to the worker, not
 horizon or rank. Re-read and use the lost-update guard before claiming.
 
-At every quota reset and weekly, summarize in chat what ran, what is parked
+At every quota reset and weekly, summarize in chat what ran, what is blocked
 and what the coordinator would do next, so the owner can re-steer. The
 finished `codex-burn` campaign (Codex burn-down, November 2026) is history:
 its items keep `--campaign codex-burn`, new items never get it.
@@ -516,7 +533,7 @@ Every brief states the item slug, goal, acceptance criteria, and:
   whole bundle. Single small slices cost more in coordination and review than
   they deliver. The brief lists every item slug and names one bundle slug for
   the worktree, branch and review slice id; "slice" below means the whole
-  bundle, so a park after 2 not-clean rounds parks the bundle.
+  bundle, so the bundle is reviewed until its last round is clean.
 - **Worktree**: `git fetch`, then a fresh worktree under
   `~/workspaces/ws-<slug>/` from the base the brief names: `origin/<default
   branch>` unless the slice is stacked on a predecessor branch (read the repo's
@@ -554,12 +571,14 @@ Every brief states the item slug, goal, acceptance criteria, and:
   **Decision classes**: the brief names the class and, for a deploy, the
   rollback path (no pre-deploy backup); A-class deploys the merging worker
   runs itself, in the same run as the merge.
-- **Review**: independent gate via the installed harness per
-  `cross-agent-review-cycle`. After 2 rounds that are not clean (unresolved
-  Critical/Warning; a Suggestion-only round is not, see that skill), park the
-  slice and report why instead of looping; parking is not an owner ask. When
-  the brief says "escalate once, then park", one **Hard-case escalation** call
-  comes before the park (that skill). Use public APIs or allowlists,
+- **Review** (owner 2026-12-09: "nie gefragt, nie geparkt"): independent
+  gate via the installed harness per `cross-agent-review-cycle`, **Review Until
+  Clean**. Fix → re-review, each round in its own `mktemp -d` run directory,
+  until the last round is clean. Never park and never ask the owner about
+  review rounds. From round 4 without convergence: effort up and simplify the
+  design instead of patching. Disputed findings: the worker decides and gives
+  its reasoning in the report. Merge only after a clean last round. Every
+  brief carries these lines. Use public APIs or allowlists,
   not home-made HTTP, streaming or delete-safety layers. Pass each
   `--evidence-file` and `--context-file` as its own quoted argument; a list
   in one shell variable word-splits into a broken invocation.
@@ -571,13 +590,14 @@ Every brief states the item slug, goal, acceptance criteria, and:
   `gpt-6.2-astra` at `high`, its last step) with the
   instruction to treat the
   design as the finding and simplify rather than patch; record the escalation
-  and its reason on the item. It is not a round-cap reset: a parked slice gets
-  no further round. The coordinator (not the owner) may re-dispatch it as a new
-  slice with a changed design and a fresh `--slice-id`, at the escalated effort
-  and with its own 2-round park; the slice after that starts at the default
-  again.
-- **Unclear cases**: if a case does not clearly match the brief's rule, report
-  it instead of acting; the coordinator investigates or parks it.
+  and its reason on the item. The review loop goes on at the higher effort
+  until clean. The coordinator (not the owner) may instead re-dispatch the
+  slice with a changed design and a fresh `--slice-id` at the escalated effort;
+  the slice after that starts at the default again.
+- **Unclear cases**: if a case does not clearly match the brief's rule and is
+  not C-class, the worker decides it with a recorded reason and goes on; for a
+  C-class case it does the rest of its work and reports that part. The
+  coordinator investigates what a worker reports; it never parks it.
 - **Hygiene**: commit messages without AI or tool mentions; docs and changelog
   updated in the same change.
 - **Versions**: in repos with version chains (e.g. ops-library's
@@ -585,7 +605,9 @@ Every brief states the item slug, goal, acceptance criteria, and:
   version header; write entries under "Unreleased". The merge agent assigns
   the version at merge time, above origin's latest.
 - **Concurrent pushes**: before merging, fetch; if origin moved, rebase and
-  rerun the tests.
+  rerun the tests. When the rebase changed the reviewed code (a conflict
+  resolution), rerun every applicable gate (lint, type checks, tests, the
+  repository's own gates) and re-review that delta before the push.
 - **Linux-only code**: tests behind `cfg(target_os = "linux")` or Linux-only
   trait impls (e.g. a `System` implementation) neither build nor run on
   macOS. Run them in a Linux container before merging from macOS.
@@ -618,12 +640,12 @@ Every brief states the item slug, goal, acceptance criteria, and:
   role + ops-control playbook, Traefik routing per
   `ops-control/docs/TRAEFIK_SECURITY.md`, app login, SOPS secret, backup,
   monitoring check, dashboard tile). Do not invent new mechanisms; a genuinely
-  new deploy path is B-class, and if it is unclear, park it.
+  new deploy path is B-class, and if it is unclear, give it the B-class check.
 - Dotfiles: edit the chezmoi source and apply only the targets you changed
   (`chezmoi apply <target>`). A full apply reverts unrelated drift.
 - Destructive actions (`rm -rf`, cleanups, remote writes) may be blocked by
   permission policy. Then write a guarded script that defaults to a dry run,
-  park the item and mention the script in the digest. The owner's shell is fish: wrap bash syntax in
+  mark the item blocked with that reason and mention the script in the digest. The owner's shell is fish: wrap bash syntax in
   `bash -c '...'`.
 - Cleanup guard rails: check writability first; never remove a clone that
   others borrow objects from (git alternates); check commit containment against

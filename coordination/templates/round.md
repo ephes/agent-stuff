@@ -8,7 +8,7 @@ You are Codex worker __N__. Implement scout round __NR__ bundles for the repo **
 2. Implement each slice with its regression test (must fail before the fix), docs and CHANGELOG "Unreleased", no version bump.
 3. Run the repo's full local gates from the contract table. Report any gate the sandbox blocks with the exact command.
 4. Hand off locally: commit all bundles on ONE local branch `codex-q/r__NR__-__R__` in your clone and leave it there. Do NOT push it (or anything else), do not run `git ls-remote` for it, do not merge. A Claude clerk fetches the branch from your clone, runs the gates you could not run, reviews, merges and pushes the integration branch.
-Skip any slice that needs an owner decision and list it as a question. Never use real personal, legal or financial data (fallakte, moneymoney: synthetic only).
+Skip only a slice that needs a real C-class owner decision (security, money, people; agent-stuff multi-agent-coordination "Decision classes") and list it as a question. Decide internal design and scope questions yourself and give the reason in your report (owner 2026-12-09: "nie gefragt, nie geparkt"). Never use real personal, legal or financial data (fallakte, moneymoney: synthetic only).
 
 ## Final message
 Short German report per bundle/slice: committed (SHA) or skipped (why), gates run/blocked (exact commands), owner questions. Last line: `HANDOFF <absolute clone path> codex-q/r__NR__-__R__ <head sha>`.

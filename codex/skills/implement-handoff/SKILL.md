@@ -32,12 +32,20 @@ Never grant extra implementers or unrelated external actions implicitly.
 
 Include this review contract in the prompt and report requirements:
 
-- The driver follows canonical value-driven cycles through diminishing returns,
-  with no fixed round cap or requirement to reach `CLEAN`. Repair accepted
-  material findings, rerun required checks, and obtain fresh independent scoped
-  re-review; stop on low-value/advisory closure with explicit dispositions and
-  rationale. Unresolved findings and advisory closure must never be called
-  `CLEAN`; failed/invalid reviews are not completed reviews.
+- The driver follows the canonical **Review Until Clean** loop: repair
+  accepted findings, rerun required checks, and obtain fresh independent scoped
+  re-review until the last round is clean (no Critical/Warning left that is
+  neither fixed and verified by a re-review nor rejected with evidence that
+  disproves it; only a pre-existing finding outside the repair gate may be
+  deferred as a follow-up item;
+  a Suggestion-only round with recorded dispositions is clean, a literal
+  `CLEAN` verdict is not required). No round cap, no parking, no owner question
+  about review rounds; from round 4 without convergence, raise effort and
+  simplify the design instead of patching (the slice still meets its
+  acceptance criteria); the driver decides disputed findings on the evidence
+  with recorded reasoning; merge only after a clean last round.
+  Unresolved findings and advisory closure must never be called `CLEAN`;
+  failed/invalid reviews are not completed reviews.
 - For repair/resumed work, carry the accepted findings' severity, status,
   evidence and disposition, reviewed revision/snapshot, repair delta, unchanged
   invariants, required reviewer/model/effort, and pending checks. Freeze the
@@ -52,8 +60,9 @@ Include this review contract in the prompt and report requirements:
 - Report implementation verification separately from independent review status:
   not run, blocked/invalid, completed with findings, advisory closure, or clean
   within stated scope. Preserve outstanding Critical/Warning findings across
-  narrower clean reviews. Stopping does not release the commit gate: unresolved
-  Warning needs explicit owner acceptance and Critical needs explicit override.
+  narrower clean reviews. Nothing but a clean last round releases the commit
+  gate; there is no owner acceptance or override path for an open Critical or
+  Warning, and the loop continues instead.
   An implementation-only worker reports readiness for the driver, not a verdict.
 
 ## Workflow
@@ -125,8 +134,10 @@ Include this review contract in the prompt and report requirements:
 - review-cycle expectations and ownership in every prompt; workflow capture
   when the target repo documents it.
   Never put a fixed review round, cycle, or retry count in the prompt, even when
-  the target repo's AGENTS.md or CLAUDE.md states one: say to continue review
-  cycles until diminishing returns under `cross-agent-review-cycle`. A cap the
+  the target repo's AGENTS.md or CLAUDE.md states one: say to continue fix/re-review
+  cycles until the last round is clean under `cross-agent-review-cycle`
+  (**Review Until Clean**: no round cap, no parking, no owner question about
+  rounds). A cap the
   next agent reaches forces an interactive rescue. If the repo documents a cap,
   point it out to the user instead of copying it.
 - relevant summary-safe session-learning lessons when the target repo documents reflection and the task type calls for it
