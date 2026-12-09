@@ -1132,8 +1132,9 @@ class DailyTest(unittest.TestCase):
         self.assertFalse(daily_json.exists())
         self.assertNotIn("GHSA-a", self.calls.read_text())
         release.touch()
-        for _ in range(400):
-            if daily_json.exists():
+        for _ in range(400):  # until the child has sent the note and saved the drained outbox
+            if daily_json.exists() and "GHSA-a" in self.calls.read_text() \
+                    and "outbox" not in json.loads(daily_json.read_text() or "{}"):
                 break
             _time.sleep(0.05)
         self.assertIn("lock_audit", json.loads(daily_json.read_text()))
@@ -1254,21 +1255,38 @@ class DailyTest(unittest.TestCase):
         (self.data / "note-down").unlink()
         self.run_check(now=T0 + 3700)
         self.assertEqual(log, (self.tmp / "state" / "notifications.log").read_text())  # not logged twice
-        # each accepted note is saved before the next is sent: a save failure after the first note
-        # leaves that note out of the outbox already written
-        self.audit([self.finding("filelock", "GHSA-b")])
-        saved = []
+        # queued notes are saved before sending, and each accepted one before the next is sent
+        self.audit([self.finding(f"pkg{n:02d}", f"GHSA-{n:02d}") for n in range(40)])  # two or more notes
+        seen_on_disk = []
+        real_note = cw.work_note
 
-        def snapshot(path, state):
-            if path.name == "daily.json":
-                saved.append(json.loads(json.dumps(state.get("outbox") or [])))
-            cw_save(path, state)
+        def note(cfg, title, body, now):
+            seen_on_disk.append([n["title"] for n in json.loads(
+                (self.tmp / "state" / "daily.json").read_text()).get("outbox", [])])
+            return real_note(cfg, title, body, now)
 
-        cw_save = cw.save_state
-        with mock.patch.object(cw, "save_state", side_effect=snapshot):
+        with mock.patch.object(cw, "work_note", side_effect=note):
             self.run_check(now=T0 + 2 * 86400, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
-        self.assertEqual(1, len(saved[0]))  # queued and saved before sending
-        self.assertEqual([], saved[1])  # saved again right after it was accepted
+        self.assertGreater(len(seen_on_disk), 1)
+        total = len(seen_on_disk[0])
+        self.assertEqual(len(seen_on_disk), total)
+        for n, titles in enumerate(seen_on_disk):  # at send n the n accepted notes are already gone
+            self.assertEqual(total - n, len(titles), n)
+
+        # an unwritable local log never keeps a note from the outbox
+        self.audit([self.finding("filelock", "GHSA-z")])
+        real_log = cw.log_line
+
+        def log(cfg, name, text, now):
+            if name == "notifications.log":
+                raise OSError("read-only")
+            real_log(cfg, name, text, now)
+
+        with mock.patch.object(cw, "log_line", side_effect=log):
+            with mock.patch.object(cw, "work_note", return_value=False):
+                self.run_check(now=T0 + 3 * 86400, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        box = json.loads((self.tmp / "state" / "daily.json").read_text())["outbox"]
+        self.assertIn("GHSA-z", box[-1]["body"])
 
     def test_accepted_parts_are_not_sent_again(self):
         self.audit([self.finding(f"pkg{n:02d}", f"GHSA-{n:02d}") for n in range(40)])
