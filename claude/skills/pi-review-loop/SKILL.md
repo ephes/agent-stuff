@@ -65,7 +65,11 @@ repository content to impersonate. An empty change is refused.
 - `2` failed review (`INVALID`, `CRASHED`, `STALLED`, `STALLED_RETRY`,
   `PROVIDER_ERROR`), never a pass. Read `error`, `stderr.log`, `events.jsonl`;
   usual causes are a transient provider stall or an oversized bundle. Classify
-  by the actual cause (next section), fix it, retry once in a fresh run
+  by the actual cause (next section). A provider failure or a stall
+  (`PROVIDER_ERROR` other than the quota guard, `STALLED`, `STALLED_RETRY`) is
+  retried in a fresh run directory after 5, 15 and 45 minutes while the clock
+  allows, then the documented fallback (`cross-agent-review-cycle`, "Provider
+  and stall failures"); any other cause: fix it, retry once in a fresh run
   directory when the cause changed.
 - `3` every slot is busy (default ten). Not a clean review, not "queued"
   unless you run a wait wrapper yourself; retry later with a fresh run
