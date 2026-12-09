@@ -705,6 +705,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
             raise WorkAppError("flag list or heartbeats: the answer holds no list")
         flags = flags_doc["flags"]
         beats = {b["agent"]: parse_iso(b.get("last_seen")) for b in beats_doc["heartbeats"]}
+        named = {b["agent"] for b in beats_doc["heartbeats"]}
     except (WorkAppError, KeyError, TypeError, AttributeError) as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         res.daily = False  # who is primary is unknown: no daily duty this cycle (it stays due)
@@ -713,6 +714,8 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
     if primary != cfg.host:
         seen = beats.get(f"watchdog-{primary}")
+        if seen is None and f"watchdog-{primary}" in named:
+            res.daily = False  # the primary's heartbeat is there but unreadable: role unknown
         if seen is not None and now - seen <= cfg.f("PRIMARY_STALE_MIN") * 60:
             res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting nothing")
             return False
@@ -721,8 +724,10 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     try:
         # Imported runs ended before the switch; the 2-day margin only bounds the list size.
         recent = iso_utc(since - 2 * 86400)
-        unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs", [])
-        active = work_json(cfg, "run", "list", "--active").get("runs", [])
+        unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs")
+        active = work_json(cfg, "run", "list", "--active").get("runs")
+        if not isinstance(unacked, list) or not isinstance(active, list):
+            raise WorkAppError("run list: the answer holds no list")
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         return True

@@ -1109,21 +1109,53 @@ class DailyTest(unittest.TestCase):
     def test_detached_child_runs_the_duties_and_the_check_returns_first(self):
         import time as _time
         self.audit([self.finding("filelock", "GHSA-a")])
-        started = _time.monotonic()
-        self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0", "CW_DAILY_DETACH": "1"})
+        release = self.tmp / "release"
+        slow = write_exe(self.bin / "slow-audit",  # a python script: waits until released (at most 30 s)
+                         "import pathlib, runpy, sys, time\n"
+                         f"for _ in range(600):\n    if pathlib.Path({str(release)!r}).exists(): break\n"
+                         "    time.sleep(0.05)\n"
+                         f"sys.argv[0] = {str(self.bin / 'lock-audit')!r}\n"
+                         f"runpy.run_path({str(self.bin / 'lock-audit')!r}, run_name='__main__')\n")
+        extra = {"CW_PROBLEMS_INTERVAL_MIN": "0", "CW_DAILY_DETACH": "1", "CW_LOCK_AUDIT_BIN": str(slow)}
+        self.run_check(extra=extra)
         daily_json = self.tmp / "state" / "daily.json"
-        for _ in range(200):
+        # the check has returned while the audit is still held open
+        self.assertFalse(daily_json.exists())
+        self.assertNotIn("GHSA-a", self.calls.read_text())
+        release.touch()
+        for _ in range(400):
             if daily_json.exists():
                 break
             _time.sleep(0.05)
         self.assertIn("lock_audit", json.loads(daily_json.read_text()))
         self.assertIn("GHSA-a", self.calls.read_text())
-        self.assertLess(_time.monotonic() - started, 10)
         # not due any more: the next cycle starts no child
         (self.tmp / "audit.args").unlink()
-        self.run_check(now=T0 + 300, extra={"CW_PROBLEMS_INTERVAL_MIN": "0", "CW_DAILY_DETACH": "1"})
+        self.run_check(now=T0 + 300, extra=extra)
         _time.sleep(0.5)
         self.assertFalse((self.tmp / "audit.args").exists())
+
+    def test_role_unknown_when_the_primary_heartbeat_is_unreadable_or_runs_malformed(self):
+        beats = [{"agent": "coordinator", "last_seen": cw.iso_utc(T0), "note": ""},
+                 {"agent": "watchdog-studio", "last_seen": "not a time", "note": ""}]
+        with mock.patch.object(cw, "work_json", side_effect=lambda cfg, *a: {"heartbeats": beats}
+                               if a == ("heartbeats",) else {"flags": []} if a[:2] == ("flag", "list")
+                               else {"runs": []}):
+            out = io.StringIO()
+            env = dict(self.env, CW_NOW=str(T0), CW_HOST="atlas", CW_STATE_DIR=str(self.tmp / "s4"))
+            with mock.patch.dict(os.environ, env), redirect_stdout(out):
+                cw.main(["check"])
+        self.assertFalse((self.tmp / "audit.args").exists())
+        # the primary with a malformed run list still runs its daily duties and reports the answer
+        with mock.patch.object(cw, "work_json", side_effect=lambda cfg, *a: {"heartbeats": []}
+                               if a == ("heartbeats",) else {"flags": []} if a[:2] == ("flag", "list")
+                               else {"runs": None}):
+            out = io.StringIO()
+            env = dict(self.env, CW_NOW=str(T0), CW_STATE_DIR=str(self.tmp / "s5"), CW_PROBLEMS_INTERVAL_MIN="0")
+            with mock.patch.dict(os.environ, env), redirect_stdout(out):
+                cw.main(["check"])
+        self.assertIn("workapp-unreachable", out.getvalue())
+        self.assertTrue((self.tmp / "audit.args").exists())
 
     def test_daily_duties_run_after_the_check_released_its_lock(self):
         import fcntl

@@ -334,7 +334,7 @@ class ReviewRoundOneTest(Base):
         self.assertIn("filelock", sent)
         notes = json.loads(out)["notes"]
         self.assertEqual(3, len(notes), notes)
-        self.assertTrue(all("non-public index not checked" in n for n in notes))
+        self.assertTrue(all("non-public or unknown registry not checked" in n for n in notes))
 
     def test_withdrawn_advisory_does_not_hide_a_live_alias(self):
         self.osv.details["GHSA-22wc-j8c9-7gxg"]["withdrawn"] = "2026-12-05T00:00:00Z"
@@ -350,9 +350,14 @@ class ReviewRoundOneTest(Base):
         tool["devOptional"] = True  # also optional below a runtime package
         lock["packages"]["node_modules/@example/internal"] = {"resolved": "packages/internal", "link": True}
         lock["packages"]["packages/internal"] = {"name": "@example/internal", "version": "1.0.0"}
+        lock["packages"]["packages/team-node_modules/x"] = {"name": "x", "version": "1.0.0"}
+        lock["packages"]["node_modules/compat"] = {"name": "ws", "version": "8.0.0",  # alias npm:ws@8.0.0
+                                                   "resolved": "https://registry.npmjs.org/ws/-/ws-8.0.0.tgz"}
         pkgs = lock_audit.parse_npm(json.dumps(lock), "p")
-        self.assertEqual({("ws", lock_audit.PRIVATE), ("@scope/tool", "main")},
+        self.assertEqual({("ws", lock_audit.PRIVATE), ("@scope/tool", "main"), ("ws", "main")},
                          {(p.name, p.group) for p in pkgs})
+        with self.assertRaises(lock_audit.AuditError):
+            lock_audit.parse_npm(json.dumps({"lockfileVersion": 1, "dependencies": {}}), "p")
 
     def test_broken_response_body_is_an_error(self):
         import http.client

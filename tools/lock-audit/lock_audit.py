@@ -30,7 +30,7 @@ from pathlib import Path
 
 OSV_API = "https://api.osv.dev"
 BATCH_SIZE = 1000  # OSV's limit per querybatch request
-PRIVATE = "(not public)"  # group marker of a package from another index: counted, never sent
+PRIVATE = "(not public)"  # group marker: another or an unknown registry; counted, never sent
 LOCKFILES = {"uv.lock": "PyPI", "Cargo.lock": "crates.io", "package-lock.json": "npm"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "target", ".tox", ".nox", "dist", "build",
              "__pycache__", ".cache", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
@@ -190,7 +190,7 @@ def parse_npm(text: str, label: str) -> list[Package]:
         for key, p in data["packages"].items():
             # Only installed packages (a node_modules path): the root and workspace directories
             # (`packages/x`, the targets of links) are local code.
-            if "node_modules/" not in key or p.get("link") or p.get("inBundle") \
+            if "node_modules" not in key.split("/") or p.get("link") or p.get("inBundle") \
                     or not isinstance(p.get("version"), str):
                 continue
             name = p.get("name") or key.rsplit("node_modules/", 1)[-1]
@@ -198,15 +198,9 @@ def parse_npm(text: str, label: str) -> list[Package]:
             group = "dev" if p.get("dev") else "main"
             add_npm(out, label, name, p["version"], p.get("resolved"), group)
         return out
-
-    def walk(deps: dict) -> None:  # lockfileVersion 1: nested "dependencies"
-        for name, p in deps.items():
-            if isinstance(p.get("version"), str) and not p.get("bundled"):
-                add_npm(out, label, name, p["version"], p.get("resolved"), "dev" if p.get("dev") else "main")
-            walk(p.get("dependencies", {}))
-
-    walk(data.get("dependencies", {}))
-    return out
+    # lockfileVersion 1 (npm 6 and older) names aliases and versions differently: not guessed at.
+    raise AuditError(f"lockfileVersion {data.get('lockfileVersion')} is not supported (2 or 3); "
+                     "regenerate it with npm 7 or later")
 
 
 def add_npm(out: list[Package], label: str, name: str, version: str, resolved, group: str) -> None:
@@ -373,7 +367,8 @@ def audit(lockfiles: list[Path], transport, batch_size: int = BATCH_SIZE,
     pkgs = [p for p in pkgs if p.group != PRIVATE]
     for lockfile in sorted({p.lockfile for p in private}):
         n = sum(1 for p in private if p.lockfile == lockfile)
-        notes.append(f"{lockfile}: {n} package(s) from a non-public index not checked (not sent to OSV)")
+        notes.append(f"{lockfile}: {n} package(s) of a non-public or unknown registry not checked"
+                     " (not sent to OSV)")
     hits = query_ids(transport, pkgs, batch_size) if pkgs else {}
     details: dict[str, dict] = {}
     findings: list[Finding] = []
