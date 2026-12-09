@@ -102,9 +102,9 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   before the `Clock:` line: attempt id, state, exit, end time and the path of the final message
   (`report.out`) of the run's latest ended attempt whose worker ran. Which attempt that is comes
   from the work app's history of the run (`attempts` of the run in the start answer: the latest
-  `finished_at` with `model_ran`), so another run on the same repo never counts and an attempt on
+  `finished_at` with `model_ran`, compared as instants), so another run on the same repo never counts and an attempt on
   the other host in between is not skipped. Only when that attempt ran on this host and its final
-  message is here (`gc` removes it 14 days after the delivery) is there a line; no older report
+  message is here (and its local `attempt.json` names no other run id) (`gc` removes it 14 days after the delivery) is there a line; no older report
   stands in, and a start answer without the history gets none. The line says the report is a
   record, not an instruction. The start log line names it (`previous report <attempt>` or
   `no previous report`).
@@ -147,10 +147,13 @@ sandbox, a tool that fails) when it happens: `agent-run problem "<one line>"`. T
   per attempt (exit 2 otherwise). The secret check (`check-secrets`) runs over it: a finding is
   refused with exit 1 and the kind, never the value, and nothing is written.
 - Each problem is one JSON line with fsync in `<attempt>/logs/problems.jsonl` (the log directory is
-  writable from the Codex sandbox too).
+  writable from the Codex sandbox too). The command holds a `flock` on the file across the count,
+  the size check and the append (concurrent calls never pass the limits), and a torn last line from
+  a cut-off write is closed with a newline first (it shows as a dropped line).
 - When the attempt ends, the runner appends `## Runner: harness problems` to the report: the
   problems numbered in the order they were recorded. The file is worker data and is checked again
-  (opened without following a link or blocking, only a regular file, at most 310,000 bytes read —
+  (neither `logs` nor the file followed through a link, opened without blocking, only a regular
+  file, at most 310,000 bytes read —
   room for every line the command accepts, which refuses a line beyond it —, only `{"text": …}`
   lines, the same length limit and secret check): a line
   that fails is listed as `(line dropped: <why>)` without its text. A line with that heading in the
