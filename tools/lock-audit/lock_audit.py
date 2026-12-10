@@ -20,6 +20,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -522,15 +523,33 @@ def go_env_file() -> Path | None:
     return (Path(xdg) if os.path.isabs(xdg) else Path.home() / ".config") / "go/env"
 
 
-def go_private_patterns() -> str:
-    """GOPRIVATE, GONOPROXY and GONOSUMDB as Go sees them: the environment, else the go env file.
-    All three name modules that are not fetched from the public proxy, so none of them is sent."""
-    names = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB")
+GO_PRIVATE_VARS = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB")
+
+
+def go_private_patterns(go_bin: str | None = None) -> str:
+    """GOPRIVATE, GONOPROXY and GONOSUMDB as Go sees them; all three name modules that are not
+    fetched from the public proxy, so none of them is sent. With a ``go`` on PATH it answers
+    itself (``go env -json``: environment, ``go env -w`` file and ``$GOROOT/go.env``; local
+    toolchain only, no download), and a failure is an error. Without one: the environment, else
+    the ``go env -w`` file (there is no GOROOT then)."""
+    go_bin = go_bin if go_bin is not None else shutil.which("go")
+    if go_bin:
+        try:
+            r = subprocess.run([go_bin, "env", "-json", *GO_PRIVATE_VARS], capture_output=True, timeout=60,
+                               cwd=os.path.abspath(os.sep), env=dict(os.environ, GOTOOLCHAIN="local", GOFLAGS=""),
+                               check=False)
+            data = json.loads(r.stdout) if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            data = None
+        if not isinstance(data, dict) or not all(isinstance(data.get(k, ""), str) for k in GO_PRIVATE_VARS):
+            raise AuditError(f"`{go_bin} env -json` failed: GOPRIVATE unknown")
+        return ",".join(data.get(k, "") for k in GO_PRIVATE_VARS)
+    names = GO_PRIVATE_VARS
     saved: dict[str, str] = {}
     path = go_env_file()
     if path is not None:
         try:
-            text = path.read_text()
+            text = path.read_bytes().decode(errors="surrogateescape")
         except FileNotFoundError:
             text = ""
         except OSError as exc:
@@ -602,6 +621,7 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
             if target[1] is not None:
                 go_check_major(target[0], target[1], where)
             source = (go_module(old[0], where), go_version(old[1], where) if len(old) == 2 else None)
+            go_path_major(source[0], where)
             if source[1] is not None:
                 go_check_major(source[0], source[1], where)
             replaces[source] = target
@@ -623,7 +643,7 @@ PARSERS = {"uv.lock": parse_uv, "Cargo.lock": parse_cargo, "package-lock.json": 
 
 def read_packages(path: Path, label: str) -> list[Package]:
     try:
-        text = path.read_text()
+        text = path.read_bytes().decode()  # no newline translation: Go keeps a bare CR inside a comment
         return PARSERS[path.name](text, label)
     except (AuditError, OSError, ValueError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError) as exc:
         raise AuditError(f"{label}: cannot read the lockfile: {exc}") from None

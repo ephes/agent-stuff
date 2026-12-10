@@ -7,6 +7,7 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -438,6 +439,9 @@ class GoModTest(Base):
                                            "GOENV": "off"})
         env.start()
         self.addCleanup(env.stop)
+        nogo = mock.patch.object(lock_audit.shutil, "which", return_value=None)  # no `go` on PATH
+        nogo.start()
+        self.addCleanup(nogo.stop)
 
     def test_queries_exactly(self):
         rc, out, err = self.run_cli(self.tmp / "go", "--json")
@@ -496,7 +500,7 @@ class GoModTest(Base):
 
     def test_private_patterns_from_go_env_file(self):
         envfile = self.tmp / "goenv"
-        envfile.write_text("GOPROXY=https://proxy.golang.org\nGOPRIVATE=corp.example\nGONOSUMDB=other.example\n")
+        envfile.write_bytes(b"GOPROXY=https://proxy.golang.org\nGOPRIVATE=corp.example\nGONOSUMDB=other.example\n")
         with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": "", "GONOSUMDB": ""}):
             self.assertEqual("corp.example,,other.example", lock_audit.go_private_patterns())
             pkgs = lock_audit.parse_gomod("require corp.example/x v1.0.0\nrequire other.example/y v1.0.0\n", "g")
@@ -506,6 +510,38 @@ class GoModTest(Base):
         with mock.patch.dict(os.environ, {"GOENV": str(self.tmp / "missing"), "GOPRIVATE": "", "GONOPROXY": "",
                                           "GONOSUMDB": ""}):
             self.assertEqual(",,", lock_audit.go_private_patterns())
+        envfile.write_bytes(b"GOPRIVATE=other.example\r,corp.example\n")  # Go keeps the CR in the value
+        with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": ""}):
+            self.assertTrue(lock_audit.go_private("corp.example/dep", lock_audit.go_private_patterns().split(",")))
+
+    def test_private_patterns_from_go_itself(self):
+        fake = self.tmp / "fakego"
+        fake.write_text("#!/bin/sh\n[ \"$1 $2 $GOTOOLCHAIN\" = \"env -json local\" ] || exit 3\n"
+                        "echo '{\"GOPRIVATE\": \"root.example\", \"GONOPROXY\": \"root.example\","
+                        " \"GONOSUMDB\": \"x\"}'\n")
+        fake.chmod(0o755)
+        self.assertEqual("root.example,root.example,x", lock_audit.go_private_patterns(str(fake)))
+        fake.write_text("#!/bin/sh\nexit 1\n")
+        with self.assertRaises(lock_audit.AuditError):
+            lock_audit.go_private_patterns(str(fake))
+        lock_audit.shutil.which.return_value = str(fake)  # a go that fails makes the go.mod unreadable
+        rc, out, _ = self.run_cli(self.tmp / "go", "--json")
+        self.assertEqual(2, rc)
+        self.assertEqual([], [q for b in self.osv.batches for q in b])
+
+    @unittest.skipUnless(shutil.which("go"), "no go toolchain")
+    def test_private_patterns_from_the_real_go(self):
+        envfile = self.tmp / "goenv"
+        envfile.write_bytes(b"GOPRIVATE=corp.example\n")
+        with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": ""}):
+            got = lock_audit.go_private_patterns(shutil.which("go"))
+        self.assertTrue(lock_audit.go_private("corp.example/dep", got.split(",")), got)
+
+    def test_bare_cr_stays_in_a_comment(self):
+        (self.tmp / "go" / "go.mod").write_bytes(
+            b"module m\nrequire golang.org/x/crypto v0.30.0 // note\rreplace golang.org/x/crypto => ./local\n")
+        self.run_cli(self.tmp / "go", "--json")
+        self.assertIn("golang.org/x/crypto", {q["package"]["name"] for b in self.osv.batches for q in b})
 
     def test_go_syntax_variants(self):
         text = textwrap.dedent("""\
@@ -573,7 +609,8 @@ class GoModTest(Base):
                      "require example.com/dep/v1 v1.0.0\n",
                      "require gopkg.in/yaml v3.0.1\n",
                      "replace a/b => example.com/dep v2.0.0\n",
-                     "require a/b\u2028v1.0.0\n"):
+                     "require a/b\u2028v1.0.0\n",
+                     "replace example.com/unused/v1 => ./local\n"):
             (self.tmp / "go" / "go.mod").write_text(body)
             rc, out, _err = self.run_cli(self.tmp / "go", "--json")
             self.assertEqual(2, rc, body)
