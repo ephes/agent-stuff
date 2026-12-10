@@ -33,7 +33,7 @@ OSV_API = "https://api.osv.dev"
 BATCH_SIZE = 1000  # OSV's limit per querybatch request
 PRIVATE = "(not public)"  # group marker: another or an unknown registry; counted, never sent
 LOCKFILES = {"uv.lock": "PyPI", "Cargo.lock": "crates.io", "package-lock.json": "npm", "go.mod": "Go"}
-SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "target", ".tox", ".nox", "dist", "build",
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "vendor", "target", ".tox", ".nox", "dist", "build",
              "__pycache__", ".cache", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
 # Only these public sources are sent to OSV; a package from any other index (a private one) is
 # counted as not checked, never sent.
@@ -90,7 +90,8 @@ def git_tracked(top: Path) -> list[Path] | None:
     if r.returncode != 0:
         return None
     names = sorted(n for n in r.stdout.decode(errors="replace").split("\0") if n)
-    return [top / n for n in names if n.rsplit("/", 1)[-1] in LOCKFILES and (top / n).is_file()]
+    return [top / n for n in names if n.rsplit("/", 1)[-1] in LOCKFILES and "vendor" not in n.split("/")[:-1]
+            and (top / n).is_file()]
 
 
 def find_lockfiles(paths: list[str], exclude: list[str]) -> list[Path]:
@@ -227,7 +228,7 @@ def add_npm(out: list[Package], label: str, name: str, version: str, resolved, g
 GO_SPECIAL = "()[]{},"
 GO_SPACE = " \t\r"
 GO_VERBS = {"module", "go", "toolchain", "godebug", "require", "exclude", "replace", "retract", "tool", "ignore"}
-GO_BLOCK_VERBS = GO_VERBS - {"module", "go", "toolchain"}
+GO_BLOCK_VERBS = GO_VERBS - {"go", "toolchain"}
 GO_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 GO_SEMVER = re.compile(r"v(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)"
                        r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
@@ -282,6 +283,8 @@ def go_tokens(line: str, where: str) -> tuple[list[str], str]:
             raise AuditError(f"{where}: unexpected character {c!r}")
         elif line.startswith("//", i):
             return tokens, line[i + 2:].strip()
+        elif line.startswith("/*", i):
+            raise AuditError(f"{where}: go.mod files must use // comments, not /* */")
         elif c in GO_SPECIAL:
             tokens.append(c)
             i += 1
@@ -294,7 +297,7 @@ def go_tokens(line: str, where: str) -> tuple[list[str], str]:
         else:
             j = i
             while j < n and not line[j].isspace() and line[j].isprintable() and line[j] not in GO_SPECIAL \
-                    and not line.startswith("//", j):
+                    and not line.startswith(("//", "/*"), j):
                 j += 1
             tokens.append(line[i:j])
             i = j
@@ -434,7 +437,8 @@ def parse_gomod(text: str, label: str, send: bool = False) -> list[Package]:
         if verb == "require":
             if len(args) != 2:
                 raise AuditError(f"{where}: require needs a module path and a version: {raw.strip()!r}")
-            indirect = comment == "indirect" or comment.startswith("indirect;")
+            f = comment.split()  # Go's isIndirect
+            indirect = f == ["indirect"] or len(f) > 1 and f[0] == "indirect;"
             path, version = go_module(args[0], where), go_version(args[1], where)
             go_check_major(path, version, where)
             requires.append((path, version, "indirect" if indirect else "main"))
@@ -554,9 +558,9 @@ VERSION_PART = re.compile(r"\d+|[a-z]+")
 
 def version_key(v: str) -> tuple:
     """A comparison key good enough to pick the fix of PEP 440 and SemVer versions: numbers
-    compare as numbers, a pre-release tag sorts before the release it precedes, a leading ``v`` and
-    build metadata (a local version ``+cpu``) are ignored. Go uses ``semver_key``."""
-    main, _, pre = v.lower().removeprefix("v").partition("+")[0].partition("-")
+    compare as numbers, a pre-release tag sorts before the release it precedes. Go uses
+    ``semver_key``."""
+    main, _, pre = v.lower().lstrip("v").partition("-")
     m = re.match(r"^([\d.]+)(.*)$", main)
     nums, rest = (m.group(1), m.group(2) + pre) if m else ("", main + pre)
     nk = tuple(int(n) for n in nums.split(".") if n)

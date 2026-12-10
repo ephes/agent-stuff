@@ -236,6 +236,7 @@ class ParseTest(Base):
         self.assertLess(k("1.0.0-rc.1"), k("1.0.0"))
         self.assertLess(k("2.0rc1"), k("2.0"))
         self.assertLess(k("1.0"), k("1.0.post1"))
+        self.assertLess(k("2.0+cu121"), k("2.0+cu124"))  # PEP 440 local versions keep their order
         self.assertEqual(k("1.0"), k("1.0.0"))
         v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "Foo_Bar"}, "ranges": [
             {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.3"},
@@ -461,6 +462,34 @@ class GoModTest(Base):
         self.assertEqual(1, len(data["notes"]), data["notes"])
         self.assertIn("1 package(s) of a non-public or unknown registry not checked", data["notes"][0])
 
+    def test_go_comment_and_block_rules(self):
+        text = textwrap.dedent("""\
+            module (
+            \texample.com/demo
+            )
+            require (
+            \texample.com/a v1.0.0 // indirect
+            \texample.com/b v1.0.0 // indirect;
+            \texample.com/c v1.0.0 // indirect;reason
+            \texample.com/d v1.0.0 // indirect; via a
+            \texample.com/e v1.0.0 //indirect
+            )
+        """)
+        self.assertEqual({"example.com/a": "indirect", "example.com/b": "main", "example.com/c": "main",
+                          "example.com/d": "indirect", "example.com/e": "indirect"},
+                         {p.name: p.group for p in lock_audit.parse_gomod(text, "g", send=True)})
+
+    def test_vendored_lockfiles_are_skipped(self):
+        import subprocess
+        repo = self.tmp / "repo"
+        (repo / "vendor" / "example.com" / "foo").mkdir(parents=True)
+        (repo / "go.mod").write_text("module example.com/repo\n")
+        (repo / "vendor" / "example.com" / "foo" / "go.mod").write_text("module example.com/foo\n")
+        self.assertEqual([repo / "go.mod"], lock_audit.find_lockfiles([str(repo)], []))  # walked
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-f", "."], check=True)
+        self.assertEqual([repo / "go.mod"], lock_audit.find_lockfiles([str(repo)], []))  # tracked
+
     def test_excluded_requirement_is_withheld(self):
         text = "require example.com/a v1.0.0\nrequire example.com/b v1.0.0\nexclude example.com/a v1.0\n"
         self.assertEqual({"example.com/a": lock_audit.PRIVATE, "example.com/b": "main"},
@@ -583,6 +612,8 @@ class GoModTest(Base):
                      "replace example.com/unused/v1 => ./local\n",
                      "exclude example.com/a\n",
                      "exclude example.com/dep/v2 v1.0.0\n",
+                     "require example.com/a/* v1.0.0\n",
+                     "require example.com/a v1.0.0 /* note */\n",
                      "require example.com/a/v2 v1.0.0\n",
                      "replace a/b => /abs/lib v1.0.0\n"):
             (self.tmp / "go" / "go.mod").write_text(body)
