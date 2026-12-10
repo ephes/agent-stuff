@@ -215,8 +215,10 @@ def assess(rounds):
     """Decide whether another fix/re-review round is still worth running.
 
     Returns (status, reason). `escalate` means the patches are not
-    converging: raise effort and simplify the design, then keep reviewing until
-    clean. It never means the findings are resolved.
+    converging: when another round is due, raise effort and simplify the design
+    first. It never means the findings are resolved, and whether another round
+    is due is the driver's call (cross-agent-review-cycle, Review Until
+    Diminishing Returns).
     """
     if not rounds:
         return PROGRESS, "no recorded rounds for this slice"
@@ -249,13 +251,13 @@ def assess(rounds):
         history = ", ".join(str(required_count(r)) for r in rounds[-(stalled + 1):])
         return ESCALATE, (
             f"the Critical/Warning count has not decreased across {stalled} "
-            f"consecutive rounds ({history}); raise effort and simplify the "
-            "design, then continue until clean"
+            f"consecutive rounds ({history}); before another round, raise "
+            "effort and simplify the design"
         )
 
     return PROGRESS, (
         f"round {round_no} left {required} Critical/Warning finding(s); "
-        "repair and re-review the delta"
+        "repair them, and re-review the delta only after a behaviour finding"
     )
 
 

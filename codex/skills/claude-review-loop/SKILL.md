@@ -1,6 +1,6 @@
 ---
 name: claude-review-loop
-description: Run a progress-driven, fail-closed Claude Code review gate over the current git worktree with a configurable Claude model, working in a sandboxed throwaway copy of the repository. Use for fresh-context different-family reviews before commit, including requests for Opus, Fable, Sonnet, or an explicitly selected Claude model; drive fix and re-review rounds under cross-agent-review-cycle until the last round is clean (no park, no owner question about rounds).
+description: Run a progress-driven, fail-closed Claude Code review gate over the current git worktree with a configurable Claude model, working in a sandboxed throwaway copy of the repository. Use for fresh-context different-family reviews before commit, including requests for Opus, Fable, Sonnet, or an explicitly selected Claude model; drive fix and re-review rounds under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds).
 ---
 
 # Claude Review Loop
@@ -23,12 +23,13 @@ Python 3.11+ (`python3.14 -m unittest discover -s tests` from the skill director
 
 ## The loop around the harness
 
-`cross-agent-review-cycle` owns the loop: review until the last round is clean,
-what clean means, a confirmed exit `4`, raising effort and simplifying from
-round 4, scope containment, disputed findings and the commit gate. Do not
-restate it or replace it with a round cap. In short: fix and re-review until
-no Critical or Warning is left unresolved; never park a slice or ask the owner
-about rounds.
+`cross-agent-review-cycle` owns the loop: review only until returns diminish,
+when another round is due, what clean means, a confirmed exit `4`, raising
+effort and simplifying from round 4, scope containment, disputed findings and
+the commit gate. Do not restate it or replace it with a rule of your own. In
+short: another round follows only after a behaviour finding (an accepted
+finding that says the change does something wrong where it is used); never
+park a slice or ask the owner about rounds.
 
 Tests: your own checks between rounds and before the merge are the static
 checks and the affected tests (agent-stuff `coordination/rules/common.md`,
@@ -99,10 +100,10 @@ caller's job.
   `redactions` in `result.json` (the bundle may have dropped a large skip
   manifest) and decide whether they matter. `scoped_pass` is true for either
   passing state, `scoped_clean` only for CLEAN. Record Suggestion
-  dispositions; a code change made for one gets a re-review of its delta. A
-  Suggestion-only round does not by itself justify another round.
+  dispositions. A Suggestion-only round opens no further round.
 - `1` ISSUES: at least one Critical or Warning (`[Severity] path: message`).
-  Adjudicate, fix, then a fresh review.
+  Adjudicate and fix; a fresh review only after a behaviour finding
+  (`cross-agent-review-cycle`, **Review Until Diminishing Returns**).
 - `2` failed review (`INVALID`, `CRASHED`, `STALLED`, `STALLED_RETRY`,
   `PROVIDER_ERROR`); never a pass. Read `error`, `stderr.log`, `events.jsonl`.
   Usual causes: a transient provider stall, an unresolved merge (`diff --cc`),
@@ -120,7 +121,7 @@ caller's job.
   count has not fallen across two consecutive rounds); `--slice-id` runs
   only. Read `convergence.reason` and treat the findings like `1`; whether it
   is confirmed and what follows is `cross-agent-review-cycle`'s. It never
-  means the findings are resolved and never ends the loop.
+  means the findings are resolved.
 
 A clean harness result is exit `0`, the review direct, the `(scoped)` gaps
 judged irrelevant and, for `SUGGESTIONS_ONLY`, the dispositions recorded.

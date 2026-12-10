@@ -18,13 +18,18 @@ context files, and state these rules in the prompt so a fresh session need not
 reconstruct them. The prompt asks for one independent review round; the driver
 owns adjudication, repairs, further rounds and commit authorization.
 
-- **Loop.** The driver continues until the last round is clean: no round cap,
-  no parking, no owner question about review rounds. Accepted findings get a
-  repair, the required checks and a fresh scoped re-review; from round 4
-  without convergence the driver raises effort and simplifies the design (the
-  acceptance criteria still hold) and decides disputed findings on the evidence
-  with recorded reasoning. Suggestions get an explicit disposition with
-  rationale and never keep the loop open alone. Unresolved findings and
+- **Loop.** The driver continues only until returns diminish
+  (`cross-agent-review-cycle`, **Review Until Diminishing Returns**): no
+  parking, no owner question about review rounds. A behaviour finding (an
+  accepted finding that says the change does something wrong where it is used)
+  gets a repair, the required checks and a fresh scoped re-review. Minor
+  findings (wording, missing tests, style, cases the intended use does not
+  produce) get a cheap fix or a one-line note and no further round. A round 4
+  or later needs an accepted Critical or a behaviour finding that survived a
+  repair; the driver then raises effort and simplifies the design (the
+  acceptance criteria still hold). The driver decides disputed findings on the
+  evidence with recorded reasoning. Suggestions get an explicit disposition
+  with rationale and never open another round. Unresolved findings and
   advisory closure are never relabelled `CLEAN`.
 - **Follow-up or resumed context.** Carry the accepted finding baseline (each
   finding's severity, status, evidence and fixed/rejected/deferred rationale),

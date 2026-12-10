@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The clerk's per-attempt override states the review rule of 2026-12-10 (owner: "nur bis
+  diminishing returns"): review only until returns diminish, another round only after a
+  behaviour finding, a round 4 or later only after an accepted Critical or a failed repair. It
+  names "until clean" among the older rules it overrides, so a clerk whose saved brief predates
+  the change does not review until the last round is clean. It carries the two guards of the
+  rule: an accepted Critical always counts as a behaviour finding, and a behaviour finding
+  repaired after the last round gets a regression test that fails without the repair. The load
+  note of every Claude brief says "after the last review round" where it said "after the last
+  clean review round"; a test checks the assembled clerk brief for leftovers of the old rule.
 - Two retries (scout J 1210, bundle 6): `agent-run problem` opens its file a second time when the
   create answers `FileNotFoundError` (macOS, concurrent creates below a folder descriptor; heavy-slot
   already does this), and `deliver` lists the runs assigned to its host once more when the first

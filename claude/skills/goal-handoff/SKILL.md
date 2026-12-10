@@ -162,11 +162,13 @@ For goals that span several slices, commits, reviews or UI checkpoints:
   hashes, the remaining checklist.
 - After a premature or suspicious completion claim: audit existing work first
   and treat prior commits as incomplete until verified against the criteria.
-- Review gates: unresolved Critical/Warning findings block claiming the goal;
-  Suggestions are fixed or deferred with rationale. Never a fixed round,
-  cycle or retry count, even when the target repo's AGENTS.md or CLAUDE.md
-  states one (an agent that reaches it needs an interactive rescue; point the
-  cap out to the user): fix and re-review until the last round is clean under
-  `cross-agent-review-cycle` (no round cap, no parking, no owner question
-  about rounds; from round 4 raise effort and simplify the design; disputed
-  findings decided with recorded reasoning).
+- Review gates: an unfixed behaviour finding or a review loop that has not
+  ended blocks claiming the goal; minor findings and Suggestions are fixed,
+  declined or deferred with rationale. Never a fixed round, cycle or retry
+  count that stops the agent, even when the target repo's AGENTS.md or
+  CLAUDE.md states one (an agent that reaches it needs an interactive rescue;
+  point the cap out to the user): fix and re-review only until returns
+  diminish under `cross-agent-review-cycle` (another round only after a
+  behaviour finding; a round 4 or later only after a Critical or a failed
+  repair, with raised effort and a simpler design; no parking, no owner
+  question about rounds; disputed findings decided with recorded reasoning).

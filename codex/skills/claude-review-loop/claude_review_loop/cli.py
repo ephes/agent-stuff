@@ -98,8 +98,8 @@ SECRET_READ_DENIES = [
 
 EXIT_BY_STATE = {CLEAN: 0, SUGGESTIONS_ONLY: 0, ISSUES: 1}  # FAILED -> 2
 # 3 -> no free review slot; 4 -> the slice ledger says the loop is not
-# converging: raise effort and simplify the design, then keep reviewing
-# until clean (cross-agent-review-cycle, Review Until Clean).
+# converging: when another round is due, raise effort and simplify the design
+# first (cross-agent-review-cycle, Review Until Diminishing Returns).
 
 
 def _positive_int(value):

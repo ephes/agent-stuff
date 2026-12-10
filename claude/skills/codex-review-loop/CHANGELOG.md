@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Review only until returns diminish (owner 2026-12-10): `SKILL.md` refers to
+  `cross-agent-review-cycle`, **Review Until Diminishing Returns**. Exit `1` says that another
+  round follows only after a behaviour finding; exit `4` no longer says that it never ends the
+  loop (whether another round follows is that skill's rule). No change to the harness itself.
 - The quota guard reads the Codex limit live from `codex app-server` with the review's Codex
   home, else from its session records (`tools/codex-quota-guard`, scout L 1210). The test
   package sets `CODEX_QUOTA_LIVE=0`; the installed-entry-point quota test sets it explicitly.

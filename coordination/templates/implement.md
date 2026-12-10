@@ -7,7 +7,7 @@ The scout report of round __NR__ (~/workspaces/ws-work-planning/reviews/scout-ro
 1. Fresh clone from the integration branch (read AGENTS.md; django-cast and django-indieweb integrate on develop). Freshness: skip any slice already fixed or no longer applicable; say why.
 2. Implement each slice with its regression test (must fail before the fix), docs and CHANGELOG "Unreleased", no version bump.
 3. Run lint, types and the affected tests, and nothing beyond them (agent-stuff coordination/rules/common.md, "Test budget": the test files of the code you touched, of the code that uses what you changed, and the test files you edited). The gate before the merge is the clerk's. Report what you ran and which checks the sandbox blocked, with the exact commands.
-4. Codex implementer: review the committed slices through the runner's review relay until clean (`agent-run review`, codex-common.md). A Claude implementer leaves the review to the clerk.
+4. Codex implementer: review the committed slices through the runner's review relay, only until returns diminish (`agent-run review`, codex-common.md). A Claude implementer leaves the review to the clerk.
 5. Hand off as the runner's closing section below says (local branch, nothing pushed). A clerk run reviews, merges and deploys.
 Skip only a slice that needs a real C-class owner decision (security, money, people; agent-stuff multi-agent-coordination "Decision classes") and list it as a question. Decide internal design and scope questions yourself and give the reason in your report (owner 2026-12-09: "nie gefragt, nie geparkt"). Never use real personal, legal or financial data (fallakte, moneymoney: synthetic only).
 

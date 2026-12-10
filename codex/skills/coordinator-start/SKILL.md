@@ -41,8 +41,9 @@ the ledger:
 - `work items` in stage `implementing`, `pushed` and `parked`, and the notes of
   items the mandate names. Nothing stays parked because of review rounds
   (owner 2026-12-09: "nie gefragt, nie geparkt"): a slice parked under the old
-  round rule is re-dispatched within the mandate with the review-until-clean
-  rule in its brief, without asking the owner.
+  round rule is re-dispatched within the mandate with the current review rule
+  (`cross-agent-review-cycle`, **Review Until Diminishing Returns**) in its
+  brief, without asking the owner.
 - `work responses` for unconsumed owner answers.
 
 Without a recorded mandate, say so in the status report and dispatch only what

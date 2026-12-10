@@ -17,6 +17,14 @@ diet of 2026-12-09 (ops-meta `reviews/harness-unhobbling-20261209.md`, findings
   wird bitte nie geparkt. Das mit dem parken ist eine Unsitte."): replaced the
   value-driven stopping rule, the 2-round park and every "ask before another
   round" rule.
+- **Review until diminishing returns** (owner 2026-12-10, "review bis sauber
+  dauert zu lange.. nur bis diminishing returns.."): replaced review until
+  clean after one day. Loops had run on over wording and cases that never
+  occur: a rules change of 2026-12-09 took ten rounds (owner: "10 review rounds
+  sind ein bisschen viel"), and one slice of 2026-12-10 reached review round 22
+  on how a version comparison folds case. The owner had already limited the
+  pipy-durable campaign in the same direction (after round 5 only findings
+  that can occur in real operation). Never park and never ask stayed.
 - **Second Claude account.** The Fable escalation runs on the owner's second
   account (`~/.claude-katharina`). That account was out of service from
   2026-12-03 and is a pool of its own again since 2026-12-09 (agent-run
