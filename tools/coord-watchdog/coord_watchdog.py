@@ -80,12 +80,12 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "DAILY_HOST": ("studio", "str"),
     "PROBLEMS_INTERVAL_MIN": ("1440", "float"),
     "PROBLEMS_LOOKBACK_DAYS": ("7", "float"),
-    # Lockfiles of the public infrastructure repos against OSV (tools/lock-audit); one line per
+    # Lockfiles of the public infrastructure repos and podcast against OSV (tools/lock-audit); one line per
     # new finding. Space-separated paths and globs; a missing path is skipped.
     "LOCK_AUDIT_INTERVAL_MIN": ("1440", "float"),
     "LOCK_AUDIT_PATHS": (" ".join(f"~/projects/{r}" for r in (
         "echoport", "fastdeploy", "graphyard", "homelab", "mailgun-relay", "nyxmon", "ops-control",
-        "ops-deploy", "ops-library", "opsgate", "voxhelm", "work-ledger")), "str"),
+        "ops-deploy", "ops-library", "opsgate", "podcast", "voxhelm", "work-ledger")), "str"),
     # vault-migration holds the password migration (real user data, scout G 1209): never sent.
     "LOCK_AUDIT_EXCLUDE": ("*/vault-migration/*", "str"),
     "LOCK_AUDIT_BIN": (str(Path(__file__).resolve().parents[1] / "lock-audit/bin/lock-audit"), "str"),

@@ -5,6 +5,8 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `tools/lock-audit` reads `go.mod` (scout L 1210, bundle 10), and coord-watchdog's daily audit
+  covers `~/projects/podcast`; details in the tools' changelogs.
 - `tools/codex-quota-guard` reads the Codex limit live (scout L 1210, bundle 1): it asks the
   logged-in Codex CLI (`codex app-server`, `account/rateLimits/read`; no model call, no credits)
   in its own process group, killed after the reply or after 10 s, and falls back to the session

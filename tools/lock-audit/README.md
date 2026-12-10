@@ -7,12 +7,13 @@ Checks lockfiles against [OSV](https://osv.dev) so security updates are found wi
 python3.14 tools/lock-audit/bin/lock-audit ~/projects/fastdeploy ~/projects/graphyard
 python3.14 tools/lock-audit/bin/lock-audit ~/projects/ops-control --exclude '*/vault-migration/*' --json
 python3.14 tools/lock-audit/bin/lock-audit uv.lock --allowlist tools/lock-audit/allowlist.toml
+python3.14 tools/lock-audit/bin/lock-audit ~/projects/podcast/apps/recorder/go.mod
 ```
 
 Arguments are lockfiles or directories. `package-lock.json` must be lockfileVersion 2 or 3
 (npm 7+) with a `packages` map; a version 1 file, and an installed record that is neither
 `"link": true` nor has a version, are errors (exit 2). In a directory that is the top of a git checkout only the
-tracked `uv.lock`, `Cargo.lock` and `package-lock.json` files count (an untracked nested copy or a
+tracked `uv.lock`, `Cargo.lock`, `package-lock.json` and `go.mod` files count (an untracked nested copy or a
 vendored tree does not); other directories are searched recursively, skipping `node_modules`,
 `.venv`, `target` and the like. `--exclude GLOB` (repeatable) leaves out matching paths.
 
@@ -20,12 +21,25 @@ vendored tree does not); other directories are searched recursively, skipping `n
 
 - Only packages from the public registries: uv `source = { registry = "https://pypi.org/simple" }`,
   Cargo `registry+https://github.com/rust-lang/crates.io-index` or `sparse+https://index.crates.io/`,
-  and installed npm entries (`node_modules/…`) resolved from `https://registry.npmjs.org/`. A
+  installed npm entries (`node_modules/…`) resolved from `https://registry.npmjs.org/`, and the
+  Go modules of `go.mod` (below). A
   package of another index (a private one), and an npm entry without `resolved`
   (`omit-lockfile-registry-resolved` drops the URL of any registry, so its origin is unknown), is
   never sent; the run counts it in a note ("not checked"). Path, git, link, editable and workspace
   packages are no registry packages. Only name,
   version and ecosystem go to `api.osv.dev`; lockfiles hold no secrets.
+- `go.mod` (ecosystem `Go`): every `require` (single line and block), group `indirect` for a
+  `// indirect` requirement, else `main`. Go 1.17+ (`go mod tidy`) lists there every module that
+  provides a package to the build at its selected version; `go.sum` also holds versions that are
+  not selected and is not read. A `replace` by another module (`old [v] => new v`) checks the
+  replacement under its own path and version (a replace naming another version of `old` has no
+  effect); a replacement by a local directory (`=> ../lib`) is local code and never sent. go.mod
+  names no registry, so a module whose path `GOPRIVATE` (environment variable, Go's
+  path-prefix glob rule) matches is counted as not checked and never sent; every other module is
+  public by its path. Versions go to OSV as written (`v1.2.3`, `v8.1.3+incompatible`,
+  pseudo-versions; OSV answers them like the bare form). The Go standard library and the
+  `toolchain` line are not checked: the line is only the lowest toolchain, not the one that builds.
+  A malformed `require` or `replace` line, an unclosed block or a bad quoted path is an error (exit 2).
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
@@ -42,11 +56,13 @@ One tab-separated line per finding on stdout:
 - severity: the advisory's label (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`), `INFO:<kind>` for
   RustSec notices (`unmaintained`, `unsound`), `CVSS` when only a vector is given, else `UNKNOWN`.
 - fix: the fixed version of the range the installed version is in, else the lowest fix above it,
-  else `-`. The daily digest of coord-watchdog shows the highest of these per package version
+  else `-` (for Go as OSV writes it: no `v`, possibly a pseudo-version or `+incompatible`; the
+  comparison ignores the `v` and build metadata and orders pseudo-versions by their timestamp). The daily digest of coord-watchdog shows the highest of these per package version
   ("höchster Fix"): a hint, not a proven upgrade target (an advisory's ranges can reopen later).
 - group: for `uv.lock` how the project reaches the package: `main` (runtime), a dependency group
   (`dev`, `docs`, …) or `extra:<name>`, comma-separated when several and not `main`; for npm `dev`
-  for `"dev": true`, else `main` (`devOptional` is also an optional dependency of a runtime package); for Cargo `-` (Cargo.lock does not record dev-dependencies).
+  for `"dev": true`, else `main` (`devOptional` is also an optional dependency of a runtime package); for Go `main` or
+  `indirect`; for Cargo `-` (Cargo.lock does not record dev-dependencies).
 
 A summary line goes to stderr. `--json` prints one document instead: `lockfiles`, `packages`,
 `findings` and `allowed` (each with `aliases`, `summary`, and for `allowed` the reason), `notes`,
@@ -78,7 +94,7 @@ allows nothing and stderr (`notes` in JSON) names it.
 ## Daily run
 
 [coord-watchdog](../coord-watchdog/README.md) runs `lock-audit --json` once a day on studio
-(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos under `~/projects`;
+(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos and `podcast` under `~/projects`;
 `tools/vault-migration` of ops-control is excluded because it belongs to the password migration)
 with this allowlist, and sends one line per package version with a new advisory (`Lock-Audit: neue
 Sicherheitsbefunde`, a note on the work-app item `coord-watchdog`, no herdr popup). A finding
@@ -92,4 +108,5 @@ cd tools/lock-audit && python3.14 -m unittest discover -s tests -t .
 ```
 
 Hermetic: small lockfile fixtures and a fake OSV transport (more than one block, page tokens,
-withdrawn advisories, aliases, network errors, dev groups, the allowlist).
+withdrawn advisories, aliases, network errors, dev groups, the allowlist, a go.mod with direct,
+indirect, replaced, locally replaced and `GOPRIVATE` modules and Go version forms).

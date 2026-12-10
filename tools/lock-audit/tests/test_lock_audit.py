@@ -6,11 +6,13 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -379,6 +381,141 @@ class ReviewRoundOneTest(Base):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = lock_audit.main([str(self.tmp / "py"), "--osv-url", "https://osv.invalid"])
         self.assertEqual(2, rc)
+
+
+GO_MOD = textwrap.dedent("""\
+    module example.com/demo
+
+    go 1.26.0
+
+    toolchain go1.27.4
+
+    require golang.org/x/crypto v0.30.0
+
+    require (
+    \tgithub.com/twitchtv/twirp v8.1.0+incompatible
+    \t"github.com/old/fork" v1.0.0 // indirect
+    \tgithub.com/local/lib v0.1.0
+    \tgolang.org/x/net v0.0.0-20200202094626-16171245cfb2 // indirect; via crypto
+    \tgithub.com/pinned/only v1.2.0
+    \tcorp.example/team/secret v1.0.0
+    )
+
+    exclude golang.org/x/net v0.1.0
+
+    retract [v0.9.0, v0.9.5] // published by mistake
+
+    replace github.com/old/fork => github.com/new/fork v1.4.0
+
+    replace (
+    \tgithub.com/local/lib => ../lib // never sent
+    \tgithub.com/pinned/only v1.1.0 => github.com/other/only v9.9.9 // another version: no effect
+    \tgithub.com/unused/mod => github.com/unused/fork v1.0.0
+    )
+""")
+
+
+class GoModTest(Base):
+    def setUp(self):
+        super().setUp()
+        (self.tmp / "go").mkdir()
+        (self.tmp / "go" / "go.mod").write_text(GO_MOD)
+        self.osv.index.update({
+            ("Go", "golang.org/x/crypto", "v0.30.0"): ["GO-2024-3321"],
+            ("Go", "github.com/twitchtv/twirp", "v8.1.0+incompatible"): ["GO-2022-0981"],
+            ("Go", "golang.org/x/net", "v0.0.0-20200202094626-16171245cfb2"): ["GO-2020-0001"]})
+        self.osv.details.update({
+            "GO-2024-3321": vuln("GO-2024-3321", "golang.org/x/crypto", "Go", fixed="0.31.0", sev=""),
+            "GO-2022-0981": vuln("GO-2022-0981", "github.com/twitchtv/twirp", "Go",
+                                 fixed="8.1.2+incompatible", sev=""),
+            "GO-2020-0001": vuln("GO-2020-0001", "golang.org/x/net", "Go",
+                                 fixed="0.0.0-20210226172049-e18ecbb05110", sev="")})
+        for v in self.osv.details.values():
+            for aff in v["affected"]:
+                for rng in aff["ranges"]:
+                    rng["type"] = "SEMVER" if aff["package"]["ecosystem"] == "Go" else rng["type"]
+        env = mock.patch.dict(os.environ, {"GOPRIVATE": "corp.example/team"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_queries_exactly(self):
+        rc, out, err = self.run_cli(self.tmp / "go", "--json")
+        self.assertEqual(1, rc, err)
+        sent = sorted((q["package"]["ecosystem"], q["package"]["name"], q["version"])
+                      for b in self.osv.batches for q in b)
+        self.assertEqual(sorted([
+            ("Go", "golang.org/x/crypto", "v0.30.0"),
+            ("Go", "github.com/twitchtv/twirp", "v8.1.0+incompatible"),
+            ("Go", "github.com/new/fork", "v1.4.0"),  # replaced by another module: that one is checked
+            ("Go", "golang.org/x/net", "v0.0.0-20200202094626-16171245cfb2"),
+            ("Go", "github.com/pinned/only", "v1.2.0"),  # the replace names another version
+        ]), sent)  # the local replacement and the GOPRIVATE module are never sent
+        data = json.loads(out)
+        self.assertEqual([str(self.tmp / "go" / "go.mod")], data["lockfiles"])
+        got = sorted((f["package"], f["version"], f["id"], f["fixed"], f["group"]) for f in data["findings"])
+        self.assertEqual(sorted([
+            ("golang.org/x/crypto", "v0.30.0", "GO-2024-3321", "0.31.0", "main"),
+            ("github.com/twitchtv/twirp", "v8.1.0+incompatible", "GO-2022-0981", "8.1.2+incompatible", "main"),
+            ("golang.org/x/net", "v0.0.0-20200202094626-16171245cfb2", "GO-2020-0001",
+             "0.0.0-20210226172049-e18ecbb05110", "indirect"),
+        ]), got)
+        self.assertEqual(1, len(data["notes"]), data["notes"])
+        self.assertIn("1 package(s) of a non-public or unknown registry not checked", data["notes"][0])
+
+    def test_groups_and_replace(self):
+        pkgs = lock_audit.parse_gomod(GO_MOD, "go.mod", goprivate="")
+        self.assertEqual({"golang.org/x/crypto": "main", "github.com/twitchtv/twirp": "main",
+                          "github.com/new/fork": "indirect", "golang.org/x/net": "indirect",
+                          "github.com/pinned/only": "main", "corp.example/team/secret": "main"},
+                         {p.name: p.group for p in pkgs})
+        pinned = GO_MOD.replace("github.com/pinned/only v1.1.0 =>", "github.com/pinned/only v1.2.0 =>")
+        pkgs = lock_audit.parse_gomod(pinned, "go.mod", goprivate="")
+        self.assertIn(("github.com/other/only", "v9.9.9"), {(p.name, p.version) for p in pkgs})
+        self.assertNotIn("github.com/pinned/only", {p.name for p in pkgs})
+
+    def test_goprivate_matches_path_prefixes(self):
+        priv = lock_audit.go_private
+        self.assertTrue(priv("corp.example/team/secret", ["corp.example"]))
+        self.assertTrue(priv("corp.example/team/secret", ["*.example/team"]))
+        self.assertFalse(priv("corp.example/teamx/secret", ["corp.example/team"]))
+        self.assertFalse(priv("corp.example", ["corp.example/team"]))
+        self.assertFalse(priv("github.com/x/y", ["corp.example", "github.com/z"]))
+
+    def test_found_in_directories_and_git_checkouts(self):
+        found = lock_audit.find_lockfiles([str(self.tmp)], [])
+        self.assertIn(self.tmp / "go" / "go.mod", found)
+        self.assertEqual(4, len(found))
+
+    def test_malformed_go_mod_is_an_error(self):
+        for body in ("require golang.org/x/crypto\n",
+                     "require (\n\tgolang.org/x/crypto v0.30.0\n",
+                     "require ( golang.org/x/crypto v0.30.0 )\n",
+                     "replace a/b v1.0.0\n",
+                     "replace a/b => c/d\n",
+                     "replace a/b => ./d v1.0.0\n",
+                     'require "a/b v1.0.0\n',
+                     "require `a/b v1.0.0\n"):
+            (self.tmp / "go" / "go.mod").write_text(body)
+            rc, out, _err = self.run_cli(self.tmp / "go", "--json")
+            self.assertEqual(2, rc, body)
+            self.assertIn("go.mod: cannot read the lockfile", json.loads(out)["errors"][0], body)
+
+    def test_go_versions(self):
+        k = lock_audit.version_key
+        self.assertEqual(k("v8.1.3+incompatible"), k("8.1.3"))
+        self.assertLess(k("v8.1.2+incompatible"), k("8.1.3+incompatible"))
+        self.assertLess(k("v0.0.0-20200202094626-16171245cfb2"), k("0.0.0-20210226172049-e18ecbb05110"))
+        self.assertLess(k("v0.0.0-20210226172049-e18ecbb05110"), k("v0.0.1"))
+        self.assertLess(k("v1.2.3"), k("v1.2.4-0.20230101000000-abcdefabcdef"))
+        self.assertLess(k("v1.2.4-0.20230101000000-abcdefabcdef"), k("1.2.4"))
+        self.assertLess(k("v1.2.4-pre"), k("v1.2.4-pre.0.20230101000000-abcdefabcdef"))
+        v = {"affected": [{"package": {"ecosystem": "Go", "name": "golang.org/x/crypto"}, "ranges": [
+            {"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "0.31.0"}, {"introduced": "0.40.0"},
+                                          {"fixed": "0.58.1-0.20261009181718-2f1f834330b2"}]}]}]}
+        pkg = lock_audit.Package("l", "Go", "golang.org/x/crypto", "v0.58.0", "main")
+        self.assertEqual("0.58.1-0.20261009181718-2f1f834330b2", lock_audit.fixed_version(v, pkg))
+        pkg = lock_audit.Package("l", "Go", "golang.org/x/crypto", "v0.30.0", "main")
+        self.assertEqual("0.31.0", lock_audit.fixed_version(v, pkg))
 
 
 class AllowlistTest(Base):
