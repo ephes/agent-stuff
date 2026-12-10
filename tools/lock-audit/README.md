@@ -87,7 +87,9 @@ A summary line goes to stderr. `--json` prints one document instead: `lockfiles`
 Exit codes: `0` clean, `1` findings, `2` error. An error (a lockfile that cannot be read, a
 network or API failure, a bad allowlist, no lockfile found) always gives `2`, also when nothing was
 found, so an incomplete run never reads as clean. On a network or API failure no finding is
-printed; an unreadable lockfile still lets the other lockfiles report.
+printed; an unreadable lockfile still lets the other lockfiles report. If OSV repeats a page
+token for the same ecosystem, package and version, the audit stops with exit 2. In JSON output,
+`errors` names the affected package version and `findings` is empty.
 
 ## Allowlist
 

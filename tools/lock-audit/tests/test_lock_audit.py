@@ -10,6 +10,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -300,13 +301,31 @@ class AuditTest(Base):
         self.assertTrue(all(len(b) <= 2 for b in self.osv.batches))
         self.assertEqual(5, len(json.loads(out)["findings"]))
 
-    def test_next_page_token_is_followed(self):
-        self.osv.pages[("PyPI", "filelock", "4.2.10")] = True
-        self.osv.index[("PyPI", "filelock", "4.2.10")] = ["GHSA-22wc-j8c9-7gxg", "GHSA-second"]
-        self.osv.details["GHSA-second"] = vuln("GHSA-second", "filelock", "PyPI", fixed="4.4.0")
-        _rc, out, _ = self.run_cli(self.tmp / "py", "--json")
-        ids = {f["id"] for f in json.loads(out)["findings"] if f["package"] == "filelock"}
-        self.assertEqual({"GHSA-22wc-j8c9-7gxg", "GHSA-second"}, ids)
+    def test_two_packages_can_share_a_page_token(self):
+        for name, version in (("filelock", "4.2.10"), ("urllib3", "2.0.0")):
+            key = ("PyPI", name, version)
+            second = f"GHSA-second-{name}"
+            self.osv.pages[key] = True
+            self.osv.index[key] = [self.osv.index[key][0], second]
+            self.osv.details[second] = vuln(second, name, "PyPI")
+        rc, out, err = self.run_cli(self.tmp / "py", "--json")
+        self.assertEqual(1, rc, err)
+        findings = json.loads(out)["findings"]
+        for key in self.osv.pages:
+            self.assertEqual(set(self.osv.index[key]), {f["id"] for f in findings if f["package"] == key[1]})
+
+    def test_page_token_cycles_are_incomplete_audits(self):
+        for tokens in (("a", "a"), ("a", "b", "c", "a")):
+            with self.subTest(tokens=tokens):
+                replies = [{"results": [{"next_page_token": token}]} for token in tokens]
+                with patch.object(self.osv, "post", side_effect=replies) as post:
+                    rc, out, err = self.run_cli(self.tmp / "rs", "--json")
+                self.assertEqual(len(tokens), post.call_count)
+                self.assertEqual(2, rc, err)
+                data = json.loads(out)
+                self.assertEqual([], data["findings"])
+                self.assertIn("serde_json", data["errors"][0])
+                self.assertIn("repeated page token", data["errors"][0])
 
     def test_clean_is_zero(self):
         self.osv.index = {}
