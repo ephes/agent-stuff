@@ -792,12 +792,37 @@ def apply_allowlist(findings: list[Finding], allow: list[Allow], today: dt.date
 # ---------------------------------------------------------------- CLI
 
 
+def preview(lockfiles: list[Path], go_public: bool, as_json: bool, errors: list[str]) -> int:
+    rows = []
+    for path in lockfiles:
+        try:
+            packages = read_packages(path, str(path), go_public)
+        except AuditError as exc:
+            errors.append(str(exc))
+            continue
+        withheld = sum(pkg.group == PRIVATE for pkg in packages)
+        rows.append({"path": str(path), "ecosystem": LOCKFILES[path.name],
+                     "queryable": len(packages) - withheld, "withheld": withheld})
+
+    if as_json:
+        print(json.dumps({"mode": "preview", "lockfiles": rows, "errors": errors}, indent=1))
+    else:
+        print("lock-audit preview")
+        print("lockfile\tecosystem\tqueryable\twithheld")
+        for row in rows:
+            print(f"{row['path']}\t{row['ecosystem']}\t{row['queryable']}\t{row['withheld']}")
+        for error in errors:
+            print(f"lock-audit: error: {error}", file=sys.stderr)
+    return 2 if errors else 0
+
+
 def main(argv: list[str] | None = None, transport=None, today: dt.date | None = None) -> int:
     ap = argparse.ArgumentParser(prog="lock-audit", description=__doc__.splitlines()[0])
     ap.add_argument("paths", nargs="+", help="lockfiles or directories to search (recursively)")
     ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                     help="leave out lockfiles whose path matches (repeatable)")
     ap.add_argument("--allowlist", help="TOML file of [[allow]] entries (id, reason, expires)")
+    ap.add_argument("--preview", action="store_true", help="show package counts per lockfile without contacting OSV")
     ap.add_argument("--json", action="store_true", help="print one JSON document")
     ap.add_argument("--go-public", action="store_true",
                     help="the go.mod files hold only public modules: send their requirements (without it they"
@@ -806,7 +831,6 @@ def main(argv: list[str] | None = None, transport=None, today: dt.date | None = 
     ap.add_argument("--osv-url", default=os.environ.get("LOCK_AUDIT_OSV_URL", OSV_API),
                     help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
-    transport = transport or UrllibTransport(a.osv_url)
     today = today or dt.date.today()
     errors: list[str] = []
     pkgs: list[Package] = []
@@ -819,12 +843,19 @@ def main(argv: list[str] | None = None, transport=None, today: dt.date | None = 
         lockfiles = find_lockfiles(a.paths, a.exclude)
         if not lockfiles:
             raise AuditError("no lockfile found (uv.lock, Cargo.lock, package-lock.json, go.mod)")
-        pkgs, findings, errors, notes = audit(lockfiles, transport, max(1, a.batch_size), go_public=a.go_public)
-        findings, allowed, expired = apply_allowlist(findings, allow, today)
-        notes += expired
     except AuditError as exc:
         errors.append(str(exc))
-        findings, allowed = [], []  # an incomplete run reports no partial "result"
+    if a.preview:
+        return preview(lockfiles, a.go_public, a.json, errors)
+    if not errors:
+        try:
+            transport = transport or UrllibTransport(a.osv_url)
+            pkgs, findings, errors, notes = audit(lockfiles, transport, max(1, a.batch_size), go_public=a.go_public)
+            findings, allowed, expired = apply_allowlist(findings, allow, today)
+            notes += expired
+        except AuditError as exc:
+            errors.append(str(exc))
+            findings, allowed = [], []
     if a.json:
         print(json.dumps({"lockfiles": [str(p) for p in lockfiles], "packages": len(pkgs),
                           "findings": [asdict(f) for f in findings],
