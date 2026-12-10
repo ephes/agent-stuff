@@ -34,20 +34,18 @@ vendored tree does not); other directories are searched recursively, skipping `n
   not selected and is not read. A `replace` by another module (`old [v] => new v`) checks the
   replacement under its own path and version (a replace naming another version of `old` has no
   effect); a replacement by a local directory (`=> ../lib`, Go's directory rule for every
-  system's path syntax) is local code and never sent. go.mod names no registry, so a module whose
-  path `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` matches (Go's path-prefix glob rule) is counted as
-  not checked and never sent. Go's own view is the boundary: a module Go fetches through
-  `proxy.golang.org` has a public path already. When `GOPROXY` (read as Go reads the list) does not
-  start with `https://proxy.golang.org` or holds an entry Go would refuse (a company proxy,
-  `direct`, `off`, a typo), no Go module is sent at all; all are counted as not checked. So are a
-  path Go could never download (`module.CheckPath`: e.g. no dot in the first element) and every
-  module of a go.mod under a `go.work` (in its directory or above, or `GOWORK` naming one; the
-  workspace's replacements are not read). With a `go` on `PATH` (Go 1.23+) the four variables come from `go env -json
-  -changed=false` in the caller's directory with the local toolchain (no download); a failure or a
-  missing variable is an error (exit 2). Without one they come from the environment, else the `go
-  env -w` file (`GOENV` or `~/Library/Application Support/go/env`; an empty value there counts),
-  else Go's defaults; that file
-  existing but unreadable or not a regular file is an error.
+  system's path syntax) is local code and never sent.
+- Which Go modules may be sent, Go itself says: lock-audit runs `go -C <module dir> env -json
+  -changed=false GOPRIVATE GONOPROXY GONOSUMDB GOPROXY GOWORK` (Go 1.23+, local toolchain, no
+  download), so the module directory sees exactly what a build there sees (environment, `go env -w`
+  file, `$GOROOT/go.env`, an enclosing `go.work`). A module whose path one of the three pattern
+  lists matches (a port of Go's `path.Match` prefix rule), or that Go could never download
+  (`module.CheckPath`: e.g. no dot in the first element), is counted as not checked and never
+  sent. Every requirement of the go.mod is withheld that way when there is no `go` on `PATH`, when
+  `GOPROXY` is not Go's default `https://proxy.golang.org,direct` (or `https://proxy.golang.org`),
+  or when a workspace is active (`GOWORK`: its replacements are not read). The boundary is Go's
+  own: with the default proxy Go asks `proxy.golang.org` for every such module, so its path is
+  public already. A failing `go env` or a missing variable is an error (exit 2).
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;
   OSV answers them like the bare form). The Go standard library and the `toolchain` line are not

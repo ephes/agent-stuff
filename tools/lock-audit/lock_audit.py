@@ -21,7 +21,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tomllib
@@ -314,9 +313,8 @@ def go_string(tok: str, where: str) -> str:
 
 
 def go_module(tok: str, where: str) -> str:
-    path = go_string(tok, where)
-    if not GO_MODULE.fullmatch(path) or path.startswith(("/", "-")) \
-            or any(e in ("", ".", "..") for e in path.split("/")):
+    path = go_string(tok, where)  # whether Go could download it is go_downloadable's question
+    if not GO_MODULE.fullmatch(path):
         raise AuditError(f"{where}: {path!r} is no module path")
     return path
 
@@ -510,31 +508,6 @@ def go_private(module: str, patterns: list[str]) -> bool:
     return False
 
 
-GO_PRIVATE_VARS = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB")
-GO_DEFAULT_PROXY = "https://proxy.golang.org,direct"
-
-
-def go_public_origin(goproxy: str) -> bool:
-    """Whether Go fetches a module that no private pattern matches through Google's public proxy
-    first; only then is its path public already. The list is read as Go's proxyList reads it
-    (entries trimmed, empty ones skipped, nothing after ``off`` or ``direct``, a bare host gets
-    ``https://``); an entry Go would refuse makes the whole list unusable: False."""
-    entries: list[str] = []
-    for raw in re.split(r"[,|]", goproxy):
-        url = raw.strip()
-        if not url:
-            continue
-        if url in ("off", "direct"):
-            entries.append(url)
-            break
-        if any(c in url for c in ".:/") and ":/" not in url and not url.startswith(("/", "\\")):
-            url = "https://" + url
-        if not re.fullmatch(r"(?:https?|file)://[!-~]+", url):
-            return False
-        entries.append(url)
-    return bool(entries) and entries[0].rstrip("/") == "https://proxy.golang.org"
-
-
 GO_RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])")
 
 
@@ -557,88 +530,44 @@ def go_downloadable(path: str) -> bool:
     return True
 
 
-def go_workspace(gomod: Path) -> bool:
-    """Whether a go.work can change how Go resolves this module's requirements: ``GOWORK`` names a
-    file, or (``GOWORK`` empty) a go.work lies in the module's directory or above it."""
-    gowork = os.environ.get("GOWORK", "")
-    if gowork == "off":
-        return False
-    if gowork:
-        return True
-    return any((d / "go.work").exists() for d in Path(os.path.abspath(gomod)).parents)
+GO_VARS = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOWORK")
+# Go's default and its bare form: only then does Go fetch every module no private pattern matches
+# from Google's public proxy, so that its path is public already. Any other value withholds all.
+GO_PUBLIC_PROXIES = ("https://proxy.golang.org,direct", "https://proxy.golang.org")
 
 
-def go_env_file() -> Path | None:
-    """The file ``go env -w`` writes (``GOENV``, else os.UserConfigDir()/go/env)."""
-    goenv = os.environ.get("GOENV", "")
-    if goenv == "off":
-        return None
-    if goenv:
-        return Path(goenv)
-    if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/go/env"
-    if os.name == "nt":
-        return Path(os.environ["APPDATA"]) / "go/env" if os.environ.get("APPDATA") else None
-    xdg = os.environ.get("XDG_CONFIG_HOME", "")
-    return (Path(xdg) if os.path.isabs(xdg) else Path.home() / ".config") / "go/env"
-
-
-def go_private_patterns(go_bin: str | None = None) -> str:
-    """The modules not to send, as comma-joined Go path patterns: GOPRIVATE, GONOPROXY and
-    GONOSUMDB, or ``*`` (every module) when ``GOPROXY`` does not start with proxy.golang.org. A
-    module Go fetches through the public proxy has a public path already, so Go's own view is the
-    boundary. With a
-    ``go`` on PATH it answers (``go env -json -changed=false``, Go 1.23+, in the caller's directory
-    with the local toolchain, every variable required; any failure is an error). Without one: the
-    environment, else the ``go env -w`` file (an empty value there counts), else Go's default."""
-    names = GO_PRIVATE_VARS + ("GOPROXY",)
+def go_config(moddir: Path, go_bin: str | None = None) -> str | None:
+    """The patterns of the modules not to send (``GOPRIVATE``, ``GONOPROXY``, ``GONOSUMDB``,
+    comma-joined), or None when no module of this go.mod may be sent: no ``go`` on PATH, a
+    ``GOPROXY`` other than the default, or a workspace (``GOWORK``; its replacements are not read).
+    Go itself answers, from the module's directory as a build there sees it (``go -C <dir> env
+    -json -changed=false``, Go 1.23+, local toolchain); a failure or a missing variable is an error."""
     go_bin = go_bin if go_bin is not None else shutil.which("go")
-    if go_bin:
-        try:
-            r = subprocess.run([go_bin, "env", "-json", "-changed=false", *names], capture_output=True,
-                               timeout=60, env=dict(os.environ, GOTOOLCHAIN="local"), check=False)
-            data = json.loads(r.stdout) if r.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError, ValueError):
-            data = None
-        if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in names):
-            raise AuditError(f"`{go_bin} env -json -changed=false` failed (Go 1.23+ needed): GOPRIVATE unknown")
-        values = data
-    else:
-        saved: dict[str, str] = {}
-        path = go_env_file()
-        if path is not None:
-            try:
-                is_file = stat.S_ISREG(path.stat().st_mode)
-                text = path.read_bytes().decode(errors="surrogateescape") if is_file else None
-            except FileNotFoundError:
-                text = ""
-            except OSError as exc:
-                raise AuditError(f"go env file {path}: {exc}") from None
-            if text is None:
-                raise AuditError(f"go env file {path}: not a regular file")
-            for line in text.split("\n"):
-                key, sep, val = line.partition("=")
-                if sep and key in names:
-                    saved[key] = val
-        defaults = {k: "" for k in GO_PRIVATE_VARS} | {"GOPROXY": GO_DEFAULT_PROXY}
-        values = {k: os.environ.get(k) or saved.get(k, defaults[k]) for k in names}
-    if not go_public_origin(values["GOPROXY"]):
-        return "*"
-    return ",".join(values[k] for k in GO_PRIVATE_VARS)
+    if not go_bin:
+        return None
+    try:
+        r = subprocess.run([go_bin, "-C", str(moddir), "env", "-json", "-changed=false", *GO_VARS],
+                           capture_output=True, timeout=60, env=dict(os.environ, GOTOOLCHAIN="local"), check=False)
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in GO_VARS):
+        raise AuditError(f"`{go_bin} -C {moddir} env -json -changed=false` failed (Go 1.23+ needed)")
+    if data["GOPROXY"] not in GO_PUBLIC_PROXIES or data["GOWORK"] not in ("", "off"):
+        return None
+    return ",".join(data[k] for k in GO_VARS[:3])
 
 
-def parse_gomod(text: str, label: str, goprivate: str | None = None, workspace: bool = False) -> list[Package]:
+def parse_gomod(text: str, label: str, goprivate: str | None = "") -> list[Package]:
     """The ``require`` lines of a go.mod (``// indirect``: group ``indirect``, else ``main``) with
     ``replace`` applied: a replacement by another module is checked under that module's path and
-    version, one by a local directory is local code and never sent. A module that ``GOPRIVATE``,
-    ``GONOPROXY`` or ``GONOSUMDB`` matches, one Go could not download (``go_downloadable``), and
-    every module under a go.work (``workspace``: its replacements are not read) is counted as not
-    checked and never sent. go.mod (Go 1.17+, tidy) lists
-    every module that provides a package to the build; ``go.sum`` also holds versions that are not
-    selected and is not read. Versions are canonicalized as Go does (``v1.2`` is ``v1.2.0``)."""
-    if goprivate is None:
-        goprivate = go_private_patterns()
-    private = goprivate.split(",")  # as Go reads them: no trimming
+    version, one by a local directory is local code and never sent. A module that a ``goprivate``
+    pattern matches (``go_config``) or that Go could not download (``go_downloadable``) is counted
+    as not checked and never sent; ``goprivate=None`` withholds every requirement, before any
+    replacement. go.mod (Go 1.17+, tidy) lists every module that provides a package to the build;
+    ``go.sum`` also holds versions that are not selected and is not read. Versions are canonicalized
+    as Go does (``v1.2`` is ``v1.2.0``)."""
+    private = (goprivate or "").split(",")  # as Go reads them: no trimming
     requires: list[tuple[str, str, str]] = []
     replaces: dict[tuple[str, str | None], tuple[str, str | None]] = {}
     block: str | None = None
@@ -695,6 +624,8 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None, workspace: 
             replaces[source] = target
     if block is not None:
         raise AuditError(f"`{block} (` block is not closed")
+    if goprivate is None:
+        return [Package(label, "Go", module, version, PRIVATE) for module, version, _ in requires]
     out = []
     for module, version, group in requires:
         target = replaces.get((module, version)) or replaces.get((module, None))
@@ -702,7 +633,7 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None, workspace: 
             module, version = target
             if version is None:
                 continue  # a local directory: local code, no registry module
-        withheld = workspace or not go_downloadable(module) or go_private(module, private)
+        withheld = not go_downloadable(module) or go_private(module, private)
         out.append(Package(label, "Go", module, version, PRIVATE if withheld else group))
     return out
 
@@ -714,7 +645,7 @@ def read_packages(path: Path, label: str) -> list[Package]:
     try:
         text = path.read_bytes().decode()  # no newline translation: Go keeps a bare CR inside a comment
         if path.name == "go.mod":
-            return parse_gomod(text, label, workspace=go_workspace(path))
+            return parse_gomod(text, label, go_config(path.parent))
         return PARSERS[path.name](text, label)
     except (AuditError, OSError, ValueError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError) as exc:
         raise AuditError(f"{label}: cannot read the lockfile: {exc}") from None
