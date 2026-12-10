@@ -60,13 +60,14 @@ class LiveTest(unittest.TestCase):
 
     def fake(self, reply=None, *, sleep=0, launcher=False, mode="reply"):
         """A ``codex`` that answers ``account/rateLimits/read`` with ``reply``. ``mode``:
-        ``reply``; ``exit`` (ends without a reply); ``silent`` (reads on, never answers).
+        ``reply``; ``exit`` (ends without a reply); ``silent`` (never answers, sleeps a minute).
         ``launcher``: like the npm ``codex``, a wrapper whose child shares its pipes."""
         script = self.tmp / ("codex-inner" if launcher else "codex")
         script.write_text(f"""#!{sys.executable}
 import json, os, sys, time
 with open({str(self.seen)!r}, "w") as handle:
-    json.dump({{"argv": sys.argv[1:], "codex_home": os.environ.get("CODEX_HOME"), "pid": os.getpid()}}, handle)
+    json.dump({{"argv": sys.argv[1:], "codex_home": os.environ.get("CODEX_HOME"), "pid": os.getpid(),
+               "env": sorted(os.environ)}}, handle)
 reply = json.loads({json.dumps(json.dumps(reply))})
 for line in sys.stdin:
     message = json.loads(line)
@@ -78,7 +79,7 @@ for line in sys.stdin:
         if {mode!r} == "exit":
             sys.exit(0)
         if {mode!r} == "silent":
-            continue
+            time.sleep(60)  # holds on past a closed stdin: only a kill ends it early
         time.sleep({sleep})
         print(json.dumps({{"id": 2, **reply}}), flush=True)
 """)
@@ -114,6 +115,50 @@ for line in sys.stdin:
         seen = json.loads(self.seen.read_text())
         self.assertEqual(seen["argv"], ["app-server"])
         self.assertEqual(seen["codex_home"], str(self.home))
+
+    def test_only_allowlisted_variables_reach_codex(self):
+        env = self.env(self.fake(limits(10)), HOME=str(self.tmp), NODE_OPTIONS="--require /x.js",
+                       OPENAI_BASE_URL="http://example.invalid", CODEX_HOME="/elsewhere", LANG="C")
+        self.check(env)
+        seen = json.loads(self.seen.read_text())
+        self.assertEqual(seen["codex_home"], str(self.home))
+        self.assertIn("HOME", seen["env"])
+        self.assertIn("LANG", seen["env"])
+        for name in ("NODE_OPTIONS", "OPENAI_BASE_URL", guard.BIN_ENV):
+            self.assertNotIn(name, seen["env"])
+
+    def test_bare_binary_name_is_looked_up_on_path(self):
+        binary = self.fake(limits(100))
+        status = self.check({"PATH": str(self.tmp), guard.BIN_ENV: binary.name})
+        self.assertEqual(status.source, guard.SOURCE_LIVE)
+
+    def test_expiry_is_judged_when_the_reply_is_in_hand(self):
+        # The window is full but resets while the probe waits for its (slow) reply.
+        status = guard.check(home=self.home, env=self.env(self.fake(limits(100, resets=int(time.time()) + 2), sleep=3)))
+        self.assertEqual(status.source, guard.SOURCE_LIVE)
+        self.assertFalse(status.blocked, status.message)
+
+    def test_unrepresentable_unstarted_window_falls_back(self):
+        self.write_sessions(100)
+        reply = limits(0, resets=None, minutes=10 ** 400)
+        status = self.check(self.env(self.fake(reply)))
+        self.assertTrue(status.blocked)
+        self.assertEqual(status.source, guard.SOURCE_SESSIONS)
+        self.assertIn("no usable rate-limit windows", status.live_error)
+
+    def test_terminated_guard_stops_the_codex_group(self):
+        env = {"CODEX_HOME": str(self.home), "HOME": str(self.tmp),
+               **self.env(self.fake(mode="silent", launcher=True))}
+        proc = subprocess.Popen([sys.executable, str(GUARD_BIN)], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 8
+        while not self.seen.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.seen.exists(), "fake codex never started")
+        time.sleep(0.2)
+        proc.terminate()
+        self.assertEqual(proc.wait(timeout=10), -15)
+        self.assertTrue(stopped(json.loads(self.seen.read_text())["pid"]), "codex survived the guard")
 
     def test_open_live_window_allows_although_old_sessions_say_100(self):
         self.write_sessions(100)

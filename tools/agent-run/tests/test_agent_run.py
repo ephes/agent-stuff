@@ -432,10 +432,10 @@ class RunTests(Base):
             resets = int(time.time()) + 3600
             fake = tmp / "codex"
             fake.write_text(
-                f"#!{sys.executable}\nimport json, os, sys\n"
+                f"#!{sys.executable}\nimport json, sys\n"
                 "for line in sys.stdin:\n"
                 "    if json.loads(line).get('id') == 2:\n"
-                "        reply = json.loads(os.environ['FAKE_REPLY'])\n"
+                f"        reply = json.loads(open({str(tmp / 'reply.json')!r}).read())\n"
                 "        print(json.dumps(dict(id=2, **reply)), flush=True)\n")
             fake.chmod(0o755)
             sessions = tmp / "sessions"
@@ -448,8 +448,9 @@ class RunTests(Base):
                 "usedPercent": 100, "windowDurationMins": 10080, "resetsAt": resets}}}}
             refused = {"error": {"message": "not logged in"}}
             for reply, label in ((live, "weekly"), (refused, "5-hour")):
+                (tmp / "reply.json").write_text(json.dumps(reply))
                 env = {"PATH": "", "HOME": str(tmp), "CODEX_HOME": str(tmp),
-                       "CODEX_QUOTA_CODEX_BIN": str(fake), "FAKE_REPLY": json.dumps(reply)}
+                       "CODEX_QUOTA_CODEX_BIN": str(fake)}
                 r = subprocess.run([sys.executable, str(guard), "--quiet"], env=env, check=False,
                                    capture_output=True, text=True, timeout=60)
                 self.assertEqual(3, r.returncode, r.stderr)
