@@ -358,7 +358,7 @@ release, handoff, ack, findings). Dry run by default. Rules (plan § 4 Phase 3 s
 `--apply` (coordinator token from `~/.config/work/env`, `--env-file`) refuses while any case is
 UNRESOLVED or an old run process (`run.sh`, `atlas-run.sh`, `feeder/autoround/automerge.sh`,
 `codex exec`) is alive on any of `--hosts` (default `studio,atlas`; an unreadable host counts as
-busy). It reads the fallback item, sets the flag `cutover_at` (kept on a second run; a token
+busy). It reads the fallback item, sets the flag `cutover_at` (a second run keeps an active one and replaces an expired one; a token
 without coordinator scope stops here), imports through `POST /api/runs/import` (work-ledger
 `docs/runs-api.md`; parents before clerks; the attempt id is `uuid5(name)`, so the import is
 idempotent by name), uploads every open handoff's bundle, downloads it again, proves it by a fetch
