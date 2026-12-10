@@ -8,7 +8,8 @@
   says (`go env -json -changed=false` in the module directory, Go 1.23+): a module `GOPRIVATE`,
   `GONOPROXY` or `GONOSUMDB` matches (Go's `path.Match` ported) or that Go could not download is
   counted as not checked; every requirement is, without `go` on PATH, with a `GOPROXY` other than
-  the default, under a `go.work`, or with `GOFLAGS` naming `-modfile` or `-overlay`. The fix of a Go advisory is picked by SemVer precedence
+  the default, under a `go.work`, with `GOFLAGS` naming `-modfile` or `-overlay`, or with a
+  `vendor/modules.txt`. The fix of a Go advisory is picked by SemVer precedence
   (pseudo-versions are pre-releases); the other comparison ignores a `v` prefix and build
   metadata. A malformed go.mod (also an invalid version) or a failing `go env` is an error (exit
   2). An error of a lockfile parser now names the lockfile. Before, Go advisories (recorder,

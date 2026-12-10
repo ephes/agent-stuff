@@ -44,11 +44,14 @@ vendored tree does not); other directories are searched recursively, skipping `n
   sent. Every requirement of the go.mod is withheld that way when there is no `go` on `PATH`, when
   `GOPROXY` is not Go's default `https://proxy.golang.org,direct` (or `https://proxy.golang.org`),
   when a workspace is active (`GOWORK`: its replacements are not read), or when `GOFLAGS` names
-  `-modfile` or `-overlay` (Go would read another manifest). Go is started in the module directory,
-  once by the path as given and once by its resolved path (a symlinked directory may sit in another
-  workspace). The boundary is Go's
+  `-modfile` or `-overlay` (Go would read another manifest), or when `vendor/modules.txt` exists
+  (Go may build from `vendor/`). Go is started in the module directory, once by the path as given
+  (from the caller's logical directory) and once by its resolved path (a symlinked directory may
+  sit in another workspace). The boundary is Go's
   own: with the default proxy Go asks `proxy.golang.org` for every such module, so its path is
-  public already. A failing `go env` or a missing variable is an error (exit 2).
+  public already. This is Go's own privacy contract: a private module must be named in
+  `GOPRIVATE` (or `GONOPROXY`/`GONOSUMDB`), else Go itself asks the public proxy and checksum
+  database about it. A failing `go env` or a missing variable is an error (exit 2).
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;
   OSV answers them like the bare form). The Go standard library and the `toolchain` line are not
