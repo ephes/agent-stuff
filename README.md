@@ -68,8 +68,10 @@ workflow runs:
 
 `.github/scripts/check_skill_inventory.py` (stdlib, local only; its tests:
 `python3 -m unittest discover -s .github/scripts/tests -t .github/scripts`)
-fails when a directory with a `SKILL.md` is missing from the skill inventory
-table above or from its agent's `skills/` block in the repo structure below,
+fails when a directory with a `SKILL.md` has no row for its agent in the
+skill inventory table above (the Agent column names the agent, or the Purpose
+column names the shared copy as `<agent>/skills/`), is missing from its
+agent's `skills/` block in the repo structure below,
 or when that block lists a skill directory that does not exist.
 
 Before a push the test budget decides what runs

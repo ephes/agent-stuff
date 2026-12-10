@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Check that README.md lists every skill directory of this repository.
 
-Every `<agent>/skills/<name>/SKILL.md` must appear twice in README.md: as a
-backticked name in the second column of the "Skill inventory" table, and as
-`<name>/` under `<agent>/skills/` in the "Repo structure" tree. A tree entry
+Every `<agent>/skills/<name>/SKILL.md` must appear twice in README.md: in a
+row of the "Skill inventory" table that names it (backticked, second column)
+for that agent (the Agent column names it, e.g. `Codex, Claude` for `codex/`
+and `claude/`, or the Purpose column names the shared copy as
+`<agent>/skills/`), and as `<name>/` under `<agent>/skills/` in the
+"Repo structure" tree. A tree entry
 under some `skills/` block without a `SKILL.md` behind it is reported too.
 Stdlib only; run from anywhere.
 """
@@ -25,14 +28,26 @@ def section(text, heading):
     return lines[start:end]
 
 
-def table_names(lines):
-    """Backticked names in the second column of the markdown table rows."""
-    names = set()
+AGENT_LABELS = {"codex": "Codex", "claude": "Claude", "pi": "Pi"}
+
+
+def table_rows(lines):
+    """(agents, names, purpose) per markdown table row: Agent column labels,
+    backticked names of the Skill column, the rest of the row as text."""
+    rows = []
     for line in lines:
         cells = line.split("|")
         if len(cells) >= 4 and line.lstrip().startswith("|"):
-            names.update(re.findall(r"`([^`]+)`", cells[2]))
-    return names
+            agents = {a.strip() for a in cells[1].split(",")}
+            rows.append((agents, set(re.findall(r"`([^`]+)`", cells[2])), "|".join(cells[3:])))
+    return rows
+
+
+def listed_for(rows, agent, name):
+    """Whether a row lists skill `name` for the directory of `agent`."""
+    label = AGENT_LABELS.get(agent, agent)
+    return any(name in names and (label in agents or f"`{agent}/skills/`" in purpose)
+               for agents, names, purpose in rows)
 
 
 def tree_dirs(lines):
@@ -72,7 +87,7 @@ def problems(root):
         out.append("README.md: no '## Repo structure' section")
     if out:
         return out
-    listed = table_names(inventory)
+    rows = table_rows(inventory)
     dirs = tree_dirs(structure)
     # The tree's root line is `agent-stuff/`; strip it so paths are repo-relative.
     rel = {d.split("/", 1)[1] for d in dirs if "/" in d.rstrip("/")}
@@ -80,8 +95,9 @@ def problems(root):
     if not skills:
         out.append("no */skills/*/SKILL.md files found")
     for skill in skills:
-        if skill.name not in listed:
-            out.append(f"{skill}: missing from the README skill inventory table")
+        if not listed_for(rows, skill.parts[0], skill.name):
+            out.append(f"{skill}: missing from the README skill inventory table "
+                       f"(no row for {AGENT_LABELS.get(skill.parts[0], skill.parts[0])})")
         if f"{skill.as_posix()}/" not in rel:
             out.append(f"{skill}: missing from the README repo structure tree")
     present = {f"{s.as_posix()}/" for s in skills}
