@@ -15,8 +15,9 @@ Arguments are lockfiles or directories. `package-lock.json` must be lockfileVers
 `"link": true` nor has a version, are errors (exit 2). In a directory that is the top of a git checkout only the
 tracked `uv.lock`, `Cargo.lock`, `package-lock.json` and `go.mod` files count (an untracked nested copy or a
 vendored tree does not); other directories are searched recursively, skipping `node_modules`,
-`.venv`, `target` and the like. A lockfile below a `vendor/` directory never counts, tracked or not
-(a vendored dependency's own manifest). `--exclude GLOB` (repeatable) leaves out matching paths.
+`.venv`, `target` and the like. When lockfiles are discovered in a directory given above it, one
+below a `vendor/` directory is skipped, tracked or not (a vendored dependency's own manifest); a
+lockfile or directory given explicitly is always read. `--exclude GLOB` (repeatable) leaves out matching paths.
 
 ## What it sends and reads
 

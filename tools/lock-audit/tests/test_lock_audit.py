@@ -237,6 +237,15 @@ class ParseTest(Base):
         self.assertLess(k("2.0rc1"), k("2.0"))
         self.assertLess(k("1.0"), k("1.0.post1"))
         self.assertLess(k("2.0+cu121"), k("2.0+cu124"))  # PEP 440 local versions keep their order
+        self.assertLess(k("2.0"), k("2.0+cu121"))
+        self.assertLess(k("2.0+cu121"), k("2.0.1"))
+        self.assertLess(k("1.0+abc.5"), k("1.0+abc.10"))
+        self.assertLess(k("1.0+abc"), k("1.0+5"))
+        v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "torch"}, "ranges": [
+            {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"},
+                                             {"introduced": "2.0+cu121"}, {"fixed": "2.1"}]}]}]}
+        torch = lock_audit.Package("l", "PyPI", "torch", "2.0+cu121", "main")
+        self.assertEqual("2.1", lock_audit.fixed_version(v, torch))
         self.assertEqual(k("1.0"), k("1.0.0"))
         v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "Foo_Bar"}, "ranges": [
             {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.3"},
@@ -473,10 +482,11 @@ class GoModTest(Base):
             \texample.com/c v1.0.0 // indirect;reason
             \texample.com/d v1.0.0 // indirect; via a
             \texample.com/e v1.0.0 //indirect
+            \texample.com/f v1.0.0 // indirect\u001c
             )
         """)
         self.assertEqual({"example.com/a": "indirect", "example.com/b": "main", "example.com/c": "main",
-                          "example.com/d": "indirect", "example.com/e": "indirect"},
+                          "example.com/d": "indirect", "example.com/e": "indirect", "example.com/f": "main"},
                          {p.name: p.group for p in lock_audit.parse_gomod(text, "g", send=True)})
 
     def test_vendored_lockfiles_are_skipped(self):
@@ -614,6 +624,10 @@ class GoModTest(Base):
                      "exclude example.com/dep/v2 v1.0.0\n",
                      "require example.com/a/* v1.0.0\n",
                      "require example.com/a v1.0.0 /* note */\n",
+                     "module (\n\texample.com/a v1\n)\n",
+                     "module (\n\texample.com/a\n\texample.com/b\n)\n",
+                     "module example.com/a\nmodule example.com/b\n",
+                     "module\n",
                      "require example.com/a/v2 v1.0.0\n",
                      "replace a/b => /abs/lib v1.0.0\n"):
             (self.tmp / "go" / "go.mod").write_text(body)
