@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Side-session notes: `scan --apply` and `report --apply` (the scheduled job on
+  Studio and atlas) also remove files older than 14 days from the Claude app's
+  side-session notes folder (`~/Library/Application Support/Claude/side-session-notes`,
+  which the app never cleans up), then the subdirectories left empty. The folder
+  is set by `--notes-dir` or `$WORKSPACE_GC_NOTES_DIR`, the age by
+  `--notes-max-age-days` (0 turns the sweep off). Dry runs count what would go;
+  the text report gets a `Side-session notes` section, the summary line the
+  count, and `latest.json` a `side_notes` object. Symlinks are never followed;
+  a refused run or one out of time leaves the notes for the next run.
+
 - Work-app mode for the coordination cutover (plan coord-state-work-app § 3.5): with
   `~/.config/coordination/source` = `workapp` (`WORKSPACE_GC_COORD_SOURCE` overrides) a Codex job
   clone counts as closed only when its work-app run is `cleanup=released`, a scout clone as finished

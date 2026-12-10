@@ -1560,6 +1560,7 @@ class Inventory:
     husks: list = field(default_factory=list)        # husks.Husk
     run: Run | None = None        # None: dry run
     incomplete: list[str] = field(default_factory=list)  # parts not scanned (time limit)
+    notes: object = None          # notes.NotesSweep (scan and report runs)
 
 
 def build(roots: list[str], sig: Signals, *, main_roots: list[str] | None = None,

@@ -24,6 +24,7 @@ from . import budget
 from . import empties
 from . import husks
 from . import inventory as inv_mod
+from . import notes as notes_mod
 from . import remove as rm_mod
 from . import report as rep
 from . import runlock
@@ -132,6 +133,16 @@ def _idle(p: argparse.ArgumentParser, default: float) -> None:
                         "%(default)s; 0 or less disables)")
 
 
+def _notes(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--notes-dir", default=None, metavar="DIR",
+                   help="the Claude app's side-session notes folder, emptied of old files "
+                        f"(default ${notes_mod.ENV_DIR} or {rep.short(notes_mod.DEFAULT_DIR)})")
+    p.add_argument("--notes-max-age-days", type=_finite, default=notes_mod.DEFAULT_MAX_AGE_DAYS,
+                   metavar="DAYS",
+                   help="--apply removes files in --notes-dir last modified longer ago than this, "
+                        "then the subdirectories left empty (default %(default)g; 0 disables)")
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="workspace-gc", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -139,6 +150,7 @@ def parser() -> argparse.ArgumentParser:
     scan = sub.add_parser("scan", help="inventory (default command)")
     _common(scan)
     _idle(scan, DEFAULT_MIN_IDLE)
+    _notes(scan)
     scan.add_argument("--json", action="store_true", help="print JSON instead of text")
     scan.add_argument("--apply", action="store_true",
                       help="remove class A checkouts, empty workspace directories and stale "
@@ -152,6 +164,7 @@ def parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("report", help="like scan, but written to files (the scheduled job)")
     _common(rp)
     _idle(rp, DEFAULT_MIN_IDLE)
+    _notes(rp)
     rp.add_argument("--out-dir", required=True)
     rp.add_argument("--apply", action="store_true",
                     help="remove like `scan --apply` and report what was removed "
@@ -190,6 +203,10 @@ def _clock(a) -> budget.RunClock:
     return a.clock
 
 
+def _notes_dir(a) -> str:
+    return os.path.expanduser(a.notes_dir or notes_mod.default_dir())
+
+
 def _build(a, sig, only=None):
     inv = inv_mod.build(_roots(a), sig, main_roots=_main_roots(a), keep=a.keep,
                          keep_file=a.keep_file, regenerable=_regenerable(a),
@@ -220,6 +237,10 @@ def _build(a, sig, only=None):
         inv.incomplete += ["empty workspace directories not scanned (run time limit)",
                            "workspace directories without a checkout not scanned "
                            "(run time limit)"]
+    if only is None:
+        # A dry count; --apply sweeps again at its end (_apply).
+        inv.notes = notes_mod.sweep(_notes_dir(a), a.notes_max_age_days, apply=False,
+                                    expired=_clock(a).expired)
     return inv
 
 
@@ -290,7 +311,30 @@ def _preview_prune(inv) -> None:
 
 
 def _apply(a, inv) -> inv_mod.Run:
-    """The one apply path, for `scan --apply` and `report --apply`: refuse if
+    """The one apply path, for `scan --apply` and `report --apply`: the
+    workspace cleanup below, then (unless refused or out of time) the old
+    files in the side-session notes folder. A notes file that could not be
+    removed counts as skipped."""
+    run = _apply_checkouts(a, inv)
+    if run.refused:
+        return run
+    if _clock(a).expired():
+        # Left for the next run; the report shows the dry count as not swept.
+        if inv.notes is not None and (inv.notes.files or inv.notes.dirs or inv.notes.stopped):
+            run.stopped = budget.TIME_LIMIT
+        return run
+    inv.notes = notes_mod.sweep(_notes_dir(a), a.notes_max_age_days, apply=True,
+                                expired=_clock(a).expired)
+    if inv.notes.stopped:
+        run.stopped = budget.TIME_LIMIT
+    for error in inv.notes.errors:
+        run.skipped += 1
+        run.outcomes.append({"path": inv.notes.path, "outcome": "skipped: " + error})
+    return run
+
+
+def _apply_checkouts(a, inv) -> inv_mod.Run:
+    """The workspace part of the apply path: refuse if
     an in-use source is incomplete; otherwise remove class A (each removal
     re-checked), prune stale worktree entries and remove empty workspace
     directories. Removed checkouts leave inv.checkouts; skipped ones stay in
@@ -394,6 +438,7 @@ def cmd_scan(a, sig, out) -> int:
                               "husks_removed": [{"path": h.path, "what": h.removed_what,
                                                  "kb": h.removed_kb}
                                                 for h in inv.husks if h.removed],
+                              "side_notes": inv.notes.to_dict() if inv.notes else None,
                               "stopped": run.stopped,
                               "summary": rep.summary_line(inv)}, indent=2) + "\n")
     else:
@@ -412,6 +457,9 @@ def cmd_scan(a, sig, out) -> int:
             if h.removed:
                 out.write(f"removed {h.removed_what} of workspace directory {rep.short(h.path)} "
                           f"({rep.human_kb(h.removed_kb)})\n")
+        line = rep.notes_removed_line(inv.notes)
+        if line:
+            out.write(line + "\n")
         out.write(f"{len(run.removed)} removed, {run.skipped} skipped, {len(gone)} empty "
                   f"director{'y' if len(gone) == 1 else 'ies'} removed; untouched: "
                   f"{sum(1 for c in inv.checkouts if c.cls != 'A')} checkouts in classes B/C/D\n")

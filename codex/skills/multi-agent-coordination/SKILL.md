@@ -447,6 +447,13 @@ add-on) and:
   coordinator investigates what a worker reports and never parks it.
 - **Hygiene**: commit messages without AI or tool mentions; docs and changelog
   in the same change.
+- **Results land in a repo**: reports, analyses, decisions and plans that
+  should last go into ops-meta `reviews/` (`rules/common.md`, "Durable
+  reports"). This holds for side sessions of the Claude app too (owner
+  2026-12-10): one is finished only when its results are committed and pushed there. Its
+  notes folder `~/Library/Application Support/Claude/side-session-notes/` is a
+  pass-through, never the place of a result: workspace-gc empties it of files
+  older than 14 days.
 - **Versions**: in repos with version chains, feature branches never bump the
   version or add a version header; entries go under "Unreleased", and the
   merge agent assigns the version above origin's latest.
