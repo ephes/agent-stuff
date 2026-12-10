@@ -88,6 +88,9 @@ DEFAULTS: dict[str, tuple[str, str]] = {
         "ops-deploy", "ops-library", "opsgate", "podcast", "voxhelm", "work-ledger")), "str"),
     # vault-migration holds the password migration (real user data, scout G 1209): never sent.
     "LOCK_AUDIT_EXCLUDE": ("*/vault-migration/*", "str"),
+    # 1: the go.mod files under LOCK_AUDIT_PATHS hold only public modules (the owner's repos), so
+    # lock-audit may send them (`--go-public`); go.mod names no registry. 0: counted, never sent.
+    "LOCK_AUDIT_GO_PUBLIC": ("1", "bool"),
     "LOCK_AUDIT_BIN": (str(Path(__file__).resolve().parents[1] / "lock-audit/bin/lock-audit"), "str"),
     "LOCK_AUDIT_ALLOWLIST": (str(Path(__file__).resolve().parents[1] / "lock-audit/allowlist.toml"), "str"),
     "LOCK_AUDIT_TIMEOUT_SEC": ("600", "float"),
@@ -1242,6 +1245,8 @@ def lock_audit_cmd(cfg: Config) -> list[str]:
         paths += sorted(glob.glob(os.path.expanduser(raw))) if any(c in raw for c in "*?[") else (
             [os.path.expanduser(raw)] if os.path.exists(os.path.expanduser(raw)) else [])
     cmd = [cfg.s("PYTHON_BIN"), cfg.s("LOCK_AUDIT_BIN"), "--json"]
+    if cfg.b("LOCK_AUDIT_GO_PUBLIC"):
+        cmd.append("--go-public")
     for pat in cfg.s("LOCK_AUDIT_EXCLUDE").split():
         cmd += ["--exclude", pat]
     allow = cfg.s("LOCK_AUDIT_ALLOWLIST")

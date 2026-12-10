@@ -256,6 +256,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `PROBLEMS_LOOKBACK_DAYS` | 7 | how far back a late report is still read |
 | `LOCK_AUDIT_INTERVAL_MIN` | 1440 | lock audit every so often; 0 disables |
 | `LOCK_AUDIT_PATHS` | `~/projects/` echoport fastdeploy graphyard homelab mailgun-relay nyxmon ops-control ops-deploy ops-library opsgate podcast voxhelm work-ledger | space-separated paths or globs for `lock-audit` |
+| `LOCK_AUDIT_GO_PUBLIC` | 1 | pass `--go-public`: the go.mod files under `LOCK_AUDIT_PATHS` hold only public modules (go.mod names no registry; 0: counted, never sent) |
 | `LOCK_AUDIT_EXCLUDE` | `*/vault-migration/*` | space-separated `--exclude` globs (the password migration is never sent) |
 | `LOCK_AUDIT_BIN`, `LOCK_AUDIT_ALLOWLIST` | `../lock-audit/bin/lock-audit`, `../lock-audit/allowlist.toml` | run with `PYTHON_BIN` |
 | `LOCK_AUDIT_TIMEOUT_SEC` | 600 | limit of one lock-audit run |
