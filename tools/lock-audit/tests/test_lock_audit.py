@@ -327,6 +327,13 @@ class AuditTest(Base):
                 self.assertIn("serde_json", data["errors"][0])
                 self.assertIn("repeated page token", data["errors"][0])
 
+    def test_invalid_page_token_is_an_api_error(self):
+        reply = {"results": [{"next_page_token": ["invalid"]}]}
+        with patch.object(self.osv, "post", side_effect=[reply]):
+            rc, out, err = self.run_cli(self.tmp / "rs", "--json")
+        self.assertEqual(2, rc, err)
+        self.assertIn("invalid page token", json.loads(out)["errors"][0])
+
     def test_clean_is_zero(self):
         self.osv.index = {}
         rc, out, err = self.run_cli(self.tmp)

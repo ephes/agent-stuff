@@ -539,7 +539,8 @@ class UrllibTransport:
 
 def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, list[str]]:
     """Advisory ids per package from ``/v1/querybatch``, in blocks of ``batch_size``; a result with a
-    ``next_page_token`` is asked again with that token until it has no more."""
+    ``next_page_token`` is followed only if the nonempty token is a new string for that package version;
+    otherwise raise AuditError."""
     keys = sorted({(p.ecosystem, p.name, p.version) for p in pkgs})
     hits: dict[tuple[str, str, str], list[str]] = {}
     pending: list[tuple[tuple[str, str, str], str | None]] = [(k, None) for k in keys]
