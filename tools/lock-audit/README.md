@@ -32,7 +32,8 @@ eligible for an OSV query (`queryable`) and held back by the parser's privacy ru
 counts in each. JSON output contains `mode: "preview"`, the rows in `lockfiles` and any
 `errors`. Exit 0 means the preview completed. An empty selection or input error gives
 exit 2. A lockfile that fails to parse appears in the errors and other readable files
-still have rows. A supplied allowlist is validated locally.
+still have rows. A supplied allowlist is validated locally before file selection. An invalid allowlist gives
+exit 2 and no lockfile rows.
 
 ## What it sends and reads
 
