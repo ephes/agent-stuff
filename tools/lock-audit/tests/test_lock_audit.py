@@ -246,6 +246,16 @@ class PreviewTest(Base):
         self.assertEqual(report["lockfiles"], [])
         self.assertIn("no lockfile found", report["errors"][0])
 
+    def test_preview_invalid_allowlist_stops_before_file_selection(self):
+        allowlist = self.tmp / "invalid.toml"
+        allowlist.write_text("[[allow")
+        rc, out, err = self.run_cli("--preview", "--json", "--allowlist", allowlist, self.tmp / "py")
+        self.assertEqual((rc, err), (2, ""))
+        report = json.loads(out)
+        self.assertEqual(report["mode"], "preview")
+        self.assertEqual(report["lockfiles"], [])
+        self.assertIn(str(allowlist), report["errors"][0])
+
     def test_preview_bad_lockfile_keeps_readable_files(self):
         path = self.tmp / "py" / "uv.lock"
         path.write_bytes(b"\xff")
