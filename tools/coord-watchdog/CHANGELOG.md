@@ -5,8 +5,10 @@
 - Stopped heavy-slot waiters (scout J 1210, bundle 6): the work-app heartbeat sends `stopped=<n>`
   beside `waiting=<n>`, which no longer counts them (heavy-slot's `--status --json`), so a stopped
   waiter adds nothing to the work app's placement pressure. A waiter stopped for
-  `STOPPED_WAITER_MIN` (60) is the finding `stopped-waiter:<pid>` (`waiter-stopped`). The status is
-  read once per cycle for both.
+  `STOPPED_WAITER_MIN` (60) is the finding `stopped-waiter:<pid>` (`waiter-stopped`, naming the
+  host); each host reports its own, the secondary too while the primary is healthy. A status
+  without the list (unreadable, or `ps` gave heavy-slot no answer) opens nothing and closes nothing.
+  The status is read once per cycle for both.
 - Daily duties on `DAILY_HOST` (studio; scout G 1209, bundles 8 and 5), each reporting only what
   is new, without herdr popup: a summary of the harness problems in the finished runs' reports
   (`## Runner: harness problems`, read through the runs API with a cursor of attempts already read,
