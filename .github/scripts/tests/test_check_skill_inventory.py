@@ -72,14 +72,14 @@ class InventoryTests(unittest.TestCase):
 
     def test_row_of_another_agent_does_not_count(self):
         readme = README.replace("| Codex | `alpha` | first |",
-                                "| Claude | `alpha` | first |\n| Pi | `alpha` | `claude/skills/` named here |")
+                                "| Claude | `alpha` | first |\n| Pi | `alpha` | uses templates from `codex/skills/` |")
         root = self.make(readme, ["codex/skills/alpha", "codex/skills/beta", "claude/skills/beta"])
         self.assertEqual(["codex/skills/alpha: missing from the README skill inventory table (no row for Codex)"],
                          inv.problems(root))
 
     def test_shared_copy_named_in_purpose_counts(self):
         readme = README.replace("| Codex | `alpha` | first |",
-                                "| Claude | `alpha` | one copy under `codex/skills/` |")
+                                "| Claude | `alpha` | One shared copy under `codex/skills/` |")
         root = self.make(readme, ["codex/skills/alpha", "codex/skills/beta", "claude/skills/beta"])
         self.assertEqual([], inv.problems(root))
 
