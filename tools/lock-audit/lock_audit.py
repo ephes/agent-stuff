@@ -568,25 +568,35 @@ def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, 
 VERSION_PART = re.compile(r"\d+|[a-z]+")
 
 
+PEP440 = re.compile(r"""v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)
+    (?P<pre>[-_.]?(?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>[0-9]+)?)?
+    (?P<post>-(?P<post_n1>[0-9]+)|[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?)?
+    (?P<dev>[-_.]?dev[-_.]?(?P<dev_n>[0-9]+)?)?
+    (?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?""", re.VERBOSE | re.ASCII)
+LOW, HIGH = (0,), (2,)  # below and above every (1, value)
+
+
 def version_key(v: str) -> tuple:
-    """A comparison key good enough to pick the fix of PEP 440 and SemVer versions: numbers
-    compare as numbers, a pre-release tag sorts before the release it precedes, a ``+local`` part
-    sorts after its public version (PEP 440). Only PyPI uses it (``fix_key``)."""
-    v, _, local = v.lower().partition("+")  # PEP 440 local version: compared after the public one
-    main, _, pre = v.lstrip("v").partition("-")
-    m = re.match(r"^([\d.]+)(.*)$", main)
-    nums, rest = (m.group(1), m.group(2) + pre) if m else ("", main + pre)
-    nk = tuple(int(n) for n in nums.split(".") if n)
-    while nk and nk[-1] == 0:
-        nk = nk[:-1]
-    parts = tuple((0, int(t)) if t.isdigit() else (-1, t) for t in VERSION_PART.findall(rest)
-                  if t not in ("post",))
-    final = (1,) if not parts else (0,) + parts
-    if rest.startswith(("post", ".post")):
-        final = (2,) + parts
-    # local segments: numbers numerically and above letters, a longer local above its prefix
-    loc = tuple((1, int(t), "") if t.isdigit() else (0, 0, t) for t in re.split(r"[._-]", local) if t)
-    return (nk, final, loc)
+    """PEP 440 order for PyPI (``packaging``'s: dev < a < b < rc < release < post, a ``+local``
+    version after its public one; ``fix_key``). A version that is no PEP 440 version gets a rough
+    key (numbers as numbers) that sorts below every PEP 440 one."""
+    m = PEP440.fullmatch(v.strip().lower())
+    if not m:
+        return (0, tuple((0, int(t)) if t.isdigit() else (-1, t) for t in VERSION_PART.findall(v.lower())))
+    release = tuple(int(n) for n in m["release"].split("."))
+    while len(release) > 1 and release[-1] == 0:
+        release = release[:-1]
+    pre_l = m["pre_l"]
+    if pre_l is None:
+        pre = LOW if m["post"] is None and m["dev"] is not None else HIGH
+    else:
+        rank = 0 if pre_l in ("a", "alpha") else 1 if pre_l in ("b", "beta") else 2
+        pre = (1, rank, int(m["pre_n"] or 0))
+    post = LOW if m["post"] is None else (1, int(m["post_n1"] or m["post_n2"] or 0))
+    dev = HIGH if m["dev"] is None else (1, int(m["dev_n"] or 0))
+    local = LOW if m["local"] is None else (1, tuple((1, int(t), "") if t.isdigit() else (0, 0, t)
+                                                     for t in re.split(r"[-_.]", m["local"])))
+    return (1, (int(m["epoch"] or 0), release, pre, post, dev, local))
 
 
 def semver_key(v: str) -> tuple:

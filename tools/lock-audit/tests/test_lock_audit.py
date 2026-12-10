@@ -236,6 +236,12 @@ class ParseTest(Base):
         self.assertLess(k("1.0.0-rc.1"), k("1.0.0"))
         self.assertLess(k("2.0rc1"), k("2.0"))
         self.assertLess(k("1.0"), k("1.0.post1"))
+        order = ["1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0b1", "1.0rc1", "1.0", "1.0+local", "1.0.post1.dev1",
+                 "1.0.post1", "1.0.1", "1!0.1"]  # PEP 440, as packaging orders them
+        self.assertEqual(order, sorted(reversed(order), key=k))
+        v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "ranges": [
+            {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0a1"}]}]}]}
+        self.assertEqual("1.0a1", lock_audit.fixed_version(v, lock_audit.Package("l", "PyPI", "x", "1.0.dev1", "main")))
         self.assertLess(k("2.0+cu121"), k("2.0+cu124"))  # PEP 440 local versions keep their order
         self.assertLess(k("2.0"), k("2.0+cu121"))
         self.assertLess(k("2.0+cu121"), k("2.0.1"))
