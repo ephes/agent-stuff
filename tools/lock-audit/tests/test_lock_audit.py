@@ -19,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import lock_audit  # noqa: E402
 
+REAL_GO = shutil.which("go")  # before any test patches `which`
+
 UV_LOCK = textwrap.dedent("""\
     version = 1
     revision = 3
@@ -516,26 +518,42 @@ class GoModTest(Base):
 
     def test_private_patterns_from_go_itself(self):
         fake = self.tmp / "fakego"
-        fake.write_text("#!/bin/sh\n[ \"$1 $2 $GOTOOLCHAIN\" = \"env -json local\" ] || exit 3\n"
+        fake.write_text("#!/bin/sh\n[ \"$1 $2 $3 $GOTOOLCHAIN\" = \"env -json -changed=false local\" ] || exit 3\n"
                         "echo '{\"GOPRIVATE\": \"root.example\", \"GONOPROXY\": \"root.example\","
                         " \"GONOSUMDB\": \"x\"}'\n")
         fake.chmod(0o755)
         self.assertEqual("root.example,root.example,x", lock_audit.go_private_patterns(str(fake)))
+        for body in ("exit 1", "echo '{\"GOPRIVATE\": \"\", \"GONOPROXY\": \"\"}'", "echo '{}'"):
+            fake.write_text(f"#!/bin/sh\n{body}\n")  # a failure or a missing variable is an error
+            with self.assertRaises(lock_audit.AuditError, msg=body):
+                lock_audit.go_private_patterns(str(fake))
+        fake.write_text("#!/bin/sh\necho '{\"GOPRIVATE\": \"\", \"GONOPROXY\": \"\", \"GONOSUMDB\": \"\"}'\n")
+        envfile = self.tmp / "goenv"
+        envfile.write_bytes(b"GOPRIVATE=corp.example\n")
+        envfile.chmod(0)
+        self.addCleanup(envfile.chmod, 0o600)
+        with mock.patch.dict(os.environ, {"GOENV": str(envfile)}), self.assertRaises(lock_audit.AuditError):
+            lock_audit.go_private_patterns(str(fake))  # Go would skip the unreadable file
         fake.write_text("#!/bin/sh\nexit 1\n")
-        with self.assertRaises(lock_audit.AuditError):
-            lock_audit.go_private_patterns(str(fake))
         lock_audit.shutil.which.return_value = str(fake)  # a go that fails makes the go.mod unreadable
         rc, out, _ = self.run_cli(self.tmp / "go", "--json")
         self.assertEqual(2, rc)
         self.assertEqual([], [q for b in self.osv.batches for q in b])
 
-    @unittest.skipUnless(shutil.which("go"), "no go toolchain")
+    @unittest.skipUnless(REAL_GO, "no go toolchain")
     def test_private_patterns_from_the_real_go(self):
         envfile = self.tmp / "goenv"
         envfile.write_bytes(b"GOPRIVATE=corp.example\n")
         with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": ""}):
-            got = lock_audit.go_private_patterns(shutil.which("go"))
+            got = lock_audit.go_private_patterns(REAL_GO)
         self.assertTrue(lock_audit.go_private("corp.example/dep", got.split(",")), got)
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+        with mock.patch.dict(os.environ, {"GOENV": "goenv", "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "",
+                                          "GOFLAGS": "-changed"}):
+            got = lock_audit.go_private_patterns(REAL_GO)  # relative to the caller, all variables
+        self.assertEqual("corp.example,corp.example,corp.example", got)
 
     def test_bare_cr_stays_in_a_comment(self):
         (self.tmp / "go" / "go.mod").write_bytes(
@@ -610,7 +628,10 @@ class GoModTest(Base):
                      "require gopkg.in/yaml v3.0.1\n",
                      "replace a/b => example.com/dep v2.0.0\n",
                      "require a/b\u2028v1.0.0\n",
-                     "replace example.com/unused/v1 => ./local\n"):
+                     "replace example.com/unused/v1 => ./local\n",
+                     "require ../internal/lib v1.0.0\n",
+                     "require example.com/../lib v1.0.0\n",
+                     "replace a/b => /abs/lib v1.0.0\n"):
             (self.tmp / "go" / "go.mod").write_text(body)
             rc, out, _err = self.run_cli(self.tmp / "go", "--json")
             self.assertEqual(2, rc, body)
