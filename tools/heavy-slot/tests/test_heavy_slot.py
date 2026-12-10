@@ -914,36 +914,47 @@ class CapacityTest(Fixture):
         rc, out, err = self.finish(waiter)
         self.assertEqual((rc, out), (0, ""), err)
 
-    def test_exclusive_takes_every_slot_and_blocks_others(self):
+    def test_an_exclusive_run_takes_one_slot_and_the_others_go_on_beside_it(self):
+        # 2026-12-09 on studio: an exclusive request waited 95 minutes for one long command, and
+        # nobody else was admitted meanwhile. It now starts beside what runs and stops nobody.
         self.env["HEAVY_SLOTS"] = "3"
-        release = self.hold_releasable("slot-1.lock")
+        self.hold("slot-0.lock")  # an ordinary command that runs
         marker = self.tmp / "exclusive-running"
         exclusive = self.start("--exclusive", "--label", "loadtest", "--max-wait", "30", "--",
-                               "sh", "-c", f'touch "{marker}"; exec sleep 30')
-        self.assertTrue(self.wait_for(lambda: self.waiting(exclusive)))
-        self.assertFalse(marker.exists())
-        release()
+                               "sh", "-c", f'touch "{marker}"; echo "$HEAVY_SLOT_HELD"; exec sleep 30')
         self.assertTrue(self.wait_for(marker.exists))
         rc, out, _ = self.finish(self.start("--status", "--json"))
         snap = json.loads(out)
-        self.assertEqual(snap["held"], 3)
+        self.assertEqual(snap["held"], 2)
         self.assertTrue(snap["exclusive"].endswith(": loadtest [exclusive]"), snap)
-        rc, _, err = self.finish(self.start("--max-wait", "0.5", "--", "true"))
-        self.assertEqual(rc, hs.EX_TEMPFAIL, err)
+        rc, out, err = self.finish(self.start("--max-wait", "5", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"'))
+        self.assertEqual((rc, out), (0, "slot-2.lock\n"), err)
+        self.assertNotIn("waiting", err)
         exclusive.kill()
-        exclusive.communicate()
-        rc, out, err = self.finish(self.start("--max-wait", "5", "--", "echo", "ran"))
-        self.assertEqual((rc, out), (0, "ran\n"), err)
+        out, err = exclusive.communicate()
+        self.assertEqual(out, "slot-1.lock\n", err)
+        self.assertNotIn("waiting", err)
+        rc, out, _ = self.finish(self.start("--status", "--json"))
+        self.assertEqual((json.loads(out)["held"], json.loads(out)["exclusive"]), (1, None))
 
     def test_exclusive_runs_are_serialized(self):
-        self.env["HEAVY_SLOTS"] = "2"
+        self.env["HEAVY_SLOTS"] = "3"
+
+        def status():
+            return json.loads(self.finish(self.start("--status", "--json"))[1])
+
         first = self.start("--exclusive", "--", "sleep", "30")
-        self.assertTrue(self.wait_for(lambda: json.loads(self.finish(self.start("--status", "--json"))[1])["held"] == 2))
-        rc, _, err = self.finish(self.start("--exclusive", "--max-wait", "0.5", "--", "true"))
-        self.assertEqual(rc, hs.EX_TEMPFAIL, err)
-        self.assertIn("exclusive run, waiting", err)
+        self.assertTrue(self.wait_for(lambda: status()["exclusive"]))
+        marker = self.tmp / "second-running"
+        second = self.start("--exclusive", "--max-wait", "30", "--", "sh", "-c", f'touch "{marker}"; exec sleep 30')
+        self.assertTrue(self.wait_for(lambda: self.waiting(second)))
+        self.assertIn("exclusive run, waiting", self.seen_stderr)
+        self.assertTrue(self.wait_for(lambda: status()["waiting"] == 1))
+        self.assertEqual(status()["held"], 1)  # the one that waits holds no slot
+        self.assertFalse(marker.exists())
         first.kill()
         first.communicate()
+        self.assertTrue(self.wait_for(marker.exists))
 
     def test_exclusive_nested_call_reuses_the_outer_admission(self):
         self.env["HEAVY_SLOTS"] = "2"
@@ -962,31 +973,12 @@ class CapacityTest(Fixture):
         rc, out, err = self.finish(self.start(*cmd))
         self.assertEqual((rc, out), (0, "slot-1.lock\n"), err)
 
-    def test_ordinary_callers_defer_to_a_draining_exclusive_run(self):
+    def test_ordinary_callers_do_not_wait_for_an_exclusive_run(self):
         self.env["HEAVY_SLOTS"] = "2"
-        self.hold(hs.EXCLUSIVE)  # an exclusive caller that waits for the pool to drain
+        self.hold(hs.EXCLUSIVE)  # an exclusive run in progress
         rc, out, err = self.finish(self.start("--max-wait", "0.5", "--", "echo", "ran"))
-        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""))
-        self.assertIn("exclusive run, waiting", err)
-
-    def test_ordinary_caller_gives_a_slot_back_when_draining_starts_meanwhile(self):
-        self.env["HEAVY_SLOTS"] = "2"
-        self.dir.mkdir()
-        real = hs.try_acquire
-
-        def exclusive_starts_right_after(paths):
-            got = real(paths)
-            self.hold(hs.EXCLUSIVE)
-            return got
-
-        with (
-            mock.patch.dict(os.environ, self.env, clear=True),
-            mock.patch.object(hs, "try_acquire", side_effect=exclusive_starts_right_after),
-        ):
-            mine = []
-            self.assertEqual(hs.take(hs.slot_paths(self.dir, 2), self.dir, False, 0, mine), "exclusive")
-        self.assertEqual(mine, [])
-        self.assertFalse(hs.is_held(self.dir / "slot-0.lock"))
+        self.assertEqual((rc, out), (0, "ran\n"), err)
+        self.assertNotIn("waiting", err)
 
     def test_nested_exclusive_is_refused_inside_any_admission_of_the_pool(self):
         self.env["HEAVY_SLOTS"] = "2"
@@ -1004,19 +996,6 @@ class CapacityTest(Fixture):
                 *outer, "--", sys.executable, "-c", closer, sys.executable, str(BIN), "--exclusive",
                 "--max-wait", "0.5", "--", "true"))
             self.assertEqual(rc, hs.EX_USAGE, err)
-
-    def test_draining_probe_follows_the_name_and_fails_open(self):
-        self.dir.mkdir()
-        self.assertFalse(hs.draining(self.dir))
-        old = self.hold(hs.EXCLUSIVE)
-        self.assertTrue(hs.draining(self.dir))
-        (self.dir / hs.EXCLUSIVE).rename(self.dir / "old.lock")  # replaced: the old holder no longer counts
-        self.assertFalse(hs.draining(self.dir))
-        self.hold(hs.EXCLUSIVE)
-        self.assertTrue(hs.draining(self.dir))
-        self.assertTrue(old)
-        with mock.patch.object(hs, "slot_state", side_effect=OSError(5, "I/O error")):
-            self.assertFalse(hs.draining(self.dir))
 
     def test_unguarded_fallback_while_waiting_leaves_no_waiter_entry(self):
         self.hold()
@@ -1107,8 +1086,9 @@ class CapacityTest(Fixture):
             self.hold("slot-1.lock")
             self.assertEqual(hs.take(paths, self.dir, False, 0, []), "slots")
             mine = []
-            self.assertEqual(hs.take(paths, self.dir, True, 0, mine), "slots")  # has the exclusive lock, waits
-            hs.release(mine)
+            self.assertEqual(hs.take(paths, self.dir, True, 0, mine), "slots")
+            # who waits holds nothing: an exclusive caller gave the exclusive lock back
+            self.assertEqual((mine, hs.is_held(self.dir / hs.EXCLUSIVE)), ([], False))
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(hs, "load1", return_value=50.0):
             fresh = self.tmp / "other"
             fresh.mkdir()
@@ -1116,6 +1096,10 @@ class CapacityTest(Fixture):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.addCleanup(os.close, fd)
             self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 10, []), "load")
+            # the gate holds an exclusive caller back too, and it gives the exclusive lock back
+            mine = []
+            self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, True, 10, mine), "load")
+            self.assertEqual((mine, hs.is_held(fresh / hs.EXCLUSIVE)), ([], False))
             # pool idle behind a closed gate, but the one eligible slot goes to another caller first
             with mock.patch.object(hs, "any_held", return_value=False), \
                     mock.patch.object(hs, "try_acquire", return_value=None) as attempt:
@@ -1125,11 +1109,16 @@ class CapacityTest(Fixture):
             self.assertIsNone(hs.take(hs.slot_paths(fresh, 2), fresh, False, 100, mine))
             self.assertEqual(len(mine), 1)
             hs.release(mine)
+            self.assertIsNone(hs.take(hs.slot_paths(fresh, 2), fresh, True, 100, mine))
+            self.assertEqual([path.name for _, path in mine], [hs.EXCLUSIVE, "slot-0.lock"])
+            hs.release(mine)
             ex = os.open(fresh / hs.EXCLUSIVE, os.O_RDWR | os.O_CREAT, 0o644)
             fcntl.flock(ex, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.addCleanup(os.close, ex)
-            self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 100, []), "exclusive")
-            self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, True, 100, []), "exclusive")
+            self.assertIsNone(hs.take(hs.slot_paths(fresh, 2), fresh, False, 100, mine))  # beside an exclusive run
+            hs.release(mine)
+            self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, True, 100, mine), "exclusive")
+            self.assertEqual(mine, [])
 
     def test_waiters_count_when_ps_is_unavailable(self):
         entry = (self.dir / hs.WAITING / f"{os.getpid()}-1.wait")
@@ -1151,10 +1140,10 @@ class CapacityTest(Fixture):
         entry.unlink()
         self.assertEqual(hs.queue(self.dir), ([], []))
 
-    def test_exclusive_with_an_unusable_slot_runs_unguarded(self):
+    def test_exclusive_with_an_unusable_exclusive_lock_runs_unguarded(self):
         self.env["HEAVY_SLOTS"] = "2"
         self.dir.mkdir()
-        (self.dir / "slot-1.lock").symlink_to(self.tmp / "elsewhere")
+        (self.dir / hs.EXCLUSIVE).symlink_to(self.tmp / "elsewhere")
         rc, out, err = self.finish(self.start("--exclusive", "--max-wait", "5", "--", "sh", "-c",
                                               'echo "$HEAVY_SLOT_HELD"'))
         self.assertEqual((rc, out), (0, "none\n"), err)
@@ -1166,20 +1155,21 @@ class CapacityTest(Fixture):
         self.env["HEAVY_SLOTS"] = "2"
         real = hs.try_acquire
 
-        def no_descriptor_for_slot_1(paths):
-            if paths[0].name == "slot-1.lock":
+        def no_descriptor_for_the_slot(paths):
+            if paths[0].name == "slot-0.lock":
                 raise OSError(24, "Too many open files")
             return real(paths)
 
         with (
             mock.patch.dict(os.environ, self.env, clear=True),
-            mock.patch.object(hs, "try_acquire", side_effect=no_descriptor_for_slot_1),
+            mock.patch.object(hs, "try_acquire", side_effect=no_descriptor_for_the_slot),
             mock.patch.object(hs, "become", return_value=0) as become,
         ):
             self.assertEqual(hs.main(["--exclusive", "--", "true"]), 0)
         self.assertEqual(become.call_args.args[1], hs.UNGUARDED)
         rc, out, _ = self.finish(self.start("--status", "--json"))
-        self.assertEqual(json.loads(out)["held"], 0)
+        # the exclusive lock it had taken first is given back too
+        self.assertEqual((json.loads(out)["held"], json.loads(out)["exclusive"]), (0, None))
 
     def test_status_never_removes_a_draft_waiter_entry(self):
         (self.dir / hs.WAITING).mkdir(parents=True)
@@ -1310,59 +1300,27 @@ class FollowConfigTest(Fixture):
         rc, out, err = self.finish(self.start("--status", "--json"), timeout=15)
         self.assertEqual((rc, json.loads(out)["slots"]), (0, hs.DEFAULT_SLOTS), err)
 
-    def test_an_exclusive_waiter_takes_every_slot_of_a_raised_count(self):
+    def test_an_exclusive_waiter_takes_a_slot_of_a_raised_count(self):
         self.config("slots = 1\nmax_load = 0\n")
-        release = self.hold_releasable()
+        self.hold()
         marker = self.tmp / "exclusive-running"
         exclusive = self.start("--exclusive", "--max-wait", "30", "--", "sh", "-c", f'touch "{marker}"; exec sleep 30')
         self.assertTrue(self.wait_for(lambda: self.waiting(exclusive)))
         self.config("slots = 2\nmax_load = 0\n")
-        time.sleep(2.5)
-        release()
         self.assertTrue(self.wait_for(marker.exists))
         snap = self.snap()
         self.assertEqual((snap["slots"], snap["held"]), (2, 2), snap)
 
-    def test_an_exclusive_run_waits_for_an_ordinary_run_above_a_lowered_count(self):
-        self.config("slots = 3\nmax_load = 0\n")
-        release = [self.hold_releasable("slot-0.lock"), self.hold_releasable("slot-1.lock")]
-        held, stop = self.tmp / "ordinary-slot", self.tmp / "stop"
-        ordinary = self.start("--max-wait", "5", "--", "sh", "-c",
-                              f'echo "$HEAVY_SLOT_HELD" > "{held}"; while [ ! -e "{stop}" ]; do sleep 0.1; done')
-        self.assertTrue(self.wait_for(lambda: held.exists() and held.read_text() == "slot-2.lock\n"))
-        marker = self.tmp / "exclusive-running"
-        exclusive = self.start("--exclusive", "--max-wait", "60", "--", "sh", "-c", f'touch "{marker}"; exec sleep 30')
-        self.assertTrue(self.wait_for(lambda: self.said(exclusive, "waiting")))
-        self.config("slots = 1\nmax_load = 0\n")
-        self.assertTrue(self.wait_for(lambda: self.said(exclusive, "changed: slots 1, max_load 0")))
-        for give_back in release:
-            give_back()
-        time.sleep(2.5)  # the exclusive waiter holds slots 0 and 1 by now and waits for slot 2
-        self.assertFalse(marker.exists())
-        # Callers started after the change do not overlap either: an ordinary one defers to the
-        # draining exclusive run, a second exclusive one queues behind it.
-        for args in ([], ["--exclusive"]):
-            rc, _, err = self.finish(self.start(*args, "--max-wait", "1", "--", "touch", str(self.tmp / "late")))
-            self.assertEqual(rc, hs.EX_TEMPFAIL, err)
-        self.assertFalse((self.tmp / "late").exists())
-        snap = self.snap()
-        self.assertEqual([(s["slot"], s.get("above", False)) for s in snap["slot_states"]],
-                         [("slot-0.lock", False), ("slot-1.lock", True), ("slot-2.lock", True)])
-        stop.touch()
-        self.assertEqual(self.finish(ordinary)[0], 0)
-        self.assertTrue(self.wait_for(marker.exists))
-        snap = self.snap()
-        self.assertEqual((snap["slots"], snap["held"]), (1, 3), snap)
-
-    def test_a_pool_that_cannot_be_listed_still_shows_a_slot_above_the_count(self):
-        self.config("slots = 1\nmax_load = 0\n")
+    def test_a_pool_that_cannot_be_listed_still_counts_a_slot_above_the_count(self):
+        self.config("slots = 1\nmax_load = 0.000001\n")
         self.hold("slot-2.lock")
         self.dir.chmod(0o300)  # enter and write, not list
         try:
-            rc, out, err = self.finish(self.start("--exclusive", "--max-wait", "0.5", "--", "echo", "ran"))
+            rc, out, err = self.finish(self.start("--max-wait", "0.5", "--", "echo", "ran"))
         finally:
             self.dir.chmod(0o755)  # before tearDown removes the pool
         self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
+        self.assertIn(">= max_load 1e-06, waiting", err)
 
     def test_a_removed_config_gives_the_default_threshold(self):
         path = self.tmp / "config"
@@ -1375,11 +1333,11 @@ class FollowConfigTest(Fixture):
         self.assertEqual((followed.slots, followed.max_load), (hs.DEFAULT_SLOTS, 7.0))
         said.assert_called_once_with(f"heavy-slot: {path} changed: slots {hs.DEFAULT_SLOTS}, max_load 7")
 
-    def test_a_fresh_exclusive_run_waits_for_a_slot_above_the_count(self):
+    def test_an_exclusive_run_does_not_wait_for_a_slot_above_the_count(self):
         self.config("slots = 1\nmax_load = 0\n")
         self.hold("slot-3.lock")
         rc, out, err = self.finish(self.start("--exclusive", "--max-wait", "0.5", "--", "echo", "ran"))
-        self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
+        self.assertEqual((rc, out), (0, "ran\n"), err)
 
     def test_a_slot_above_the_count_is_shown_while_held_and_never_handed_out(self):
         self.config("slots = 1\nmax_load = 0\n")
@@ -1458,16 +1416,19 @@ class WidthTest(Fixture):
                                               PYTHON_CPU_COUNT=""))
         self.assertEqual((rc, out), (0, " \n"), err)
 
-    def test_an_exclusive_run_is_not_narrowed(self):
+    def test_an_exclusive_run_is_one_slot_wide_too(self):
         self.env["HEAVY_SLOTS"] = "2"
         rc, out, err = self.finish(self.start("--exclusive", "--", *self.SHOW))
-        self.assertEqual((rc, out), (0, "unset unset\n"), err)
+        self.assertEqual((rc, out), (0, self.WIDTH), err)
 
     def test_a_nested_call_keeps_what_the_outer_admission_decided(self):
         nested = (sys.executable, str(BIN), "--max-wait", "0.5", "--", *self.SHOW)
-        rc, out, err = self.finish(self.start("--", *nested))
-        self.assertEqual((rc, out), (0, self.WIDTH), err)
-        rc, out, err = self.finish(self.start("--exclusive", "--", *nested))
+        for outer in ([], ["--exclusive"]):
+            rc, out, err = self.finish(self.start(*outer, "--", *nested))
+            self.assertEqual((rc, out), (0, self.WIDTH), err)
+        # the nested call itself sets nothing: what the outer command took out stays out
+        rc, out, err = self.finish(self.start(
+            "--", "env", "-u", "PYTEST_XDIST_AUTO_NUM_WORKERS", "-u", "PYTHON_CPU_COUNT", *nested))
         self.assertEqual((rc, out), (0, "unset unset\n"), err)
 
     def test_a_lane_in_front_of_the_pool_gives_the_same_width(self):
