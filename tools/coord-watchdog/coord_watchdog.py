@@ -697,7 +697,8 @@ def iso_utc(ts: float) -> str:
 
 def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> bool:
     """Runs, coordinator heartbeat and the primary rule from the work app. Returns False when this
-    instance is the secondary and the primary watchdog is fresh: then it reports nothing."""
+    instance is the secondary and the primary watchdog is fresh: then it reports only its own stopped
+    heavy-slot waiters (``run_checks``)."""
     since = state.setdefault("workapp_since", now)
     try:
         flags = work_json(cfg, "flag", "list").get("flags", [])
@@ -715,7 +716,8 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     if primary != cfg.host:
         seen = beats.get(f"watchdog-{primary}")
         if seen is not None and now - seen <= cfg.f("PRIMARY_STALE_MIN") * 60:
-            res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting only this host's stopped heavy-slot waiters")
+            res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting only this"
+                            " host's stopped heavy-slot waiters")
             return False
         res.add("primary", "primary-stale",
                 f"primary watchdog-{primary} " + (f"last seen {minutes(now - seen)} ago" if seen else "never seen"))
