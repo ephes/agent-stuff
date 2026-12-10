@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tomllib
@@ -510,6 +511,15 @@ def go_private(module: str, patterns: list[str]) -> bool:
 
 
 GO_PRIVATE_VARS = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB")
+GO_ORIGIN_VARS = ("GOPROXY", "GOSUMDB")
+GO_DEFAULTS = {"GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org"}
+
+
+def go_public_origin(goproxy: str, gosumdb: str) -> bool:
+    """Whether Go asks Google's public proxy or checksum database about a module that no private
+    pattern matches; only then is the module path public already."""
+    first = re.split(r"[,|]", goproxy.strip(), maxsplit=1)[0].rstrip("/")
+    return first == "https://proxy.golang.org" or gosumdb.strip().split("+")[0].split()[:1] == ["sum.golang.org"]
 
 
 def go_env_file() -> Path | None:
@@ -528,37 +538,46 @@ def go_env_file() -> Path | None:
 
 
 def go_private_patterns(go_bin: str | None = None) -> str:
-    """GOPRIVATE, GONOPROXY and GONOSUMDB, comma-joined. A module Go treats as public is fetched
-    through proxy.golang.org and checked against sum.golang.org, so its path is public already;
-    Go's own view is therefore the boundary. With a ``go`` on PATH it answers (``go env -json
-    -changed=false``, Go 1.23+, in the caller's directory with the local toolchain, every variable
-    required; any failure is an error). Without one: the environment, else the ``go env -w``
-    file."""
+    """The modules not to send, as comma-joined Go path patterns: GOPRIVATE, GONOPROXY and
+    GONOSUMDB, or ``*`` (every module) when Go asks neither proxy.golang.org nor sum.golang.org
+    (``GOPROXY``, ``GOSUMDB``). A module Go fetches through the public proxy or checks against the
+    public checksum database has a public path already, so Go's own view is the boundary. With a
+    ``go`` on PATH it answers (``go env -json -changed=false``, Go 1.23+, in the caller's directory
+    with the local toolchain, every variable required; any failure is an error). Without one: the
+    environment, else the ``go env -w`` file, else Go's defaults."""
+    names = GO_PRIVATE_VARS + GO_ORIGIN_VARS
     go_bin = go_bin if go_bin is not None else shutil.which("go")
     if go_bin:
         try:
-            r = subprocess.run([go_bin, "env", "-json", "-changed=false", *GO_PRIVATE_VARS], capture_output=True,
+            r = subprocess.run([go_bin, "env", "-json", "-changed=false", *names], capture_output=True,
                                timeout=60, env=dict(os.environ, GOTOOLCHAIN="local"), check=False)
             data = json.loads(r.stdout) if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, ValueError):
             data = None
-        if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in GO_PRIVATE_VARS):
+        if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in names):
             raise AuditError(f"`{go_bin} env -json -changed=false` failed (Go 1.23+ needed): GOPRIVATE unknown")
-        return ",".join(data[k] for k in GO_PRIVATE_VARS)
-    saved: dict[str, str] = {}
-    path = go_env_file()
-    if path is not None and path.exists():
-        if not path.is_file():
-            raise AuditError(f"go env file {path}: not a regular file")
-        try:
-            text = path.read_bytes().decode(errors="surrogateescape")
-        except OSError as exc:
-            raise AuditError(f"go env file {path}: {exc}") from None
-        for line in text.split("\n"):
-            key, sep, val = line.partition("=")
-            if sep and key in GO_PRIVATE_VARS:
-                saved[key] = val
-    return ",".join(os.environ.get(k) or saved.get(k, "") for k in GO_PRIVATE_VARS)
+        values = data
+    else:
+        saved: dict[str, str] = {}
+        path = go_env_file()
+        if path is not None:
+            try:
+                is_file = stat.S_ISREG(path.stat().st_mode)
+                text = path.read_bytes().decode(errors="surrogateescape") if is_file else None
+            except FileNotFoundError:
+                text = ""
+            except OSError as exc:
+                raise AuditError(f"go env file {path}: {exc}") from None
+            if text is None:
+                raise AuditError(f"go env file {path}: not a regular file")
+            for line in text.split("\n"):
+                key, sep, val = line.partition("=")
+                if sep and key in names:
+                    saved[key] = val
+        values = {k: os.environ.get(k) or saved.get(k) or GO_DEFAULTS.get(k, "") for k in names}
+    if not go_public_origin(values["GOPROXY"], values["GOSUMDB"]):
+        return "*"
+    return ",".join(values[k] for k in GO_PRIVATE_VARS)
 
 
 def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Package]:

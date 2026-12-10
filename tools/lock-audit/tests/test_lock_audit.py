@@ -438,7 +438,7 @@ class GoModTest(Base):
                 for rng in aff["ranges"]:
                     rng["type"] = "SEMVER" if aff["package"]["ecosystem"] == "Go" else rng["type"]
         env = mock.patch.dict(os.environ, {"GOPRIVATE": "corp.example/team", "GONOPROXY": "", "GONOSUMDB": "",
-                                           "GOENV": "off"})
+                                           "GOPROXY": "", "GOSUMDB": "", "GOENV": "off"})
         env.start()
         self.addCleanup(env.stop)
         nogo = mock.patch.object(lock_audit.shutil, "which", return_value=None)  # no `go` on PATH
@@ -520,7 +520,8 @@ class GoModTest(Base):
         fake = self.tmp / "fakego"
         fake.write_text("#!/bin/sh\n[ \"$1 $2 $3 $GOTOOLCHAIN\" = \"env -json -changed=false local\" ] || exit 3\n"
                         "echo '{\"GOPRIVATE\": \"root.example\", \"GONOPROXY\": \"root.example\","
-                        " \"GONOSUMDB\": \"x\"}'\n")
+                        " \"GONOSUMDB\": \"x\", \"GOPROXY\": \"https://proxy.golang.org,direct\","
+                        " \"GOSUMDB\": \"sum.golang.org\"}'\n")
         fake.chmod(0o755)
         self.assertEqual("root.example,root.example,x", lock_audit.go_private_patterns(str(fake)))
         for body in ("exit 1", "echo '{\"GOPRIVATE\": \"\", \"GONOPROXY\": \"\"}'", "echo '{}'"):
@@ -533,13 +534,27 @@ class GoModTest(Base):
         self.assertEqual(2, rc)
         self.assertEqual([], [q for b in self.osv.batches for q in b])
 
+    def test_no_public_origin_sends_no_module(self):
+        with mock.patch.dict(os.environ, {"GOPROXY": "https://goproxy.corp.example", "GOSUMDB": "off"}):
+            self.assertEqual("*", lock_audit.go_private_patterns())
+            rc, out, _ = self.run_cli(self.tmp / "go", "--json")
+        self.assertEqual(0, rc)
+        self.assertEqual([], [q for b in self.osv.batches for q in b])
+        self.assertIn("6 package(s) of a non-public or unknown registry not checked", json.loads(out)["notes"][0])
+        for proxy, sumdb in (("https://goproxy.corp.example", "sum.golang.org"), ("https://proxy.golang.org", "off"),
+                             ("https://proxy.golang.org/|direct", "off")):
+            self.assertTrue(lock_audit.go_public_origin(proxy, sumdb), (proxy, sumdb))
+        self.assertFalse(lock_audit.go_public_origin("direct", "off"))
+        self.assertFalse(lock_audit.go_public_origin("off", "sum.corp.example"))
+
     def test_unusable_env_file_without_go_is_an_error(self):
         envfile = self.tmp / "goenv"
         envfile.write_bytes(b"GOPRIVATE=corp.example\n")
         with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": ""}):
-            with mock.patch.object(lock_audit.Path, "read_bytes", side_effect=PermissionError("denied")), \
-                    self.assertRaises(lock_audit.AuditError):
-                lock_audit.go_private_patterns()
+            for method in ("read_bytes", "stat"):  # also a parent directory that denies traversal
+                with mock.patch.object(lock_audit.Path, method, side_effect=PermissionError("denied")), \
+                        self.assertRaises(lock_audit.AuditError, msg=method):
+                    lock_audit.go_private_patterns()
             envfile.unlink()
             os.mkfifo(envfile)  # reading it would block
             with self.assertRaises(lock_audit.AuditError):

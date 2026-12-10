@@ -36,13 +36,15 @@ vendored tree does not); other directories are searched recursively, skipping `n
   effect); a replacement by a local directory (`=> ../lib`, Go's directory rule for every
   system's path syntax) is local code and never sent. go.mod names no registry, so a module whose
   path `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` matches (Go's path-prefix glob rule) is counted as
-  not checked and never sent; every other module is public by its path. Go's own view is the
-  boundary: a module Go treats as public is fetched through `proxy.golang.org` and checked against
-  `sum.golang.org`, so its path is public already. With a `go` on `PATH` (Go 1.23+) the patterns
-  come from `go env -json -changed=false` in the caller's directory with the local toolchain (no
-  download); a failure or a missing variable is an error (exit 2). Without one they come from the
-  environment, else the `go env -w` file (`GOENV` or `~/Library/Application Support/go/env`); that
-  file existing but unreadable or not a regular file is an error.
+  not checked and never sent. Go's own view is the boundary: a module Go fetches through
+  `proxy.golang.org` or checks against `sum.golang.org` has a public path already. When `GOPROXY`
+  does not start with `https://proxy.golang.org` and `GOSUMDB` is not `sum.golang.org` (a company
+  proxy with the checksum database off), no Go module is sent at all; all are counted as not
+  checked. With a `go` on `PATH` (Go 1.23+) the five variables come from `go env -json
+  -changed=false` in the caller's directory with the local toolchain (no download); a failure or a
+  missing variable is an error (exit 2). Without one they come from the environment, else the `go
+  env -w` file (`GOENV` or `~/Library/Application Support/go/env`), else Go's defaults; that file
+  existing but unreadable or not a regular file is an error.
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;
   OSV answers them like the bare form). The Go standard library and the `toolchain` line are not
