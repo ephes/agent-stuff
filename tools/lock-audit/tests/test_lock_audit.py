@@ -6,21 +6,16 @@ import contextlib
 import datetime as dt
 import io
 import json
-import os
-import shutil
 import sys
 import tempfile
 import textwrap
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import lock_audit  # noqa: E402
 
-REAL_GO = shutil.which("go")  # before any test patches `which`
-REAL_GO_SENDABLE = lock_audit.go_sendable  # GoModTest patches it
 
 UV_LOCK = textwrap.dedent("""\
     version = 1
@@ -438,9 +433,9 @@ class GoModTest(Base):
             for aff in v["affected"]:
                 for rng in aff["ranges"]:
                     rng["type"] = "SEMVER" if aff["package"]["ecosystem"] == "Go" else rng["type"]
-        sendable = mock.patch.object(lock_audit, "go_sendable", return_value=True)  # Go's defaults
-        self.go_sendable = sendable.start()
-        self.addCleanup(sendable.stop)
+
+    def run_cli(self, *args, **kw):
+        return super().run_cli(*args, "--go-public", **kw)
 
     def test_queries_exactly(self):
         rc, out, err = self.run_cli(self.tmp / "go", "--json")
@@ -469,93 +464,35 @@ class GoModTest(Base):
     def test_excluded_requirement_is_withheld(self):
         text = "require example.com/a v1.0.0\nrequire example.com/b v1.0.0\nexclude example.com/a v1.0\n"
         self.assertEqual({"example.com/a": lock_audit.PRIVATE, "example.com/b": "main"},
-                         {p.name: p.group for p in lock_audit.parse_gomod(text, "g")})
+                         {p.name: p.group for p in lock_audit.parse_gomod(text, "g", send=True)})
 
     def test_groups_and_replace(self):
-        pkgs = lock_audit.parse_gomod(GO_MOD, "go.mod")
+        pkgs = lock_audit.parse_gomod(GO_MOD, "go.mod", send=True)
         self.assertEqual({"golang.org/x/crypto": "main", "github.com/twitchtv/twirp": "main",
                           "github.com/new/fork": "indirect", "golang.org/x/net": "indirect",
                           "github.com/pinned/only": "main", "internalmodule/secret": lock_audit.PRIVATE},
                          {p.name: p.group for p in pkgs})
         pinned = GO_MOD.replace("github.com/pinned/only v1.1.0 =>", "github.com/pinned/only v1.2.0 =>")
-        pkgs = lock_audit.parse_gomod(pinned, "go.mod")
+        pkgs = lock_audit.parse_gomod(pinned, "go.mod", send=True)
         self.assertIn(("github.com/other/only", "v1.9.9"), {(p.name, p.version) for p in pkgs})
         self.assertNotIn("github.com/pinned/only", {p.name for p in pkgs})
 
-    def fake_go(self, body):
-        fake = self.tmp / "fakego"
-        fake.write_text("#!/bin/sh\n" + body + "\n")
-        fake.chmod(0o755)
-        return str(fake)
-
-    def test_go_sendable_asks_go(self):
-        moddir = self.tmp / "go"
-        gomod = moddir / "go.mod"
-        want = ('[ "$1 $2 $3 $GOTOOLCHAIN $(pwd -P)" = "env -json -changed=false local %s" ] || exit 3'
-                % os.path.realpath(moddir))
-        goroot = self.tmp / "goroot"
-        goroot.mkdir()
-        (goroot / "go.env").write_text("GOPROXY=https://proxy.golang.org,direct\nGOTOOLCHAIN=auto\n")
-        answer = {"GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOFLAGS": "", "GOWORK": "",
-                  "GO111MODULE": "", "GOPROXY": "https://proxy.golang.org,direct", "GOMOD": str(gomod),
-                  "GOVERSION": "go1.27.4", "GOENV": str(self.tmp / "no-env-file"), "GOROOT": str(goroot)}
-        env = mock.patch.dict(os.environ, {"GOTOOLCHAIN": ""})
-        env.start()
-        self.addCleanup(env.stop)
-        self.assertTrue(REAL_GO_SENDABLE(gomod, self.fake_go(want + "\necho '" + json.dumps(answer) + "'")))
-        self.assertTrue(REAL_GO_SENDABLE(gomod, self.fake_go("echo '" + json.dumps(answer | {"GOWORK": "off"}) + "'")))
-        for change in ({"GOPRIVATE": "corp.example"}, {"GONOPROXY": "x"}, {"GONOSUMDB": "x"},
-                       {"GOFLAGS": "-mod=mod"}, {"GOWORK": "/w/go.work"}, {"GO111MODULE": "off"},
-                       {"GOPROXY": "https://goproxy.corp.example,direct"}, {"GOPROXY": "https://proxy.golang.org"},
-                       {"GOMOD": ""}, {"GOMOD": "/dev/null"}, {"GOMOD": str(self.tmp / "py" / "uv.lock")},
-                       {"GOVERSION": "go1.27.3"},  # the go.mod's toolchain line asks for a newer Go
-                       {"GOVERSION": "devel go1.28-abc"}, {"GOENV": str(self.tmp / "goenv")},
-                       {"GOROOT": str(self.tmp / "goroot2")}, {"GOROOT": str(self.tmp)}):
-            (self.tmp / "goenv").write_text("GOTOOLCHAIN=go1.28.0+auto\n")
-            (self.tmp / "goroot2").mkdir(exist_ok=True)
-            (self.tmp / "goroot2" / "go.env").write_text("GOTOOLCHAIN=path\n")
-            (self.tmp / "go.env").mkdir(exist_ok=True)  # not a regular file
-            go = self.fake_go("cat <<'EOF'\n" + json.dumps(answer | change) + "\nEOF")
-            self.assertFalse(REAL_GO_SENDABLE(gomod, go), change)  # nothing of this go.mod is sent
-        for body in ("exit 1", "echo '{}'", "echo '" + json.dumps({k: answer[k] for k in list(answer)[:7]}) + "'"):
-            with self.assertRaises(lock_audit.AuditError, msg=body):
-                REAL_GO_SENDABLE(gomod, self.fake_go(body))
-        with mock.patch.object(lock_audit.shutil, "which", return_value=None):
-            self.assertFalse(REAL_GO_SENDABLE(gomod))  # no go: nothing is sent
-        go = self.fake_go("echo '" + json.dumps(answer) + "'")
-        with mock.patch.dict(os.environ, {"GOTOOLCHAIN": "go1.27.4+auto"}):
-            self.assertFalse(REAL_GO_SENDABLE(gomod, go))
-        with mock.patch.object(lock_audit.os, "name", "nt"):
-            self.assertFalse(REAL_GO_SENDABLE(gomod, go))  # Go ignores PWD on Windows
-        self.assertEqual((1, 21, -1, 0, 0), lock_audit.go_release("1.21"))
-        self.assertTrue(lock_audit.go_release("1.21") < lock_audit.go_release("1.21rc1")
-                        < lock_audit.go_release("go1.21.0") < lock_audit.go_release("1.21.1"))
-        go = self.fake_go("echo '" + json.dumps(answer) + "'")
-        cwd = os.getcwd()
-        os.chdir(self.tmp)
-        self.addCleanup(os.chdir, cwd)
-        with mock.patch.object(lock_audit.shutil, "which", return_value="fakego"):  # relative to the caller
-            self.assertTrue(REAL_GO_SENDABLE(Path("go/go.mod")))
-        (moddir / "vendor").mkdir()
-        self.assertFalse(REAL_GO_SENDABLE(gomod, go))  # Go may build from vendor/
-
-    def test_withheld_go_mod_counts_every_requirement(self):
-        self.go_sendable.return_value = False
-        rc, out, _ = self.run_cli(self.tmp / "go", "--json")
-        self.assertEqual(0, rc)
+    def test_without_go_public_nothing_is_sent(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = lock_audit.main([str(self.tmp / "go"), "--json"], transport=self.osv)
+        self.assertEqual(0, rc, err.getvalue())
         self.assertEqual([], [q for b in self.osv.batches for q in b])
-        # all seven requirements, the locally replaced one too (a go.work may replace it remotely)
-        self.assertIn("7 package(s) of a non-public or unknown registry not checked", json.loads(out)["notes"][0])
-        self.go_sendable.side_effect = lock_audit.AuditError("go env failed")
-        rc, out, _ = self.run_cli(self.tmp / "go", "--json")
-        self.assertEqual(2, rc)
-        self.assertEqual([], [q for b in self.osv.batches for q in b])
+        # all seven requirements, the locally replaced one too: only the caller knows they are public
+        notes = json.loads(out.getvalue())["notes"]
+        self.assertIn("7 package(s) of a non-public or unknown registry not checked", notes[0])
+        self.assertEqual({lock_audit.PRIVATE}, {p.group for p in lock_audit.parse_gomod(GO_MOD, "g")})
 
     def test_undownloadable_paths_are_withheld(self):
         text = ("require internalmodule/local-only v1.0.0\nrequire Example.com/x v1.0.0\n"
                 "require example.com/ok v1.0.0\n"
                 "require ../internal/lib v1.0.0\nrequire \"example.invalid//local\" v1.0.0\n")
-        pkgs = lock_audit.parse_gomod(text, "g")
+        pkgs = lock_audit.parse_gomod(text, "g", send=True)
         self.assertEqual({"internalmodule/local-only": lock_audit.PRIVATE, "Example.com/x": lock_audit.PRIVATE,
                           "example.com/ok": "main", "../internal/lib": lock_audit.PRIVATE,
                           "example.invalid//local": lock_audit.PRIVATE}, {p.name: p.group for p in pkgs})
@@ -563,52 +500,13 @@ class GoModTest(Base):
         text = ('require "example.com/caf\u00e9" v1.0.0\nrequire example.com/x\u00e9 v1.0.0\n'
                 "replace example.com/x\u00e9 => ../x\n")
         self.assertEqual([("example.com/caf\u00e9", lock_audit.PRIVATE)],
-                         [(p.name, p.group) for p in lock_audit.parse_gomod(text, "g")])
+                         [(p.name, p.group) for p in lock_audit.parse_gomod(text, "g", send=True)])
         for path in ("example.com/a.b/c~d_e-f", "gopkg.in/yaml.v3", "example.com/Upper"):
             self.assertTrue(lock_audit.go_downloadable(path), path)
         for path in ("example.com/.hidden", "example.com/x.", "example.com//x", "example.com/con",
                      "example.com/nul.txt", "example.com/abc~1", "-example.com/x", "localhost/x",
                      "example.com/x+y", "/abs/x", "example.com/../x"):
             self.assertFalse(lock_audit.go_downloadable(path), path)
-
-    @unittest.skipUnless(REAL_GO, "no go toolchain")
-    def test_go_sendable_from_the_real_go(self):
-        moddir = self.tmp / "go"
-        gomod = moddir / "go.mod"
-        (moddir / "go.mod").write_text("module example.com/demo\n\ngo 1.26\n")
-        envfile = self.tmp / "goenv"
-        envfile.write_bytes(b"")
-        clean = {"GOENV": str(envfile), "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOPROXY": "",
-                 "GOWORK": "", "GOFLAGS": "", "GO111MODULE": ""}
-        with mock.patch.dict(os.environ, clean):
-            self.assertTrue(REAL_GO_SENDABLE(gomod, REAL_GO))
-            (moddir / "goenv").write_bytes(b"GOPRIVATE=corp.example\n")
-            with mock.patch.dict(os.environ, {"GOENV": "goenv"}):
-                self.assertFalse(REAL_GO_SENDABLE(gomod, REAL_GO))  # relative GOENV as a build there reads it
-            for env in ({"GOFLAGS": "-mod=mod"}, {"GO111MODULE": "off"}, {"GOPROXY": "https://goproxy.corp.example"},
-                        {"GOPRIVATE": "corp.example"}):
-                with mock.patch.dict(os.environ, env):
-                    self.assertFalse(REAL_GO_SENDABLE(gomod, REAL_GO), env)
-            ws = self.tmp / "ws"
-            ws.mkdir()
-            (ws / "go.work").write_text("go 1.26\n")
-            (ws / "alias").symlink_to(moddir)  # the logical path is in a workspace, the real one is not
-            self.assertTrue(REAL_GO_SENDABLE(gomod, REAL_GO))
-            cwd = os.getcwd()
-            self.addCleanup(os.chdir, cwd)
-            os.chdir(ws / "alias")  # the caller entered the module through the symlink in the workspace
-            with mock.patch.dict(os.environ, {"PWD": str(ws / "alias")}):
-                self.assertFalse(REAL_GO_SENDABLE(Path("go.mod"), REAL_GO))
-            os.chdir(cwd)
-            inner = ws / "inner"
-            inner.mkdir()
-            (inner / "go.mod").write_text("module example.com/inner\n\ngo 1.26\n")
-            out = self.tmp / "out"
-            out.mkdir()
-            (out / "alias").symlink_to(inner)  # outside any workspace, its target inside one
-            self.assertFalse(REAL_GO_SENDABLE(out / "alias" / "go.mod", REAL_GO))
-            with mock.patch.dict(os.environ, {"GOWORK": "off"}):
-                self.assertTrue(REAL_GO_SENDABLE(out / "alias" / "go.mod", REAL_GO))
 
     def test_bare_cr_stays_in_a_comment(self):
         (self.tmp / "go" / "go.mod").write_bytes(
@@ -628,7 +526,7 @@ class GoModTest(Base):
             replace example.com/raw v1.0 => C:dir
             replace example.com/bytes => "../\\xff"
         """)
-        pkgs = lock_audit.parse_gomod(text, "g")
+        pkgs = lock_audit.parse_gomod(text, "g", send=True)
         self.assertEqual([("example.com/fork", "v1.3.0", "indirect")], [(p.name, p.version, p.group) for p in pkgs])
         for path in (".", "..", "./a", "../a", ".\\a", "..\\a", "/a", "\\\\host\\share", "C:a", "c:\\a"):
             self.assertTrue(lock_audit.go_local(path), path)
@@ -644,7 +542,7 @@ class GoModTest(Base):
             require gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405
             require example.com/kept v1.0.0 // note\u2028replace example.com/kept => ./x
         """)
-        got = [(p.name, p.version) for p in lock_audit.parse_gomod(ok, "g")]
+        got = [(p.name, p.version) for p in lock_audit.parse_gomod(ok, "g", send=True)]
         self.assertEqual(5, len(got), got)
         self.assertIn(("example.com/kept", "v1.0.0"), got)  # U+2028 does not end the comment
 
@@ -684,6 +582,7 @@ class GoModTest(Base):
                      "require a/b\u2028v1.0.0\n",
                      "replace example.com/unused/v1 => ./local\n",
                      "exclude example.com/a\n",
+                     "exclude example.com/dep/v2 v1.0.0\n",
                      "require example.com/a/v2 v1.0.0\n",
                      "replace a/b => /abs/lib v1.0.0\n"):
             (self.tmp / "go" / "go.mod").write_text(body)

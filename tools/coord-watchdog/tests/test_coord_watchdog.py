@@ -1250,7 +1250,7 @@ class DailyTest(unittest.TestCase):
                     self.finding("nbconvert", "GHSA-c", fixed="7.17.2")])
         self.run_check(extra=extra)
         args = (self.tmp / "audit.args").read_text()
-        self.assertIn(f"--json --exclude */vault-migration/* {self.tmp}/repo-a", args)
+        self.assertIn(f"--json --go-public --exclude */vault-migration/* {self.tmp}/repo-a", args)
         self.assertNotIn("missing", args)
         self.assertNotIn("--allowlist", args)  # no allowlist file there
         body = self.calls.read_text()

@@ -7,7 +7,7 @@ Checks lockfiles against [OSV](https://osv.dev) so security updates are found wi
 python3.14 tools/lock-audit/bin/lock-audit ~/projects/fastdeploy ~/projects/graphyard
 python3.14 tools/lock-audit/bin/lock-audit ~/projects/ops-control --exclude '*/vault-migration/*' --json
 python3.14 tools/lock-audit/bin/lock-audit uv.lock --allowlist tools/lock-audit/allowlist.toml
-python3.14 tools/lock-audit/bin/lock-audit ~/projects/podcast/apps/recorder/go.mod
+python3.14 tools/lock-audit/bin/lock-audit --go-public ~/projects/podcast/apps/recorder/go.mod
 ```
 
 Arguments are lockfiles or directories. `package-lock.json` must be lockfileVersion 2 or 3
@@ -35,31 +35,21 @@ vendored tree does not); other directories are searched recursively, skipping `n
   replacement under its own path and version (a replace naming another version of `old` has no
   effect); a replacement by a local directory (`=> ../lib`, Go's directory rule for every
   system's path syntax) is local code and never sent.
-- Go modules are sent only when Go's effective configuration for the module's directory is Go's
-  default: lock-audit asks Go (`go env -json -changed=false`, Go 1.23+, local toolchain, no
-  download, started in the module directory once with the caller's logical path and once with the
-  resolved one), and every one of `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOFLAGS` must be empty,
-  `GOWORK` empty or `off`, `GO111MODULE` empty, `on` or `auto`, `GOPROXY`
-  `https://proxy.golang.org,direct`, `GOMOD` this very go.mod, and there must be no `vendor/`.
-  The local Go must also be the toolchain a build uses: the go.mod's `go` and `toolchain` lines
-  need no newer Go, and every `GOTOOLCHAIN` setting (environment, `go env -w` file,
-  `$GOROOT/go.env`) is `auto`, `local` or `local+auto` (another toolchain could bring another
-  configuration). Not on Windows (Go ignores the logical path there).
-  Then Go fetches every requirement (a local replacement aside) from `proxy.golang.org`, so its
-  path is public already. Otherwise, and without a `go` on `PATH`, every requirement of the go.mod
-  is counted as not checked and never sent (all or nothing; a private-module setup just loses the
-  Go part of the audit). A path Go could never download (`module.CheckPath`: e.g. no dot in the
-  first element), or a required version the go.mod itself `exclude`s (Go builds another one), is
-  withheld the same way. A failing `go env` or a missing variable is an error
-  (exit 2).
+- go.mod names no registry, and a private module looks like any other path, so only the caller can
+  say the modules are public: Go modules are sent only with `--go-public` ("these go.mod files
+  hold only public modules"; never pass it for a tree with private Go modules). Without it every
+  requirement is counted as not checked and never sent. Even with it, a path Go could never
+  download (`module.CheckPath`: e.g. no dot in the first element) and a required version the
+  go.mod itself `exclude`s (Go builds another one) are withheld the same way.
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;
   OSV answers them like the bare form). The Go standard library and the `toolchain` line are not
   checked: the line is only the lowest toolchain, not the one that builds. An unknown directive, a
   malformed `require` or `replace` (an invalid version or one whose major does not fit the module
-  path), an unclosed block or a bad quoted string is an error (exit 2), as
-  in Go; the arguments of the other directives (`go`, `toolchain`, `exclude`, `retract`, …) decide
-  nothing that is sent and are not checked.
+  path; also in `exclude`), an unclosed block or a bad quoted string is an error (exit 2), as in
+  Go; the arguments of `go`, `toolchain`, `retract` and the like decide nothing that is sent and
+  are not checked. A workspace (`go.work`), a vendor tree or `GOFLAGS` are not looked at: the
+  audit reads the go.mod as it stands.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
@@ -115,7 +105,8 @@ allows nothing and stderr (`notes` in JSON) names it.
 ## Daily run
 
 [coord-watchdog](../coord-watchdog/README.md) runs `lock-audit --json` once a day on studio
-(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos and `podcast` under `~/projects`;
+(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos and `podcast` under `~/projects`,
+with `--go-public` since their Go modules are public, `LOCK_AUDIT_GO_PUBLIC`;
 `tools/vault-migration` of ops-control is excluded because it belongs to the password migration)
 with this allowlist, and sends one line per package version with a new advisory (`Lock-Audit: neue
 Sicherheitsbefunde`, a note on the work-app item `coord-watchdog`, no herdr popup). A finding
@@ -130,5 +121,5 @@ cd tools/lock-audit && python3.14 -m unittest discover -s tests -t .
 
 Hermetic: small lockfile fixtures and a fake OSV transport (more than one block, page tokens,
 withdrawn advisories, aliases, network errors, dev groups, the allowlist, a go.mod with direct,
-indirect, replaced, locally replaced and undownloadable modules, Go's configuration through a fake
-and, when installed, the real `go`, Go syntax and version forms).
+indirect, replaced, locally replaced, excluded and undownloadable modules, with and without
+`--go-public`, Go syntax and version forms).
