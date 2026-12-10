@@ -331,7 +331,7 @@ def go_path_major(path: str, where: str) -> str:
     """Go's module.SplitPathVersion: the ``/vN`` (``.vN`` for gopkg.in) suffix of a module path."""
     if path.startswith("gopkg.in/"):
         i = len(path) - (len("-unstable") if path.endswith("-unstable") else 0)
-        while i > 0 and path[i - 1].isdigit():
+        while i > 0 and path[i - 1] in "0123456789":
             i -= 1
         if i <= 1 or path[i - 1] != "v" or path[i - 2] != ".":
             raise AuditError(f"{where}: invalid module path {path!r}")
@@ -340,7 +340,7 @@ def go_path_major(path: str, where: str) -> str:
             raise AuditError(f"{where}: invalid module path {path!r}")
         return major
     i, dot = len(path), False
-    while i > 0 and (path[i - 1].isdigit() or path[i - 1] == "."):
+    while i > 0 and path[i - 1] in "0123456789.":
         dot = dot or path[i - 1] == "."
         i -= 1
     if i <= 1 or i == len(path) or path[i - 1] != "v" or path[i - 2] != "/":
@@ -536,15 +536,24 @@ def go_config(moddir: Path, go_bin: str | None = None) -> str | None:
     """The patterns of the modules not to send (``GOPRIVATE``, ``GONOPROXY``, ``GONOSUMDB``,
     comma-joined), or None when no module of this go.mod may be sent: no ``go`` on PATH, a
     ``GOPROXY`` other than the default, a workspace (``GOWORK``; its replacements are not read), or
-    ``GOFLAGS`` naming ``-modfile`` or ``-overlay`` (another manifest than this file). Go itself
+    ``GOFLAGS`` naming ``-modfile`` or ``-overlay`` (another manifest than this file), or a
+    ``vendor/modules.txt`` (Go may build from vendor/). Go itself
     answers (``go env -json -changed=false``, Go 1.23+, local toolchain), started in the module
     directory as a build there is, once by the path as given and once by the resolved one (a
     symlinked directory can sit in another workspace); a failure or a missing variable is an error."""
     go_bin = go_bin if go_bin is not None else shutil.which("go")
     if not go_bin:
         return None
+    go_bin = os.path.abspath(go_bin)
+    if (Path(moddir) / "vendor" / "modules.txt").exists():
+        return None  # Go may build from vendor/ (it picks vendor mode itself): not what the proxy serves
+    base = os.environ.get("PWD", "")
+    try:  # the caller's logical directory, as Go's Getwd takes it
+        base = base if os.path.isabs(base) and os.path.samefile(base, ".") else os.getcwd()
+    except OSError:
+        base = os.getcwd()
     patterns: list[str] = []
-    for d in dict.fromkeys((os.path.abspath(moddir), os.path.realpath(moddir))):
+    for d in dict.fromkeys((os.path.normpath(os.path.join(base, moddir)), os.path.realpath(moddir))):
         try:
             r = subprocess.run([go_bin, "env", "-json", "-changed=false", *GO_VARS], capture_output=True, timeout=60,
                                cwd=d, env=dict(os.environ, GOTOOLCHAIN="local", PWD=d), check=False)
@@ -554,7 +563,7 @@ def go_config(moddir: Path, go_bin: str | None = None) -> str | None:
         if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in GO_VARS):
             raise AuditError(f"`{go_bin} env -json -changed=false` in {d} failed (Go 1.23+ needed)")
         if (data["GOPROXY"] not in GO_PUBLIC_PROXIES or data["GOWORK"] not in ("", "off")
-                or re.search(r"(^|\s)--?(modfile|overlay)\b", data["GOFLAGS"])):
+                or re.search(r"modfile|overlay", data["GOFLAGS"])):
             return None
         patterns += [data[k] for k in GO_VARS[:3]]
     return ",".join(patterns)
