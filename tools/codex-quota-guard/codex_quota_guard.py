@@ -22,6 +22,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,6 +35,16 @@ BIN_ENV = "CODEX_QUOTA_CODEX_BIN"
 LIVE_TIMEOUT_S = 10.0
 SOURCE_LIVE = "codex app-server"
 SOURCE_SESSIONS = "session records"
+#: Variables the live probe passes on when present, as codex-review-loop's
+#: ``env.ALLOWED_VARS``: what Codex needs to run, authenticate over the network
+#: and find its tools. Nothing else (no NODE_OPTIONS, no OPENAI_BASE_URL) reaches it.
+LIVE_ALLOWED_VARS = (
+    "HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TERM", "LANG",
+    "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
+    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY",
+    "https_proxy", "http_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+)
 DEFAULT_MAX_PERCENT = 100.0
 MAX_SESSION_FILES = 20
 MAX_RECORD_BYTES = 1024 * 1024
@@ -61,6 +72,18 @@ class Status:
 
 class LiveError(Exception):
     """No live reading; the message says why and never carries account data."""
+
+
+class _Terminated(BaseException):
+    """SIGTERM or SIGHUP arrived while the live probe ran (see ``_cleanup_on_termination``)."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _raise_terminated(signum, frame):
+    raise _Terminated(signum)
 
 
 def codex_home(env=None) -> Path:
@@ -159,8 +182,12 @@ def latest_reading(home: Path) -> tuple[datetime, list[Window]] | None:
 
 
 def codex_executable(env) -> str | None:
-    """``CODEX_QUOTA_CODEX_BIN``, else ``codex`` on the caller's PATH (none without a PATH)."""
-    return env.get(BIN_ENV) or shutil.which("codex", path=env.get("PATH", ""))
+    """``CODEX_QUOTA_CODEX_BIN``, else ``codex``; a bare name is looked up on the caller's PATH
+    (none without a PATH)."""
+    name = env.get(BIN_ENV) or "codex"
+    if os.sep in name:
+        return name
+    return shutil.which(name, path=env.get("PATH", ""))
 
 
 def _await_reply(fd: int, deadline: float):
@@ -203,7 +230,10 @@ def windows_from_live(result, now: datetime) -> list[Window]:
         used, minutes, resets = raw.get("usedPercent"), raw.get("windowDurationMins"), raw.get("resetsAt")
         if resets is None and used == 0 and isinstance(minutes, int) and not isinstance(minutes, bool):
             # A window nothing has used since its reset has not started yet.
-            resets = now.timestamp() + minutes * 60
+            try:
+                resets = now.timestamp() + minutes * 60
+            except OverflowError:
+                continue
         window = _window({"used_percent": used, "window_minutes": minutes, "resets_at": resets})
         if window:
             windows.append(window)
@@ -216,26 +246,64 @@ def live_reading(home: Path, env=None, now: datetime | None = None,
                  timeout: float | None = None) -> tuple[datetime, list[Window]]:
     """Ask the logged-in Codex CLI (``codex app-server``, ``account/rateLimits/read``) for the
     account's current windows, with ``CODEX_HOME`` set to ``home``. No thread and no turn are
-    started: no model call, no subscription use, no credits. The CLI runs in its own process
-    group, which is killed after the reply or at the deadline (``codex`` is usually a launcher
-    whose native child shares its pipes). Raises LiveError."""
+    started: no model call, no subscription use, no credits. The reading is observed when the
+    reply arrives (``now`` overrides that for tests). Raises LiveError."""
     env = os.environ if env is None else env
     timeout = LIVE_TIMEOUT_S if timeout is None else timeout
     executable = codex_executable(env)
     if not executable:
         raise LiveError(f"codex CLI not found; set {BIN_ENV} or put codex on PATH")
-    child_env = dict(env)
+    if not (os.path.isfile(executable) and os.access(executable, os.X_OK)):
+        raise LiveError("codex app-server did not start: not an executable file")
+    child_env = {key: env[key] for key in LIVE_ALLOWED_VARS if key in env}
     child_env["CODEX_HOME"] = str(home)
+    with _cleanup_on_termination():
+        reply = _ask(executable, child_env, time.monotonic() + timeout, timeout)
+    if "result" not in reply:
+        error = reply.get("error")
+        detail = error.get("message") if isinstance(error, dict) else None
+        raise LiveError(f"codex app-server refused the rate-limit read: {str(detail or 'error')[:200]}")
+    now = datetime.now(timezone.utc) if now is None else now
+    return now, windows_from_live(reply["result"], now)
+
+
+class _cleanup_on_termination:
+    """While the probe runs, SIGTERM and SIGHUP (left at their default) raise, so the probe's
+    ``finally`` kills the Codex group; afterwards the signal is delivered again with its default
+    action. A caller's own handlers stay as they are."""
+
+    def __enter__(self):
+        self.saved = {}
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) == signal.SIG_DFL:
+                    self.saved[signum] = signal.signal(signum, _raise_terminated)
+        return self
+
+    def __exit__(self, kind, exc, tb):
+        for signum, handler in self.saved.items():
+            signal.signal(signum, handler)
+        if isinstance(exc, _Terminated):
+            os.kill(os.getpid(), exc.signum)
+        return False
+
+
+def _ask(executable: str, child_env: dict, deadline: float, timeout: float) -> dict:
+    """The reply to ``account/rateLimits/read``. The CLI runs in its own process group, killed
+    after the reply or at the deadline (``codex`` is usually a launcher whose native child shares
+    its pipes). It is started through ``/bin/sh -c 'exec ...'`` so that ``Popen`` returns at once:
+    an ``exec`` that blocks (macOS Gatekeeper holding a quarantined binary for a dialog) blocks
+    inside the child, where the deadline reaches it."""
     requests = [
         {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "codex-quota-guard", "version": "1"}}},
         {"method": "initialized"},
         {"id": 2, "method": "account/rateLimits/read"},
     ]
-    deadline = time.monotonic() + timeout
     try:
         proc = subprocess.Popen(
-            [executable, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, env=child_env, start_new_session=True, bufsize=0,
+            ["/bin/sh", "-c", 'exec "$0" app-server', executable],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=child_env, start_new_session=True, bufsize=0,
         )
     except (OSError, ValueError) as exc:
         detail = getattr(exc, "strerror", None) or exc.__class__.__name__
@@ -270,12 +338,7 @@ def live_reading(home: Path, env=None, now: datetime | None = None,
                 pass
     if reply is None:
         raise LiveError("codex app-server ended without a rate-limit reply")
-    if "result" not in reply:
-        error = reply.get("error")
-        detail = error.get("message") if isinstance(error, dict) else None
-        raise LiveError(f"codex app-server refused the rate-limit read: {str(detail or 'error')[:200]}")
-    now = datetime.now(timezone.utc) if now is None else now
-    return now, windows_from_live(reply["result"], now)
+    return reply
 
 
 def _max_percent(env) -> float:
@@ -300,7 +363,6 @@ def check(home: Path | None = None, now: datetime | None = None, env=None) -> St
     reason) from the session records. ``CODEX_QUOTA_LIVE=0`` skips the live reading."""
     env = os.environ if env is None else env
     home = codex_home(env) if home is None else home
-    now = datetime.now(timezone.utc) if now is None else now
     max_percent = _max_percent(env)
     reading, source, live_error = None, None, None
     if env.get(LIVE_ENV) != "0":
@@ -311,6 +373,8 @@ def check(home: Path | None = None, now: datetime | None = None, env=None) -> St
     if reading is None:
         reading = latest_reading(home)
         source = SOURCE_SESSIONS if reading else None
+    # Decided at the time the reading is in hand, not before the probe (up to its deadline earlier).
+    now = datetime.now(timezone.utc) if now is None else now
     fallback = f" (live reading failed: {live_error})" if live_error else ""
     if reading is None:
         return Status(False, f"no Codex rate-limit reading under {home / 'sessions'}{fallback}; not checked",

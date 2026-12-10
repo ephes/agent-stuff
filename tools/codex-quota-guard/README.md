@@ -12,10 +12,17 @@ The guard asks the logged-in Codex CLI for the account's current windows
 (`codex app-server`, request `account/rateLimits/read`; the same live source as
 `work usage collect-codex`). That request starts no thread and no turn: no
 model call, no subscription use, no credits. The CLI runs in its own process
-group with `CODEX_HOME` set to the guard's Codex home; after the reply, or
-after 10 seconds without one, the guard kills the whole group (`codex` is
-usually a launcher whose native child shares its pipes), so a hanging
-app-server costs at most those 10 seconds and leaves no process behind.
+group with `CODEX_HOME` set to the guard's Codex home and only the variables
+codex-review-loop passes to Codex (`HOME`, `PATH`, locale, proxy and CA
+settings; no `NODE_OPTIONS`, no `OPENAI_BASE_URL`). After the reply, or after
+10 seconds without one, the guard kills the whole group (`codex` is usually a
+launcher whose native child shares its pipes), so a hanging app-server costs
+at most those 10 seconds and leaves no process behind. It is started through
+`/bin/sh -c 'exec ...'`, so an `exec` that macOS Gatekeeper holds for a
+dialog (a quarantined binary) waits inside the child, where the deadline
+reaches it. A SIGTERM or SIGHUP to the guard during the probe (left at their
+default by the caller) kills the group first and then ends the guard as
+before. The reading counts from the moment the reply arrives.
 
 When the live reading fails (no `codex` binary, a start error, a refusal such
 as "not logged in", no usable windows, no reply in time) the guard falls back
