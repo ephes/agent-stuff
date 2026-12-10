@@ -1354,12 +1354,29 @@ class ClerkTests(Base):
 
 class ScheduleTests(Base):
     def test_other_scheduler_host_does_nothing(self):
-        self.st.flags["scheduler_host"] = "atlas"
+        self.st.flags = [{"name": "scheduler_host", "value": "atlas", "active": True, "expires_at": None}]
         self.st.add_run(name="q1", kind="implement", repo="ephes/demo")
         with mock.patch.object(ticks, "spawn") as spawn:
             done = schedule.schedule(self.client, host="studio")
         spawn.assert_not_called()
         self.assertEqual("scheduler_host is atlas", done["skipped"])
+
+    def test_expired_scheduler_host_returns_to_studio(self):
+        self.st.flags = [{"name": "scheduler_host", "value": "atlas", "active": False,
+                          "expires_at": "2020-01-01T00:00:00Z"}]
+        self.st.add_run(name="q1", kind="implement", repo="ephes/demo")
+        with mock.patch.object(ticks, "spawn") as spawn:
+            schedule.schedule(self.client, host="studio")
+        spawn.assert_called_once_with("q1")
+
+    def test_flag_in_keyed_responses(self):
+        for row, expected in (({"value": "atlas", "active": False}, None),
+                              ({"value": "atlas", "active": True}, "atlas"),
+                              ({"value": "atlas"}, "atlas"), ("atlas", "atlas")):
+            with self.subTest(row=row), mock.patch.object(
+                self.client, "call", return_value={"scheduler_host": row}
+            ):
+                self.assertEqual(self.client.flag("scheduler_host"), expected)
 
     def test_tick_creates_clerk_spawns_and_assigns(self):
         self.st.add_run(name="job9", kind="implement", repo="ephes/demo", handoff_state="stored",

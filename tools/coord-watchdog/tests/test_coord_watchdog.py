@@ -764,7 +764,8 @@ class WorkAppMode(unittest.TestCase):
         return cw.iso_utc(ts)
 
     def flags(self, rows):
-        (self.data / "flag.json").write_text(json.dumps({"flags": rows}))
+        flags = [{"active": True, "expires_at": None, **row} for row in rows]
+        (self.data / "flag.json").write_text(json.dumps({"flags": flags}))
 
     def beats(self, ages_min, now=T0):
         rows = [{"agent": a, "last_seen": self.iso(now - m * MIN), "note": ""} for a, m in ages_min.items()]
@@ -843,6 +844,14 @@ class WorkAppMode(unittest.TestCase):
         self.beats({"watchdog-studio": 1})
         rc, out = self.run_check()
         self.assertEqual(self.keys(out), ["heartbeat"])
+
+    def test_expired_watchdog_primary_returns_to_studio(self):
+        self.flags([{"name": "watchdog_primary", "value": "atlas", "active": False,
+                     "expires_at": self.iso(T0 - MIN)}])
+        self.beats({"coordinator": 120, "watchdog-atlas": 1})
+        rc, out = self.run_check(args=("check", "-v"))
+        self.assertIn("watchdog studio (primary)", out)
+        self.assertEqual((rc, self.keys(out)), (1, ["heartbeat"]))
 
     def test_secondary_reports_only_when_the_primary_is_stale(self):
         self.env["CW_HOST"] = "atlas"

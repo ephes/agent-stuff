@@ -699,6 +699,11 @@ def iso_utc(ts: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(ts))
 
 
+def active_flag(flags, name):
+    return next((row.get("value") for row in flags
+                 if row.get("name") == name and row.get("active") is not False), None)
+
+
 def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> bool:
     """Runs, coordinator heartbeat and the primary rule from the work app. Returns False when this
     instance is the secondary and the primary watchdog is fresh: then it reports only its own stopped
@@ -715,7 +720,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         return True
-    primary = next((f.get("value") for f in flags if f.get("name") == "watchdog_primary"), "") or "studio"
+    primary = active_flag(flags, "watchdog_primary") or "studio"
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
     if primary != cfg.host:
         seen = beats.get(f"watchdog-{primary}")

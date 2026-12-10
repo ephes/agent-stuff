@@ -153,6 +153,7 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   loaded host and to stop new starts on an overloaded one (work-ledger `docs/runs-api.md`, "Host
   placement"); the heartbeat is the only transport, so the watchdog must run on every execution
   host. Primary rule: the host named by flag `watchdog_primary` (default `studio`) is the primary.
+  When the flag expires, `studio` resumes the primary role.
   The secondary drops its other findings when it can read the work app and the primary's
   `watchdog-<host>` heartbeat is at most `PRIMARY_STALE_MIN` old; when that heartbeat is older or
   missing it reports `primary-stale` plus its own findings, and when the work app cannot be read,

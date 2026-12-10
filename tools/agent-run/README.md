@@ -305,7 +305,8 @@ the brief tells the clerk what is already pushed.
 ## schedule and plan-round
 
 `schedule` (LaunchAgent every minute) does nothing unless the flag `scheduler_host` (default
-`studio`) names this host. Under a local lock it creates `merge-<job>` clerk runs for stored
+`studio`) names this host. An expired `scheduler_host` returns scheduling to `studio`.
+Under a local lock it creates `merge-<job>` clerk runs for stored
 handoffs without a clerk (brief from `coordination/templates/clerk.md`), assigns queued
 implement/clerk runs that need the other host (`assign`), and spawns `agent-run <name>` detached
 for at most 3 queued runs per tick that fit here, skipping runs whose start was blocked here in

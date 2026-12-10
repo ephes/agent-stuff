@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return the primary watchdog role to `studio` when the work app marks `watchdog_primary` inactive.
+
 - The `waiter-stopped` finding says that a waiter stopped in the middle of an attempt keeps the
   lock it had just taken, instead of naming the locks an `--exclusive` waiter used to collect:
   since heavy-slot's change of 2026-12-10 an exclusive run takes one slot and a waiter holds no
