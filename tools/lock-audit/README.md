@@ -41,11 +41,16 @@ vendored tree does not); other directories are searched recursively, skipping `n
   resolved one), and every one of `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOFLAGS` must be empty,
   `GOWORK` empty or `off`, `GO111MODULE` empty, `on` or `auto`, `GOPROXY`
   `https://proxy.golang.org,direct`, `GOMOD` this very go.mod, and there must be no `vendor/`.
+  The local Go must also be the toolchain a build uses: the go.mod's `go` and `toolchain` lines
+  need no newer Go, and every `GOTOOLCHAIN` setting (environment, `go env -w` file,
+  `$GOROOT/go.env`) is `auto`, `local` or `local+auto` (another toolchain could bring another
+  configuration). Not on Windows (Go ignores the logical path there).
   Then Go fetches every requirement (a local replacement aside) from `proxy.golang.org`, so its
   path is public already. Otherwise, and without a `go` on `PATH`, every requirement of the go.mod
   is counted as not checked and never sent (all or nothing; a private-module setup just loses the
   Go part of the audit). A path Go could never download (`module.CheckPath`: e.g. no dot in the
-  first element) is withheld the same way. A failing `go env` or a missing variable is an error
+  first element), or a required version the go.mod itself `exclude`s (Go builds another one), is
+  withheld the same way. A failing `go env` or a missing variable is an error
   (exit 2).
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;

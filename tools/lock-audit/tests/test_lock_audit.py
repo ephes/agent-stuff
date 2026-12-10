@@ -466,6 +466,11 @@ class GoModTest(Base):
         self.assertEqual(1, len(data["notes"]), data["notes"])
         self.assertIn("1 package(s) of a non-public or unknown registry not checked", data["notes"][0])
 
+    def test_excluded_requirement_is_withheld(self):
+        text = "require example.com/a v1.0.0\nrequire example.com/b v1.0.0\nexclude example.com/a v1.0\n"
+        self.assertEqual({"example.com/a": lock_audit.PRIVATE, "example.com/b": "main"},
+                         {p.name: p.group for p in lock_audit.parse_gomod(text, "g")})
+
     def test_groups_and_replace(self):
         pkgs = lock_audit.parse_gomod(GO_MOD, "go.mod")
         self.assertEqual({"golang.org/x/crypto": "main", "github.com/twitchtv/twirp": "main",
@@ -488,14 +493,28 @@ class GoModTest(Base):
         gomod = moddir / "go.mod"
         want = ('[ "$1 $2 $3 $GOTOOLCHAIN $(pwd -P)" = "env -json -changed=false local %s" ] || exit 3'
                 % os.path.realpath(moddir))
+        goroot = self.tmp / "goroot"
+        goroot.mkdir()
+        (goroot / "go.env").write_text("GOPROXY=https://proxy.golang.org,direct\nGOTOOLCHAIN=auto\n")
         answer = {"GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOFLAGS": "", "GOWORK": "",
-                  "GO111MODULE": "", "GOPROXY": "https://proxy.golang.org,direct", "GOMOD": str(gomod)}
+                  "GO111MODULE": "", "GOPROXY": "https://proxy.golang.org,direct", "GOMOD": str(gomod),
+                  "GOVERSION": "go1.27.4", "GOENV": str(self.tmp / "no-env-file"), "GOROOT": str(goroot)}
+        env = mock.patch.dict(os.environ, {"GOTOOLCHAIN": ""})
+        env.start()
+        self.addCleanup(env.stop)
         self.assertTrue(REAL_GO_SENDABLE(gomod, self.fake_go(want + "\necho '" + json.dumps(answer) + "'")))
         self.assertTrue(REAL_GO_SENDABLE(gomod, self.fake_go("echo '" + json.dumps(answer | {"GOWORK": "off"}) + "'")))
         for change in ({"GOPRIVATE": "corp.example"}, {"GONOPROXY": "x"}, {"GONOSUMDB": "x"},
                        {"GOFLAGS": "-mod=mod"}, {"GOWORK": "/w/go.work"}, {"GO111MODULE": "off"},
                        {"GOPROXY": "https://goproxy.corp.example,direct"}, {"GOPROXY": "https://proxy.golang.org"},
-                       {"GOMOD": ""}, {"GOMOD": "/dev/null"}, {"GOMOD": str(self.tmp / "py" / "uv.lock")}):
+                       {"GOMOD": ""}, {"GOMOD": "/dev/null"}, {"GOMOD": str(self.tmp / "py" / "uv.lock")},
+                       {"GOVERSION": "go1.27.3"},  # the go.mod's toolchain line asks for a newer Go
+                       {"GOVERSION": "devel go1.28-abc"}, {"GOENV": str(self.tmp / "goenv")},
+                       {"GOROOT": str(self.tmp / "goroot2")}, {"GOROOT": str(self.tmp)}):
+            (self.tmp / "goenv").write_text("GOTOOLCHAIN=go1.28.0+auto\n")
+            (self.tmp / "goroot2").mkdir(exist_ok=True)
+            (self.tmp / "goroot2" / "go.env").write_text("GOTOOLCHAIN=path\n")
+            (self.tmp / "go.env").mkdir(exist_ok=True)  # not a regular file
             go = self.fake_go("cat <<'EOF'\n" + json.dumps(answer | change) + "\nEOF")
             self.assertFalse(REAL_GO_SENDABLE(gomod, go), change)  # nothing of this go.mod is sent
         for body in ("exit 1", "echo '{}'", "echo '" + json.dumps({k: answer[k] for k in list(answer)[:7]}) + "'"):
@@ -503,6 +522,14 @@ class GoModTest(Base):
                 REAL_GO_SENDABLE(gomod, self.fake_go(body))
         with mock.patch.object(lock_audit.shutil, "which", return_value=None):
             self.assertFalse(REAL_GO_SENDABLE(gomod))  # no go: nothing is sent
+        go = self.fake_go("echo '" + json.dumps(answer) + "'")
+        with mock.patch.dict(os.environ, {"GOTOOLCHAIN": "go1.27.4+auto"}):
+            self.assertFalse(REAL_GO_SENDABLE(gomod, go))
+        with mock.patch.object(lock_audit.os, "name", "nt"):
+            self.assertFalse(REAL_GO_SENDABLE(gomod, go))  # Go ignores PWD on Windows
+        self.assertEqual((1, 21, -1, 0, 0), lock_audit.go_release("1.21"))
+        self.assertTrue(lock_audit.go_release("1.21") < lock_audit.go_release("1.21rc1")
+                        < lock_audit.go_release("go1.21.0") < lock_audit.go_release("1.21.1"))
         go = self.fake_go("echo '" + json.dumps(answer) + "'")
         cwd = os.getcwd()
         os.chdir(self.tmp)
@@ -656,6 +683,7 @@ class GoModTest(Base):
                      "replace a/b => example.com/dep v2.0.0\n",
                      "require a/b\u2028v1.0.0\n",
                      "replace example.com/unused/v1 => ./local\n",
+                     "exclude example.com/a\n",
                      "require example.com/a/v2 v1.0.0\n",
                      "replace a/b => /abs/lib v1.0.0\n"):
             (self.tmp / "go" / "go.mod").write_text(body)

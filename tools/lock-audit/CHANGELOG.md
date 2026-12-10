@@ -7,8 +7,9 @@
   checks the replacement, one by a local directory is never sent. Go modules are sent only when Go
   reports its default configuration for the module directory (`go env -json -changed=false`, Go
   1.23+: no `GOPRIVATE`/`GONOPROXY`/`GONOSUMDB`/`GOFLAGS`, no workspace, modules on, the default
-  `GOPROXY`, `GOMOD` this file) and there is no `vendor/`; otherwise, and without `go` on PATH,
-  every requirement is counted as not checked. A path Go could not download is withheld too. The
+  `GOPROXY`, `GOMOD` this file, the local Go is the toolchain a build uses) and there is no
+  `vendor/`; otherwise, without `go` on PATH, and on Windows every requirement is counted as not
+  checked. A path Go could not download and an excluded required version are withheld too. The
   fix of a Go advisory is picked by SemVer precedence (pseudo-versions are pre-releases); the other
   comparison ignores a `v` prefix and build metadata. A malformed go.mod (also an invalid version)
   or a failing `go env` is an error (exit 2). An error of a lockfile parser now names the lockfile.
