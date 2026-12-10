@@ -8,11 +8,23 @@ paid credits: the call runs and spends credits. On 2026-11-01 a coordinator
 started two reviews and a worker two days after the weekly window had filled,
 because nothing refused.
 
-The guard reads the newest rate-limit reading from Codex's own session records
-(`$CODEX_HOME/sessions/**/rollout-*.jsonl`, default `~/.codex`; the same source
-as `work usage collect-codex`). It blocks while any window (weekly or 5-hour)
-is at or above the limit and its reset time has not passed. Only the windows
-and the event time are read; no session content and no credit balance.
+The guard asks the logged-in Codex CLI for the account's current windows
+(`codex app-server`, request `account/rateLimits/read`; the same live source as
+`work usage collect-codex`). That request starts no thread and no turn: no
+model call, no subscription use, no credits. The CLI runs in its own process
+group with `CODEX_HOME` set to the guard's Codex home; after the reply, or
+after 10 seconds without one, the guard kills the whole group (`codex` is
+usually a launcher whose native child shares its pipes), so a hanging
+app-server costs at most those 10 seconds and leaves no process behind.
+
+When the live reading fails (no `codex` binary, a start error, a refusal such
+as "not logged in", no usable windows, no reply in time) the guard falls back
+to the newest reading in Codex's own session records
+(`$CODEX_HOME/sessions/**/rollout-*.jsonl`, default `~/.codex`) and says why
+in its message (`via session records (live reading failed: ...)`). It blocks
+while any window (weekly or 5-hour) is at or above the limit and its reset
+time has not passed. Only the windows and the observation time are read; no
+session content, account id or credit balance.
 
 ```sh
 tools/codex-quota-guard/bin/codex-quota-guard            # exit 0 OK, 3 blocked
@@ -24,22 +36,32 @@ tools/codex-quota-guard/bin/codex-quota-guard --quiet    # print only when block
 |----------|--------|
 | `CODEX_QUOTA_ALLOW_CREDITS=1` | Do not block (the owner decided a credit-funded run is fine); the message still says so |
 | `CODEX_QUOTA_MAX_PERCENT` | Block from this percentage instead of 100 (0 < value <= 100) |
-| `CODEX_HOME` | Where Codex keeps its session records |
+| `CODEX_HOME` | The Codex home: its login answers the live reading, its session records are the fallback |
+| `CODEX_QUOTA_LIVE=0` | Skip the live reading and read only the session records (tests, or a host whose `codex app-server` hangs) |
+| `CODEX_QUOTA_CODEX_BIN` | The `codex` executable for the live reading (default: `codex` on `PATH`) |
 
-Without any reading (a fresh machine, or only Pi in use) it does not block and
-says the limit was not checked. A reading is only as fresh as the last Codex
-session on this machine; Pi's openai-codex calls draw on the same subscription
-but write no Codex records.
+`--json` prints `blocked`, `message`, `observed_at`, `windows`, `source`
+(`codex app-server`, `session records`, or `null` without a reading) and
+`live_error` (why the live reading failed, else `null`). A block message keeps
+the fixed shape `Codex <window> limit is at <n>% until <time> UTC (reading from
+<time> UTC)` that agent-run passes on (`GUARD_BLOCK_RE` in
+`tools/agent-run/agent_run/launch.py`); the source follows it.
+
+Without any reading (no live answer and no session records, for instance a
+fresh machine) it does not block and says the limit was not checked, with the
+live failure. The fallback is only as fresh as the last Codex session on this
+machine; Pi's openai-codex calls draw on the same subscription but write no
+Codex records, which the live reading does see.
 
 Users: `codex-review-loop` and `pi-review-loop` call it before every review
-(`PROVIDER_ERROR`, `failure_kind` `quota` for Codex). Launchers that start
-`codex exec` directly live outside this repository and must call it first;
-the owner's Codex worker launcher (`coordination/codex/run.sh` in the
-work-planning folder, not in this repo) does.
+(`PROVIDER_ERROR`, `failure_kind` `quota` for Codex), and `agent-run` runs it
+(`--quiet`) right before every Codex start. Each call may take up to the 10
+seconds of the live deadline. Launchers outside this repository that start
+`codex exec` directly must call it first.
 
 Tests: `cd tools/codex-quota-guard && python3.14 -m unittest discover -s tests -t .`
 
-Observations are ordered by their UTC event time within each file and across
+In the session records, observations are ordered by their UTC event time within each file and across
 files, among the 20 most recently modified session files, independent of
 physical line order. Equal times retain the
 first observation (files are considered in descending mtime/name order).

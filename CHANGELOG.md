@@ -5,6 +5,16 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `tools/codex-quota-guard` reads the Codex limit live (scout L 1210, bundle 1): it asks the
+  logged-in Codex CLI (`codex app-server`, `account/rateLimits/read`; no model call, no credits)
+  in its own process group, killed after the reply or after 10 s, and falls back to the session
+  records with the reason in its message. Before, it read only this host's session records, so a
+  limit used up through Pi or on another host went unseen and a start spent paid credits. `--json`
+  has `source` and `live_error`; `CODEX_QUOTA_LIVE=0` skips the live reading,
+  `CODEX_QUOTA_CODEX_BIN` names the binary. The block line keeps the shape agent-run passes on
+  (agent-run test against the real guard). The review-loop test packages set `CODEX_QUOTA_LIVE=0`,
+  so no test reaches a real `codex`. `coordinator-start/file-flow.md` no longer says a Codex
+  reading is only as new as the last Codex session.
 - Codex rules (`coordination/rules/codex-common.md`) are one current version again (scout G 1209,
   bundle 8): the seven dated addenda, several of which overrode older ones, are merged into
   sections (Setup, Load and tests, Each slice, Limits, Review gate, Handoff and closeout, Final

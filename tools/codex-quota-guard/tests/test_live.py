@@ -1,0 +1,240 @@
+"""The live reading (``codex app-server``) and its fallback to the session records.
+
+A fake ``codex`` stands in for the CLI; no test starts a real one (the fakes are
+named through CODEX_QUOTA_CODEX_BIN and PATH is empty).
+"""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+import codex_quota_guard as guard
+
+NOW = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
+FUTURE = int((NOW + timedelta(days=3)).timestamp())
+GUARD_BIN = Path(__file__).resolve().parent.parent / "bin" / "codex-quota-guard"
+
+
+def limits(used, resets=FUTURE, minutes=10080, key="primary"):
+    window = {"usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets}
+    return {"result": {"accountId": "acct-secret", "rateLimits": {
+        key: window, "planType": "pro", "credits": {"hasCredits": True, "balance": "123.4"}}}}
+
+
+def session_event(used):
+    return {"timestamp": "2026-11-01T11:00:00Z", "type": "event_msg", "payload": {"rate_limits": {
+        "primary": {"used_percent": used, "window_minutes": 10080, "resets_at": FUTURE}}}}
+
+
+def stopped(pid, wait=5.0):
+    """Gone or a zombie (killed, not yet reaped by init) within ``wait`` seconds."""
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout
+        if state.strip().startswith("Z"):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class LiveTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "codex-home"
+        (self.home / "sessions").mkdir(parents=True)
+        self.seen = self.tmp / "seen.json"
+
+    def fake(self, reply=None, *, sleep=0, launcher=False, mode="reply"):
+        """A ``codex`` that answers ``account/rateLimits/read`` with ``reply``. ``mode``:
+        ``reply``; ``exit`` (ends without a reply); ``silent`` (reads on, never answers).
+        ``launcher``: like the npm ``codex``, a wrapper whose child shares its pipes."""
+        script = self.tmp / ("codex-inner" if launcher else "codex")
+        script.write_text(f"""#!{sys.executable}
+import json, os, sys, time
+with open({str(self.seen)!r}, "w") as handle:
+    json.dump({{"argv": sys.argv[1:], "codex_home": os.environ.get("CODEX_HOME"), "pid": os.getpid()}}, handle)
+reply = json.loads({json.dumps(json.dumps(reply))})
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("id") == 1:
+        print(json.dumps({{"id": 1, "result": {{}}}}), flush=True)
+        print("not json", flush=True)
+        print(json.dumps({{"method": "remoteControl/status/changed", "params": {{}}}}), flush=True)
+    elif message.get("id") == 2:
+        if {mode!r} == "exit":
+            sys.exit(0)
+        if {mode!r} == "silent":
+            continue
+        time.sleep({sleep})
+        print(json.dumps({{"id": 2, **reply}}), flush=True)
+""")
+        script.chmod(0o755)
+        if launcher:
+            wrapper = self.tmp / "codex"
+            wrapper.write_text(f'#!/bin/sh\n"{script}" "$@"\n')
+            wrapper.chmod(0o755)
+            return wrapper
+        return script
+
+    def env(self, binary, **extra):
+        return {"PATH": "", guard.BIN_ENV: str(binary), **extra}
+
+    def write_sessions(self, used):
+        path = self.home / "sessions" / "rollout-a.jsonl"
+        path.write_text(json.dumps(session_event(used)) + "\n")
+
+    def check(self, env):
+        return guard.check(home=self.home, now=NOW, env=env)
+
+    def test_full_live_window_blocks_although_old_sessions_say_40(self):
+        self.write_sessions(40)
+        status = self.check(self.env(self.fake(limits(100))))
+        self.assertTrue(status.blocked)
+        self.assertEqual(status.source, guard.SOURCE_LIVE)
+        self.assertIsNone(status.live_error)
+        self.assertEqual(status.observed_at, NOW)
+        self.assertIn("weekly limit is at 100%", status.message)
+        self.assertIn("via codex app-server", status.message)
+        self.assertNotIn("123.4", status.message)
+        self.assertNotIn("acct", status.message)
+        seen = json.loads(self.seen.read_text())
+        self.assertEqual(seen["argv"], ["app-server"])
+        self.assertEqual(seen["codex_home"], str(self.home))
+
+    def test_open_live_window_allows_although_old_sessions_say_100(self):
+        self.write_sessions(100)
+        status = self.check(self.env(self.fake(limits(40))))
+        self.assertFalse(status.blocked)
+        self.assertIn("weekly 40%", status.message)
+        self.assertIn("via codex app-server", status.message)
+
+    def test_secondary_window_and_unstarted_window(self):
+        reply = limits(100, minutes=300, key="secondary")
+        reply["result"]["rateLimits"]["primary"] = {"usedPercent": 0, "windowDurationMins": 10080, "resetsAt": None}
+        status = self.check(self.env(self.fake(reply)))
+        self.assertTrue(status.blocked)
+        self.assertIn("5-hour", status.message)
+        weekly = next(w for w in status.windows if w.label == "weekly")
+        self.assertEqual(weekly.resets_at, NOW + timedelta(days=7))
+
+    def test_refusal_falls_back_to_the_sessions_with_the_reason(self):
+        self.write_sessions(100)
+        status = self.check(self.env(self.fake({"error": {"code": -1, "message": "not logged in"}})))
+        self.assertTrue(status.blocked)
+        self.assertEqual(status.source, guard.SOURCE_SESSIONS)
+        self.assertIn("refused the rate-limit read: not logged in", status.live_error)
+        self.assertIn("via session records (live reading failed: codex app-server refused", status.message)
+        self.assertRegex(status.message, r"^Codex weekly limit is at 100% until .* UTC \(reading from .* UTC\) ")
+
+    def test_unusable_reply_falls_back(self):
+        self.write_sessions(40)
+        status = self.check(self.env(self.fake({"result": {"rateLimits": {"primary": {"usedPercent": "x"}}}})))
+        self.assertFalse(status.blocked)
+        self.assertEqual(status.source, guard.SOURCE_SESSIONS)
+        self.assertIn("no usable rate-limit windows", status.live_error)
+
+    def test_exit_without_reply_falls_back(self):
+        self.write_sessions(100)
+        status = self.check(self.env(self.fake(mode="exit")))
+        self.assertTrue(status.blocked)
+        self.assertIn("ended without a rate-limit reply", status.live_error)
+
+    def test_silence_until_the_deadline_falls_back_and_stops_the_group(self):
+        self.write_sessions(100)
+        binary = self.fake(mode="silent", launcher=True)
+        started = time.monotonic()
+        with mock.patch.object(guard, "LIVE_TIMEOUT_S", 1.0):
+            status = self.check(self.env(binary))
+        self.assertLess(time.monotonic() - started, 8)
+        self.assertTrue(status.blocked)
+        self.assertEqual(status.source, guard.SOURCE_SESSIONS)
+        self.assertIn("no rate-limit reply within 1s", status.live_error)
+        self.assertTrue(stopped(json.loads(self.seen.read_text())["pid"]), "orphaned codex child")
+
+    def test_slow_reply_past_the_deadline_stops_the_child_behind_a_launcher(self):
+        binary = self.fake(limits(10), sleep=60, launcher=True)
+        with self.assertRaisesRegex(guard.LiveError, "within 0.5s"):
+            guard.live_reading(self.home, self.env(binary), NOW, timeout=0.5)
+        self.assertTrue(stopped(json.loads(self.seen.read_text())["pid"]))
+
+    def test_child_is_stopped_after_the_reply(self):
+        # The fake keeps reading stdin after its answer; only the guard's kill ends it.
+        guard.live_reading(self.home, self.env(self.fake(limits(10), launcher=True)), NOW)
+        self.assertTrue(stopped(json.loads(self.seen.read_text())["pid"]))
+
+    def test_start_failures_fall_back(self):
+        self.write_sessions(100)
+        missing = self.tmp / "missing-codex"
+        status = self.check(self.env(missing))
+        self.assertTrue(status.blocked)
+        self.assertIn("did not start", status.live_error)
+        not_executable = self.tmp / "plain-file"
+        not_executable.write_text("x")
+        self.assertIn("did not start", self.check(self.env(not_executable)).live_error)
+        status = self.check({"PATH": str(self.tmp / "empty")})
+        self.assertIn("codex CLI not found", status.live_error)
+
+    def test_no_live_and_no_sessions_says_not_checked_with_the_reason(self):
+        status = self.check({"PATH": ""})
+        self.assertFalse(status.blocked)
+        self.assertIsNone(status.source)
+        self.assertIn("codex CLI not found", status.message)
+        self.assertIn("not checked", status.message)
+
+    def test_live_off_does_not_start_codex(self):
+        self.write_sessions(100)
+        status = self.check(self.env(self.fake(limits(10)), **{guard.LIVE_ENV: "0"}))
+        self.assertTrue(status.blocked)
+        self.assertEqual(status.source, guard.SOURCE_SESSIONS)
+        self.assertIsNone(status.live_error)
+        self.assertNotIn("live reading failed", status.message)
+        self.assertFalse(self.seen.exists())
+
+    def test_override_still_applies_to_a_live_block(self):
+        status = self.check(self.env(self.fake(limits(100)), **{guard.ALLOW_ENV: "1"}))
+        self.assertFalse(status.blocked)
+        self.assertIn("Allowed by", status.message)
+
+    def test_cli_json_names_the_source(self):
+        self.write_sessions(40)
+        env = {"CODEX_HOME": str(self.home), **self.env(self.fake(limits(100, resets=int(time.time()) + 3600)))}
+        with mock.patch.dict(os.environ, env, clear=True):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(guard.main(["--json"]), guard.EXIT_BLOCKED)
+            data = json.loads(out.getvalue())
+            self.assertEqual((data["blocked"], data["source"], data["live_error"]), (True, "codex app-server", None))
+            self.assertEqual(data["windows"][0]["used_percent"], 100)
+        with mock.patch.dict(os.environ, {**env, guard.LIVE_ENV: "0"}, clear=True):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(guard.main(["--json"]), guard.EXIT_OK)
+            self.assertEqual(json.loads(out.getvalue())["source"], "session records")
+
+    def test_installed_entry_point_exits_3_on_a_full_live_reading(self):
+        self.write_sessions(40)
+        env = {"CODEX_HOME": str(self.home), "HOME": str(self.tmp),
+               **self.env(self.fake(limits(100, resets=int(time.time()) + 3600)))}
+        proc = subprocess.run([sys.executable, str(GUARD_BIN), "--quiet"], env=env, check=False,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, guard.EXIT_BLOCKED, proc.stderr)
+        self.assertIn("via codex app-server; a Codex run now would spend paid credits", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+
+if __name__ == "__main__":
+    unittest.main()
