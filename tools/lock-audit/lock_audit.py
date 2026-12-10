@@ -511,15 +511,13 @@ def go_private(module: str, patterns: list[str]) -> bool:
 
 
 GO_PRIVATE_VARS = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB")
-GO_ORIGIN_VARS = ("GOPROXY", "GOSUMDB")
-GO_DEFAULTS = {"GOPROXY": "https://proxy.golang.org,direct", "GOSUMDB": "sum.golang.org"}
+GO_DEFAULT_PROXY = "https://proxy.golang.org,direct"
 
 
-def go_public_origin(goproxy: str, gosumdb: str) -> bool:
-    """Whether Go asks Google's public proxy or checksum database about a module that no private
-    pattern matches; only then is the module path public already."""
-    first = re.split(r"[,|]", goproxy.strip(), maxsplit=1)[0].rstrip("/")
-    return first == "https://proxy.golang.org" or gosumdb.strip().split("+")[0].split()[:1] == ["sum.golang.org"]
+def go_public_origin(goproxy: str) -> bool:
+    """Whether Go fetches a module that no private pattern matches through Google's public proxy
+    first; only then is its path public already."""
+    return re.split(r"[,|]", goproxy, maxsplit=1)[0].rstrip("/") == "https://proxy.golang.org"
 
 
 def go_env_file() -> Path | None:
@@ -539,13 +537,13 @@ def go_env_file() -> Path | None:
 
 def go_private_patterns(go_bin: str | None = None) -> str:
     """The modules not to send, as comma-joined Go path patterns: GOPRIVATE, GONOPROXY and
-    GONOSUMDB, or ``*`` (every module) when Go asks neither proxy.golang.org nor sum.golang.org
-    (``GOPROXY``, ``GOSUMDB``). A module Go fetches through the public proxy or checks against the
-    public checksum database has a public path already, so Go's own view is the boundary. With a
+    GONOSUMDB, or ``*`` (every module) when ``GOPROXY`` does not start with proxy.golang.org. A
+    module Go fetches through the public proxy has a public path already, so Go's own view is the
+    boundary. With a
     ``go`` on PATH it answers (``go env -json -changed=false``, Go 1.23+, in the caller's directory
     with the local toolchain, every variable required; any failure is an error). Without one: the
-    environment, else the ``go env -w`` file, else Go's defaults."""
-    names = GO_PRIVATE_VARS + GO_ORIGIN_VARS
+    environment, else the ``go env -w`` file (an empty value there counts), else Go's default."""
+    names = GO_PRIVATE_VARS + ("GOPROXY",)
     go_bin = go_bin if go_bin is not None else shutil.which("go")
     if go_bin:
         try:
@@ -574,8 +572,9 @@ def go_private_patterns(go_bin: str | None = None) -> str:
                 key, sep, val = line.partition("=")
                 if sep and key in names:
                     saved[key] = val
-        values = {k: os.environ.get(k) or saved.get(k) or GO_DEFAULTS.get(k, "") for k in names}
-    if not go_public_origin(values["GOPROXY"], values["GOSUMDB"]):
+        defaults = {k: "" for k in GO_PRIVATE_VARS} | {"GOPROXY": GO_DEFAULT_PROXY}
+        values = {k: os.environ.get(k) or saved.get(k, defaults[k]) for k in names}
+    if not go_public_origin(values["GOPROXY"]):
         return "*"
     return ",".join(values[k] for k in GO_PRIVATE_VARS)
 
