@@ -33,13 +33,17 @@ vendored tree does not); other directories are searched recursively, skipping `n
   provides a package to the build at its selected version; `go.sum` also holds versions that are
   not selected and is not read. A `replace` by another module (`old [v] => new v`) checks the
   replacement under its own path and version (a replace naming another version of `old` has no
-  effect); a replacement by a local directory (`=> ../lib`) is local code and never sent. go.mod
-  names no registry, so a module whose path `GOPRIVATE` (environment variable, Go's
-  path-prefix glob rule) matches is counted as not checked and never sent; every other module is
-  public by its path. Versions go to OSV as written (`v1.2.3`, `v8.1.3+incompatible`,
-  pseudo-versions; OSV answers them like the bare form). The Go standard library and the
-  `toolchain` line are not checked: the line is only the lowest toolchain, not the one that builds.
-  A malformed `require` or `replace` line, an unclosed block or a bad quoted path is an error (exit 2).
+  effect); a replacement by a local directory (`=> ../lib`, Go's directory rule for every
+  system's path syntax) is local code and never sent. go.mod names no registry, so a module whose
+  path `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` matches (as Go reads them: the environment, else
+  the file `go env -w` writes, `GOENV` or `~/Library/Application Support/go/env`; Go's path-prefix
+  glob rule) is counted as not checked and never sent; every other module is public by its path.
+  Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
+  `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;
+  OSV answers them like the bare form). The Go standard library and the `toolchain` line are not
+  checked: the line is only the lowest toolchain, not the one that builds. A malformed `require`
+  or `replace` line (also an invalid version), an unclosed block or a bad quoted path is an error
+  (exit 2).
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
@@ -56,8 +60,9 @@ One tab-separated line per finding on stdout:
 - severity: the advisory's label (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`), `INFO:<kind>` for
   RustSec notices (`unmaintained`, `unsound`), `CVSS` when only a vector is given, else `UNKNOWN`.
 - fix: the fixed version of the range the installed version is in, else the lowest fix above it,
-  else `-` (for Go as OSV writes it: no `v`, possibly a pseudo-version or `+incompatible`; the
-  comparison ignores the `v` and build metadata and orders pseudo-versions by their timestamp). The daily digest of coord-watchdog shows the highest of these per package version
+  else `-` (for Go as OSV writes it: no `v`, possibly a pseudo-version or `+incompatible`; Go
+  versions compare by SemVer precedence, so a pseudo-version is a pre-release ordered by its
+  timestamp). The daily digest of coord-watchdog shows the highest of these per package version
   ("höchster Fix"): a hint, not a proven upgrade target (an advisory's ranges can reopen later).
 - group: for `uv.lock` how the project reaches the package: `main` (runtime), a dependency group
   (`dev`, `docs`, …) or `extra:<name>`, comma-separated when several and not `main`; for npm `dev`
@@ -109,4 +114,4 @@ cd tools/lock-audit && python3.14 -m unittest discover -s tests -t .
 
 Hermetic: small lockfile fixtures and a fake OSV transport (more than one block, page tokens,
 withdrawn advisories, aliases, network errors, dev groups, the allowlist, a go.mod with direct,
-indirect, replaced, locally replaced and `GOPRIVATE` modules and Go version forms).
+indirect, replaced, locally replaced and `GOPRIVATE` modules, Go syntax and version forms).
