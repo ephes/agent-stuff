@@ -53,12 +53,20 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   of M`, or a server without totals) or `truncated: true` is an incomplete
   read: read again before concluding that something does not exist.
 - **Check rejections** (`work rejected --search "<words>" [--project P]
-  [--json]`) before creating an item or proposing work (**Planning**).
+  [--json]`) and existing items (`work items --search "<words>"`, every word
+  across the item fields) before creating an item or proposing work
+  (**Planning**).
+- **Follow changes** (`work events --after <id> [--json]`): one page of item
+  events since `<id>`, oldest first; keep the printed `next_after` and call
+  again while more follow.
 - **Update** (`work upsert <slug> ...`) when stage, owner or next action
   changes, the item becomes blocked, or new evidence (commit, receipt,
   install) exists.
 - **Note progress** (`work note <slug> "<text>" [--link URL]`, listed by
-  `work notes <slug>`): appends history without touching fields.
+  `work notes <slug>`): appends history without touching fields. For `note`
+  and `ask`, `--idempotency-key KEY` (e.g. `uuidgen`, one per intended write)
+  makes a retry after a lost answer safe: repeat the exact command with the
+  same key and nothing is added twice.
 - **Ask** (`work ask <slug> "<text>" --kind question|approval|acceptance`)
   only for C-class decisions (`multi-agent-coordination`, **Decision
   classes**) and the rare acceptance checks below. Unknown means investigate
@@ -203,7 +211,12 @@ work run resolve-intent NAME --note TEXT
 work flag list | set NAME VALUE --reason R [--expires-at ISO] | clear NAME
 work heartbeat coordinator --note "periodic check"
 work heartbeats
+work hosts [--json]                    # per host: heartbeat age, load, heavy slots, placement pressure
 ```
+
+Each run has an owner-only, read-only page `/runs/<name>/` (brief, attempts
+with host, pool, model, exit code and report, parent and child runs, merge
+SHA); item pages and the System page link to it.
 
 Starting, reporting and handoffs are `agent-run`'s job
 (`~/projects/agent-stuff/tools/agent-run/bin/agent-run <name>`), not `work run

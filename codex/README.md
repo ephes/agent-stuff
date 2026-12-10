@@ -15,6 +15,10 @@ Skills for the Codex coding agent.
 | `work-ledger` | Read and update the work app via its CLI/API; one agent-neutral copy shared with Claude and Pi |
 | `multi-agent-coordination` | Coordinator playbook for running many workers; one agent-neutral copy shared with Claude and Pi |
 | `coordinator-start` | Restart procedure for the owner's Claude coordinator session; lives here with the shared coordination skills, installed for Claude only |
+| `parity-improve` | pipy only: turn captured parity-loop lessons into gated edits |
+| `pipy-parity-loop` | pipy only: drive one pi-mono parity gap end to end |
+| `workspace-wrap-up` | Wrap up a multi-repo workspace: validate, commit per repo, sync/promote, report pushed refs |
+| `tmux-transient-ui-verify` | Compare transient terminal UI states from sampled tmux frames (Claude has its own copy) |
 
 `opus-review-loop` remains in the repository as an uninstalled compatibility
 shim for older CLI callers. New skill references must use `claude-review-loop`.

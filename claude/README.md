@@ -16,6 +16,7 @@ Skills and command prompts for Claude Code.
 | `multi-agent-coordination` (shared) | Coordinator playbook for running many workers, loaded from `../codex/skills/multi-agent-coordination` |
 | `coordinator-start` (shared) | Restart procedure for the coordinator session (mandate from the ledger, periodic check, one recurring 30-minute check), loaded from `../codex/skills/coordinator-start` |
 | `claude-review-loop` (shared dependency) | Supervised Claude gate loaded from `../codex/skills/claude-review-loop` |
+| `tmux-transient-ui-verify` | Compare transient terminal UI states from sampled tmux frames (Codex has its own copy) |
 
 ## Commands
 
