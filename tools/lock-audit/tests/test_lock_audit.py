@@ -256,6 +256,36 @@ class PreviewTest(Base):
         self.assertEqual(report["lockfiles"], [])
         self.assertIn(str(allowlist), report["errors"][0])
 
+    def test_preview_does_not_run_git_fsmonitor(self):
+        repo, marker = self.tmp / "py", self.tmp / "fsmonitor-ran"
+        hook = self.tmp / "hook.sh"
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+        hook.chmod(0o755)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "core.fsmonitor", str(hook)], check=True)
+        rc, out, err = self.run_cli("--preview", "--json", repo)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(json.loads(out)["lockfiles"][0]["path"], str(repo / "uv.lock"))
+        self.assertFalse(marker.exists())
+
+    def test_preview_rejects_misspelled_allowlist_table(self):
+        allowlist = self.tmp / "typo.toml"
+        allowlist.write_text('[[allows]]\nid = "X"\nreason = "r"\nexpires = 2099-01-01\n')
+        rc, out, err = self.run_cli("--preview", "--json", "--allowlist", allowlist, self.tmp / "py")
+        self.assertEqual((rc, err), (2, ""))
+        report = json.loads(out)
+        self.assertEqual(report["lockfiles"], [])
+        self.assertIn("unknown keys ['allows']", report["errors"][0])
+
+    def test_preview_unresolvable_home_in_allowlist_path(self):
+        rc, out, err = self.run_cli("--preview", "--json", "--allowlist", "~no-such-user-x10/a.toml",
+                                    self.tmp / "py")
+        self.assertEqual((rc, err), (2, ""))
+        report = json.loads(out)
+        self.assertEqual(report["lockfiles"], [])
+        self.assertIn("~no-such-user-x10/a.toml", report["errors"][0])
+
     def test_preview_bad_lockfile_keeps_readable_files(self):
         path = self.tmp / "py" / "uv.lock"
         path.write_bytes(b"\xff")
