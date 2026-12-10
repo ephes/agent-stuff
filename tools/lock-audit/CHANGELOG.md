@@ -5,10 +5,10 @@
 - `go.mod` (scout L 1210, bundle 10): `require` lines and blocks are checked as ecosystem `Go`,
   group `main` or `indirect`, versions canonicalized as Go does. A `replace` by another module
   checks the replacement, one by a local directory is never sent. Which modules may be sent, Go
-  says (`go -C <module dir> env -json -changed=false`, Go 1.23+): a module `GOPRIVATE`,
+  says (`go env -json -changed=false` in the module directory, Go 1.23+): a module `GOPRIVATE`,
   `GONOPROXY` or `GONOSUMDB` matches (Go's `path.Match` ported) or that Go could not download is
   counted as not checked; every requirement is, without `go` on PATH, with a `GOPROXY` other than
-  the default, or under a `go.work`. The fix of a Go advisory is picked by SemVer precedence
+  the default, under a `go.work`, or with `GOFLAGS` naming `-modfile` or `-overlay`. The fix of a Go advisory is picked by SemVer precedence
   (pseudo-versions are pre-releases); the other comparison ignores a `v` prefix and build
   metadata. A malformed go.mod (also an invalid version) or a failing `go env` is an error (exit
   2). An error of a lockfile parser now names the lockfile. Before, Go advisories (recorder,
