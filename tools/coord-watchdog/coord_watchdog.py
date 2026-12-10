@@ -715,7 +715,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     if primary != cfg.host:
         seen = beats.get(f"watchdog-{primary}")
         if seen is not None and now - seen <= cfg.f("PRIMARY_STALE_MIN") * 60:
-            res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting nothing")
+            res.info.append(f"primary watchdog-{primary} seen {minutes(now - seen)} ago: reporting only this host's stopped heavy-slot waiters")
             return False
         res.add("primary", "primary-stale",
                 f"primary watchdog-{primary} " + (f"last seen {minutes(now - seen)} ago" if seen else "never seen"))
@@ -788,16 +788,17 @@ def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult
         res.info.append(f"heavy-slot waiters stopped {len(known)}" + ("" if fresh else " (last known)"))
     open_findings = state.get("findings") if isinstance(state.get("findings"), dict) else {}
     for line, since in known.items():
-        if not isinstance(since, (int, float)) or now - since < cfg.f("STOPPED_WAITER_MIN") * 60:
+        if not isinstance(since, (int, float)):
             continue
         match = STOPPED_PID.match(line)
         key = f"stopped-waiter:{match.group(1) if match else line[:40]}"
-        if not fresh and key not in open_findings:
+        # A fresh reading opens a finding after the limit; a failed one only keeps an open one open.
+        if (now - since < cfg.f("STOPPED_WAITER_MIN") * 60) if fresh else (key not in open_findings):
             continue
         res.add(key, "waiter-stopped",
-                f"heavy-slot waiter stopped (ps state T) for {minutes(now - since)}"
+                f"heavy-slot waiter on {cfg.host} stopped (ps state T) for {minutes(now - since)}"
                 f"{'' if fresh else ' (current reading failed)'}: {line}; its run cannot go on, and an"
-                " --exclusive waiter keeps the locks it already took: `kill -CONT` or end it")
+                " --exclusive waiter keeps the locks it already took: `kill -CONT` or end it on that host")
 
 
 def capacity_note(cfg: Config, snap: dict | None = None) -> str:

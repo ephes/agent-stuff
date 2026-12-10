@@ -430,20 +430,21 @@ def pid_alive(pid: int) -> bool:
 def process_states(pids: list[int]) -> dict[int, str] | None:
     """The ``ps`` state of each pid in ``pids`` that ``ps`` lists, as its first letter only (the rest of the
     field differs between platforms): ``Z`` exited but not reaped yet, ``T`` stopped (``kill -STOP``,
-    Ctrl-Z). None when ``ps`` cannot be asked."""
+    Ctrl-Z). None when ``ps`` cannot be asked, or fails and lists none of them (it also exits 1 when
+    every pid has ended meanwhile: unknown is the safe reading of that too)."""
     if not pids:
         return {}
     try:
-        out = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids))],
-                             capture_output=True, text=True, timeout=10).stdout
+        done = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids))],
+                              capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     found = {}
-    for line in out.splitlines():
+    for line in done.stdout.splitlines():
         fields = line.split()
         if len(fields) >= 2 and fields[0].isdigit():
             found[int(fields[0])] = fields[1][0]
-    return found
+    return found if found or done.returncode == 0 else None
 
 
 def waiters(directory: Path, check_states: bool = True) -> list[str]:

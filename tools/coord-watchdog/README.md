@@ -154,9 +154,9 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   loaded host and to stop new starts on an overloaded one (work-ledger `docs/runs-api.md`, "Host
   placement"); the heartbeat is the only transport, so the watchdog must run on every execution
   host. Only the
-  host named by flag `watchdog_primary` (default `studio`) reports; the other one reports nothing
-  while that heartbeat is younger than `PRIMARY_STALE_MIN`, else `primary-stale` plus its own
-  findings;
+  host named by flag `watchdog_primary` (default `studio`) reports; the other one reports only its
+  own stopped heavy-slot waiters (`waiter-stopped`: only it can see them) while that heartbeat is
+  younger than `PRIMARY_STALE_MIN`, else `primary-stale` plus its own findings;
 - state in `~/.local/state/coord-watchdog/` (not in the frozen directory); the diagnosis run reads
   `diag-brief-workapp.md` (read-only diagnosis through `work run show` and `agent-run status`) and
   may not restart anything; `restart-feeder` refuses.

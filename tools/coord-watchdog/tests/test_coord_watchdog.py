@@ -849,7 +849,7 @@ class WorkAppMode(unittest.TestCase):
         self.beats({"coordinator": 120, "watchdog-studio": 10})
         rc, out = self.run_check(args=("check", "-v"))
         self.assertEqual((rc, self.keys(out)), (0, []))
-        self.assertIn("reporting nothing", out)
+        self.assertIn("reporting only this host's stopped heavy-slot waiters", out)
         self.beats({"coordinator": 120, "watchdog-studio": 40})
         rc, out = self.run_check()
         self.assertEqual(sorted(self.keys(out)), ["heartbeat", "primary"])
@@ -902,12 +902,15 @@ class WorkAppMode(unittest.TestCase):
         rc, out = self.run_check(now=T0 + 60 * MIN)
         self.assertEqual((rc, self.keys(out)), (1, ["stopped-waiter:79201"]))
         self.assertIn("waiter-stopped", out)
-        self.assertIn("stopped (ps state T) for 60 min: pid 79201 since 03:00:00: pytest", out)
+        self.assertIn("waiter on studio stopped (ps state T) for 60 min: pid 79201 since 03:00:00: pytest", out)
         self.assertTrue(note().startswith("findings 1 "))
         # an unreadable status keeps the finding open; a resumed waiter closes it
         write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 61 * MIN)
         self.assertEqual(self.keys(self.run_check(now=T0 + 61 * MIN)[1]), ["stopped-waiter:79201"])
+        # also when the limit was raised meanwhile: only a fresh reading may close or reopen it
+        self.assertEqual(self.keys(self.run_check(now=T0 + 61 * MIN, extra={"CW_STOPPED_WAITER_MIN": "90"})[1]),
+                         ["stopped-waiter:79201"])
         status([])
         self.assertEqual(self.keys(self.run_check(now=T0 + 61 * MIN)[1]), [])
         status([line])  # stopped again: the hour starts anew

@@ -1135,6 +1135,9 @@ class CapacityTest(Fixture):
         entry = (self.dir / hs.WAITING / f"{os.getpid()}-1.wait")
         entry.parent.mkdir(parents=True)
         entry.write_text("pid x since 00:00:00: live\n")
+        failed = subprocess.CompletedProcess([], 1, stdout="", stderr="ps: denied\n")
+        with mock.patch.object(hs.subprocess, "run", return_value=failed):
+            self.assertEqual(hs.queue(self.dir), (["pid x since 00:00:00: live"], None))
         with mock.patch.object(hs.subprocess, "run", side_effect=OSError(1, "Operation not permitted")):
             self.assertEqual(hs.waiters(self.dir), ["pid x since 00:00:00: live"])
             # no answer is no "nobody stopped": the status says it does not know
