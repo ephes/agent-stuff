@@ -153,10 +153,12 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   tokens to place runs with host `any` on the less
   loaded host and to stop new starts on an overloaded one (work-ledger `docs/runs-api.md`, "Host
   placement"); the heartbeat is the only transport, so the watchdog must run on every execution
-  host. Each host reports its own stopped heavy-slot waiters (`waiter-stopped`: only it can see
-  them), whatever the state of the other watchdog. Every other finding comes from the host named by
-  flag `watchdog_primary` (default `studio`); the other host sends them only once the primary's
-  heartbeat is older than `PRIMARY_STALE_MIN`, then with `primary-stale`;
+  host. Primary rule: the host named by flag `watchdog_primary` (default `studio`) is the primary.
+  The secondary drops its other findings when it can read the work app and the primary's
+  `watchdog-<host>` heartbeat is at most `PRIMARY_STALE_MIN` old; when that heartbeat is older or
+  missing it reports `primary-stale` plus its own findings, and when the work app cannot be read,
+  `workapp-unreachable` plus its own findings. Its own stopped heavy-slot waiters
+  (`waiter-stopped`) each host reports in every case: only it can see them;
 - state in `~/.local/state/coord-watchdog/` (not in the frozen directory); the diagnosis run reads
   `diag-brief-workapp.md` (read-only diagnosis through `work run show` and `agent-run status`) and
   may not restart anything; `restart-feeder` refuses.
@@ -223,7 +225,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `COORDINATOR_AGENT` | `coordinator` | heartbeat agent of the coordinator (work-app mode) |
 | `HUNG_HEARTBEAT_MIN` | 15 | work-app mode: minutes without attempt heartbeat before `worker-stuck` |
 | `HUNG_PROGRESS_MIN` | 60 | work-app mode: minutes of unchanged progress before `worker-stuck` |
-| `PRIMARY_STALE_MIN` | 30 | work-app mode: age of the primary's heartbeat before the secondary reports its other findings (its own `waiter-stopped` it always reports) |
+| `PRIMARY_STALE_MIN` | 30 | work-app mode: the primary rule (above): up to this age of the primary's heartbeat the secondary drops its findings except `waiter-stopped` |
 | `STUCK_MIN` | 60 | minutes without progress before `worker-stuck` |
 | `CPU_PROGRESS_SEC` | 20 | CPU seconds of a worker's process tree that count as progress |
 | `ACK_MIN` | 30 | minutes a finished report may stay unacknowledged |
