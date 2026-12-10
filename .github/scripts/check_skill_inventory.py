@@ -4,8 +4,8 @@
 Every `<agent>/skills/<name>/SKILL.md` must appear twice in README.md: in a
 row of the "Skill inventory" table that names it (backticked, second column)
 for that agent (the Agent column names it, e.g. `Codex, Claude` for `codex/`
-and `claude/`, or the Purpose column names the shared copy as
-`<agent>/skills/`), and as `<name>/` under `<agent>/skills/` in the
+and `claude/`, or the Purpose column declares the shared copy with
+"one copy under `<agent>/skills/`" or "one shared copy under ..."), and as `<name>/` under `<agent>/skills/` in the
 "Repo structure" tree. A tree entry
 under some `skills/` block without a `SKILL.md` behind it is reported too.
 Stdlib only; run from anywhere.
@@ -46,7 +46,8 @@ def table_rows(lines):
 def listed_for(rows, agent, name):
     """Whether a row lists skill `name` for the directory of `agent`."""
     label = AGENT_LABELS.get(agent, agent)
-    return any(name in names and (label in agents or f"`{agent}/skills/`" in purpose)
+    shared = re.compile(rf"\bone (shared )?copy under `{re.escape(agent)}/skills/`", re.IGNORECASE)
+    return any(name in names and (label in agents or shared.search(purpose))
                for agents, names, purpose in rows)
 
 
