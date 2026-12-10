@@ -35,7 +35,7 @@ configuration, 3 another check holds the lock.
 | `usage-check` | `usage-check-failed` | that command fails otherwise (API down, no token) |
 | `heartbeat` | `heartbeat-stale` | `coordinator.heartbeat` is missing or older than `HEARTBEAT_MIN` |
 | `load` | `load-high` | the 5-minute load average stayed above `LOAD_THRESHOLD` for `LOAD_SUSTAIN_MIN` |
-| `stopped-waiter:<pid>` | `waiter-stopped` | work-app mode: a heavy-slot waiter stayed stopped (`ps` state T, `stopped_waiters` of `heavy-slot --status --json`) for `STOPPED_WAITER_MIN`; since when is this watchdog's own observation, so the hour starts at the first cycle that sees it stopped; an unreadable status keeps an open finding open |
+| `stopped-waiter:<pid>` | `waiter-stopped` | work-app mode: a heavy-slot waiter stayed stopped (`ps` state T, `stopped_waiters` of `heavy-slot --status --json`) for `STOPPED_WAITER_MIN`; since when is this watchdog's own observation, so the hour starts at the first cycle that sees it stopped; a status without the list (unreadable, or `ps` gave heavy-slot no answer) opens nothing and keeps an open finding open; the secondary host reports it too (only it can see its own waiters) |
 | `swap` | `swap-high` | swap in use (`sysctl -n vm.swapusage`) stayed above `SWAP_THRESHOLD_GB` for `SWAP_SUSTAIN_MIN`; an unreadable value never opens the finding but keeps an open one open (a failed read is no recovery) |
 
 Notes:
@@ -144,8 +144,8 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   host's capacity in the note: `findings N load1=<1-min load> cores=<n> slots=<n> held=<n>
   held_above=<n> waiting=<n> stopped=<n> max_load=<x>` (from `heavy-slot --status --json`,
   `HEAVY_SLOT_BIN`, read once per cycle; without it only `load1` and `cores`). `waiting` leaves
-  waiters out that are stopped (`kill -STOP`, Ctrl-Z): they take nothing while stopped, and
-  `stopped` counts them (sent only when the status has the field). `held` counts every real holder; `held_above` is the part of it that holds a
+  waiters out that are stopped (`kill -STOP`, Ctrl-Z): they ask for no slot while stopped, and
+  `stopped` counts them (sent only when the status has a number there). `held` counts every real holder; `held_above` is the part of it that holds a
   slot above the current count (a command admitted before the count was lowered, or an
   `--exclusive` run, which takes every slot file of the pool), so `held` above `slots` explains
   itself. `held_above` is a diagnosis for the reader of the heartbeat: the work app does not use it,

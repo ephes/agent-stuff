@@ -86,8 +86,10 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   (the rest differs between platforms): `Z` (exited, not reaped yet) drops the entry, `T` (stopped
   with `kill -STOP` or Ctrl-Z) lists the waiter apart as `stopped` (2026-12-10: a stopped waiter,
   PID 79201 on 2026-12-09, counted as demand in the work app's host placement). A stopped waiter
-  keeps its entry and counts as waiting again once it is continued. Without an answer from `ps`
-  every live entry counts as waiting.
+  keeps its entry and counts as waiting again once it is continued; a stopped `--exclusive` waiter
+  keeps the locks it already took. Without an answer from `ps` every live entry counts as waiting
+  and the stopped ones are unknown (`--status`: a `stopped unknown …` line; `--json`: `stopped` and
+  `stopped_waiters` null).
 - **Exclusive runs.** `--exclusive` first takes `<dir>/exclusive.lock` (its own pool of one, so
   exclusive runs queue behind each other), then every slot (those of the count and any held one
   above it, see "Lowering the count"), keeping each one it gets while it waits for the rest. From the moment it holds `exclusive.lock`, ordinary callers take no freed slot (they
@@ -132,7 +134,8 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   `t` (local time with offset), `event` (`start`), `host`, `pid`, `slot`, `waited_s`, `waited_by`,
   `label`, `exclusive`, `cmd`, `cwd` and `run` (`AGENT_RUN_NAME`, empty outside agent-run).
   `waited_by` (since 2026-12-10) splits the wait into seconds per reason: `load` (the load gate was
-  closed and the pool busy), `slots` (no free slot; for `--exclusive`: slots it still waited for)
+  closed and the pool busy, or the one slot a closed gate leaves went to another caller), `slots`
+  (no free slot; for `--exclusive`: slots it still waited for)
   and `exclusive` (another exclusive run drained or held the pool). Each attempt to get a slot
   says what held it back, and the time until the next attempt counts for that reason. A caller that
   gives up after `--max-wait` writes the same line with `event` `gave_up` and no `slot`. A nested
