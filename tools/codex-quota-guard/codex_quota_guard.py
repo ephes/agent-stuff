@@ -243,8 +243,10 @@ def live_reading(home: Path, env=None, now: datetime | None = None,
         raise LiveError(f"codex CLI not found; set {BIN_ENV} or put codex on PATH")
     if not (os.path.isfile(executable) and os.access(executable, os.X_OK)):
         raise LiveError("codex app-server did not start: not an executable file")
-    # Absolute: the shell below must not read a path such as `-x/codex` as an option.
-    executable = os.path.abspath(executable)
+    # Absolute, so the shell below cannot read a path such as `-x/codex` as an option; joined,
+    # not normalized, so `link/../codex` still names what the file system resolves.
+    if not os.path.isabs(executable):
+        executable = os.path.join(os.getcwd(), executable)
     child_env = {key: env[key] for key in LIVE_ALLOWED_VARS if key in env}
     child_env["CODEX_HOME"] = str(home)
     with _Termination() as termination:
