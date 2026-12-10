@@ -1434,6 +1434,14 @@ class DailyTest(unittest.TestCase):
         self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
         self.assertIn("höchster Fix 2.0 (1 ohne Fix)", self.calls.read_text())
 
+    def test_go_fixes_rank_by_semver(self):
+        go = [dict(self.finding("golang.org/x/net", f"GO-{n}", version="v1.2.2", fixed=fix,
+                                lockfile="/p/repo-a/go.mod"), ecosystem="Go")
+              for n, fix in enumerate(("1.2.3-0.20261209000000-abcdefabcdef", "1.2.3-rc.1"))]
+        self.audit(go)
+        self.run_check(extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})
+        self.assertIn("höchster Fix 1.2.3-rc.1:", self.calls.read_text())
+
     def test_lock_audit_error_is_reported_and_never_clean(self):
         extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}
         self.audit([self.finding("filelock", "GHSA-a")])

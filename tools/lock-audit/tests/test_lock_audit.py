@@ -481,6 +481,11 @@ class GoModTest(Base):
         self.assertTrue(priv("corp.example/team/lib", ["corp.example/team/"]))  # trailing slash dropped
         self.assertTrue(priv("corp.example/team/lib", ["corp.examp[a-z]e/t?am"]))
         self.assertTrue(priv("corp.example/team/lib", ["corp.example/[^x]eam"]))
+        self.assertTrue(priv("corp.example/team/lib", ["corp.example[/]team"]))  # a class may match `/`
+        self.assertTrue(priv("0/x", ["[z-a0]"]))  # a reversed range matches nothing, the rest still counts
+        self.assertTrue(priv("a]/x", ["a\\]"]))
+        self.assertFalse(priv("z/x", ["[z-a0]"]))
+        self.assertFalse(priv("a/x", ["[]a]", "[a", "a\\", "[a-]"]))  # bad patterns match nothing, as in Go
         self.assertFalse(priv("corp.example/team/lib", ["corp*team"]))  # `*` never matches `/`
         self.assertFalse(priv("corp.example/teamx/secret", ["corp.example/team"]))
         self.assertFalse(priv("corp.example", ["corp.example/team"]))
@@ -503,10 +508,13 @@ class GoModTest(Base):
         text = textwrap.dedent("""\
             require(
             \t"example.com/\\x6cib" v1.2 // indirect
-            \t`example.com/raw` v1.0.0
+            \texample.com/raw v1.0.0
+            \texample.com/bytes v1.0.0
             )
+            require ()
             replace example.com/lib v1.2.0 => example.com/fork v1.3
             replace example.com/raw v1.0 => C:dir
+            replace example.com/bytes => "../\\xff"
         """)
         pkgs = lock_audit.parse_gomod(text, "g", goprivate="")
         self.assertEqual([("example.com/fork", "v1.3.0", "indirect")], [(p.name, p.version, p.group) for p in pkgs])
@@ -539,6 +547,10 @@ class GoModTest(Base):
                      "replace a/b vx => c/d v1.0.0\n",
                      "replace a/b => c/d latest\n",
                      'require "a/\\qb" v1.0.0\n',
+                     'require a/b"v1.2.3"\n',
+                     "require a/b v1.2.3\u0664\n",
+                     'require "a/\\xffb" v1.0.0\n',
+                     "require \"a/b\" `v1.0.0`\n",
                      "require (\n\ta/b v1.0.0 )\n"):
             (self.tmp / "go" / "go.mod").write_text(body)
             rc, out, _err = self.run_cli(self.tmp / "go", "--json")

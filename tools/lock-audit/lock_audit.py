@@ -228,7 +228,8 @@ GO_SPECIAL = "()[]{},"
 GO_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 GO_SEMVER = re.compile(r"v(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)"
                        r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
-                       r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?)?)?")
+                       r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?)?)?", re.ASCII)
+GO_MODULE = re.compile(r"[A-Za-z0-9._~+!/-]+", re.ASCII)  # the characters a module path may hold
 
 
 def go_unquote(lit: str, where: str) -> str:
@@ -261,15 +262,14 @@ def go_unquote(lit: str, where: str) -> str:
             i += 4
         else:
             raise AuditError(f"{where}: bad escape in {lit}")
-    try:
-        return out.decode()
-    except UnicodeDecodeError:
-        raise AuditError(f"{where}: {lit} is not UTF-8") from None
+    return out.decode(errors="surrogateescape")  # Go strings may hold any bytes
 
 
 def go_tokens(line: str, where: str) -> tuple[list[str], str]:
-    """The tokens of one go.mod line (quoted strings decoded; ``( ) [ ] { } ,`` are tokens of their
-    own, as in Go's lexer) and the text of its ``//`` comment."""
+    """The raw tokens of one go.mod line and the text of its ``//`` comment, as Go's lexer splits
+    them: ``( ) [ ] { } ,`` stand alone, a token that starts with a quote runs to its closing quote,
+    any other runs to white space, one of those characters or ``//`` (a quote inside it stays part
+    of it and makes ``go_string`` refuse it)."""
     tokens: list[str] = []
     i, n = 0, len(line)
     while i < n:
@@ -281,31 +281,41 @@ def go_tokens(line: str, where: str) -> tuple[list[str], str]:
         elif c in GO_SPECIAL:
             tokens.append(c)
             i += 1
-        elif c == '"':
-            m = re.compile(r'"(?:[^"\\]|\\.)*"').match(line, i)
+        elif c in "\"`":
+            m = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`').match(line, i)
             if not m:
                 raise AuditError(f"{where}: unterminated quoted string")
-            tokens.append(go_unquote(m.group(0), where))
+            tokens.append(m.group(0))
             i = m.end()
-        elif c == "`":
-            end = line.find("`", i + 1)
-            if end < 0:
-                raise AuditError(f"{where}: unterminated raw string")
-            tokens.append(line[i + 1:end])
-            i = end + 1
         else:
             j = i
-            while j < n and not line[j].isspace() and line[j] not in GO_SPECIAL + '"`' \
-                    and not line.startswith("//", j):
+            while j < n and not line[j].isspace() and line[j] not in GO_SPECIAL and not line.startswith("//", j):
                 j += 1
             tokens.append(line[i:j])
             i = j
     return tokens, ""
 
 
+def go_string(tok: str, where: str) -> str:
+    """Go's parseString: a ``"…"`` token is unquoted; any other token must hold no quote."""
+    if tok.startswith('"'):
+        return go_unquote(tok, where)
+    if any(q in tok for q in "\"'`"):
+        raise AuditError(f"{where}: unquoted string cannot contain a quote: {tok}")
+    return tok
+
+
+def go_module(tok: str, where: str) -> str:
+    path = go_string(tok, where)
+    if not GO_MODULE.fullmatch(path):
+        raise AuditError(f"{where}: {path!r} is no module path")
+    return path
+
+
 def go_version(v: str, where: str) -> str:
     """Go's canonical form of a module version (module.CanonicalVersion: ``v1.2`` is ``v1.2.0``,
     build metadata dropped except ``+incompatible``); anything else is an error."""
+    v = go_string(v, where)
     m = GO_SEMVER.fullmatch(v)
     if not m:
         raise AuditError(f"{where}: {v!r} is no module version")
@@ -321,32 +331,58 @@ def go_local(path: str) -> bool:
             or bool(re.match(r"[A-Za-z]:", path)))
 
 
-def go_glob(pat: str) -> re.Pattern:
-    """A regex for Go's path.Match: ``*`` and ``?`` never match ``/``, ``[^…]`` negates, ``\\``
-    escapes."""
-    out, i = [], 0
-    while i < len(pat):
+def go_glob(pat: str) -> re.Pattern | None:
+    """A regex for Go's path.Match (``*`` and ``?`` never match ``/``, a ``[…]`` class may, ``^``
+    negates it, ``\\`` escapes, a reversed range matches nothing); None for a pattern Go calls bad
+    (it matches nothing there either)."""
+    out, i, n = [], 0, len(pat)
+
+    def char(j: int) -> tuple[str, int] | None:  # one class character, escape resolved
+        if j >= n or pat[j] in "-]":
+            return None
+        if pat[j] == "\\":
+            return (pat[j + 1], j + 2) if j + 1 < n else None
+        return pat[j], j + 1
+
+    while i < n:
         c = pat[i]
         if c == "*":
             out.append("[^/]*")
+            i += 1
         elif c == "?":
             out.append("[^/]")
-        elif c == "\\" and i + 1 < len(pat):
             i += 1
-            out.append(re.escape(pat[i]))
+        elif c == "\\":
+            if i + 1 >= n:
+                return None
+            out.append(re.escape(pat[i + 1]))
+            i += 2
         elif c == "[":
-            end = pat.find("]", i + 2)
-            if end < 0:
-                return re.compile(r"(?!)")  # a bad pattern matches nothing in Go
-            body = pat[i + 1:end]
-            neg = body.startswith("^")
-            body = body[1:] if neg else body
-            out.append("(?![/])[" + ("^" if neg else "") + body.replace("\\", "\\\\") + "]")
-            i = end
+            i += 1
+            neg = i < n and pat[i] == "^"
+            i += neg
+            ranges: list[tuple[str, str]] = []
+            while True:
+                if i < n and pat[i] == "]" and ranges:
+                    i += 1
+                    break
+                got = char(i)
+                if got is None:
+                    return None
+                lo, i = got
+                hi = lo
+                if i < n and pat[i] == "-":
+                    got = char(i + 1)
+                    if got is None:
+                        return None
+                    hi, i = got
+                ranges.append((lo, hi))
+            body = "".join(f"{re.escape(a)}-{re.escape(b)}" for a, b in ranges if a <= b)
+            out.append(("[^" + body + "]" if body else "[\\s\\S]") if neg else ("[" + body + "]" if body else "(?!)"))
         else:
             out.append(re.escape(c))
-        i += 1
-    return re.compile("".join(out))
+            i += 1
+    return re.compile("".join(out), re.DOTALL)
 
 
 def go_private(module: str, patterns: list[str]) -> bool:
@@ -358,7 +394,8 @@ def go_private(module: str, patterns: list[str]) -> bool:
             continue
         n = pat.count("/") + 1
         elems = module.split("/")
-        if len(elems) >= n and go_glob(pat).fullmatch("/".join(elems[:n])):
+        rx = go_glob(pat)
+        if rx is not None and len(elems) >= n and rx.fullmatch("/".join(elems[:n])):
             return True
     return False
 
@@ -421,6 +458,8 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
             if args == ["("]:
                 block = verb
                 continue
+            if args == ["(", ")"]:
+                continue  # an empty block
             if "(" in args or ")" in args:
                 raise AuditError(f"{where}: a block must open with `{verb} (` on a line of its own")
         elif tokens == [")"]:
@@ -434,7 +473,7 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
             if len(args) != 2:
                 raise AuditError(f"{where}: require needs a module path and a version: {raw.strip()!r}")
             indirect = comment == "indirect" or comment.startswith("indirect;")
-            requires.append((args[0], go_version(args[1], where), "indirect" if indirect else "main"))
+            requires.append((go_module(args[0], where), go_version(args[1], where), "indirect" if indirect else "main"))
         elif verb == "replace":
             if "=>" not in args:
                 raise AuditError(f"{where}: replace without `=>`: {raw.strip()!r}")
@@ -442,11 +481,12 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
             old, new = args[:i], args[i + 1:]
             if len(old) not in (1, 2) or len(new) not in (1, 2):
                 raise AuditError(f"{where}: malformed replace: {raw.strip()!r}")
-            if (len(new) == 1) != go_local(new[0]):
+            dest = go_string(new[0], where)
+            if (len(new) == 1) != go_local(dest):
                 raise AuditError(f"{where}: a replacement is a local path without a version or a module"
                                  f" with one: {raw.strip()!r}")
-            target = (new[0], None) if len(new) == 1 else (new[0], go_version(new[1], where))
-            replaces[(old[0], go_version(old[1], where) if len(old) == 2 else None)] = target
+            target = (dest, None) if len(new) == 1 else (go_module(new[0], where), go_version(new[1], where))
+            replaces[(go_module(old[0], where), go_version(old[1], where) if len(old) == 2 else None)] = target
     if block is not None:
         raise AuditError(f"`{block} (` block is not closed")
     out = []
@@ -559,10 +599,15 @@ def semver_key(v: str) -> tuple:
     return (nums, (0,) + tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in pre.split(".")))
 
 
+def fix_key(ecosystem: str):
+    """The comparison key for an ecosystem's versions (coord-watchdog ranks fixes with it too)."""
+    return semver_key if ecosystem == "Go" else version_key
+
+
 def fixed_version(vuln: dict, pkg: Package) -> str:
     """The fix of the range ``pkg.version`` falls in; else the lowest fix above it; else "-"."""
     want = norm_pypi(pkg.name) if pkg.ecosystem == "PyPI" else pkg.name
-    key = semver_key if pkg.ecosystem == "Go" else version_key
+    key = fix_key(pkg.ecosystem)
     cur = key(pkg.version)
     fixes, matched = [], None
     for aff in vuln.get("affected") or []:
