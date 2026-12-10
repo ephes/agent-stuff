@@ -1292,7 +1292,7 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
     tools = str(Path(__file__).resolve().parents[1] / "lock-audit")
     if tools not in sys.path:
         sys.path.insert(0, tools)
-    from lock_audit import SEVERITY_RANK, version_key
+    from lock_audit import SEVERITY_RANK, fix_key
     lines = []
     for (lockfile, pkg, version, group), fs in sorted(fresh.items()):
         ids = sorted(f["id"] for f in fs)
@@ -1300,7 +1300,7 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
         fixes = [f["fixed"] for f in fs if f["fixed"] != "-"]
         unfixed = len(fs) - len(fixes)
         # the highest fixed version reported, not a proven upgrade target (ranges can reopen)
-        fix = (max(fixes, key=version_key) if fixes else "-") + (
+        fix = (max(fixes, key=fix_key(fs[0].get("ecosystem", ""))) if fixes else "-") + (
             f" ({unfixed} ohne Fix)" if fixes and unfixed else "")
         label = lockfile.replace(str(HOME), "~", 1)
         lines.append(f"{label}: {pkg} {version} ({group}) {len(ids)} neu, max {worst}, höchster Fix {fix}:"
