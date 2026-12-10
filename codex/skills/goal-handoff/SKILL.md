@@ -148,12 +148,16 @@ demand a literal `CLEAN`, which drives agreement-seeking rounds; Codex and Pi
 report a Suggestion-only round as exit `1`, so judge a completed round by its
 severities, not its exit code). Not complete: a failed or stalled review (exit
 `2`, `3`, a crash; it reviewed nothing), an unresolved Critical or Warning, and
-a scoped clean review with relevant skipped or truncated files. Never a fixed round, cycle or retry count, even when the target
-repo's AGENTS.md or CLAUDE.md states one (an agent that reaches it needs an
-interactive rescue; point the cap out to the user): fix and re-review until the
-last round is clean (no round cap, no parking, no owner question about rounds;
-from round 4 raise effort and simplify the design; disputed findings decided
-with recorded reasoning).
+a scoped clean review with relevant skipped or truncated files. A Warning that
+is minor (wording, a missing test, style, a case the intended use does not
+produce) counts as resolved once it is fixed or declined with a rationale.
+Never a fixed round, cycle or retry count that stops the agent, even when the
+target repo's AGENTS.md or CLAUDE.md states one (an agent that reaches it needs
+an interactive rescue; point the cap out to the user): fix and re-review only
+until returns diminish under `cross-agent-review-cycle` (another round only
+after a behaviour finding; a round 4 or later only after a Critical or a failed
+repair, with raised effort and a simpler design; no parking, no owner question
+about rounds; disputed findings decided with recorded reasoning).
 
 Stop and re-check scope (or ask) if the draft has: "first safe slice",
 "minimal slice", "prep slice" or "without broader X" the user did not ask for;

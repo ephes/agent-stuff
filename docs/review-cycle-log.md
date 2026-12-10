@@ -2,6 +2,34 @@
 
 Status: active log
 
+## 2026-12-10 — Review until clean ran ten to twenty rounds: review only until returns diminish
+
+- Expected: with "review until clean" (2026-12-09) a slice reaches a clean
+  round within a few rounds; from round 4 the design gets simpler.
+- Actual: reviewers find something in every round, and most of it is not about
+  what the change does. A rules change of 2026-12-09 took ten rounds; one
+  slice of 2026-12-10 reached review round 22, by then on how a version
+  comparison folds case. Each repair added text and code for the next round to
+  find fault with, and every round cost a reviewer run and the repair's
+  checks.
+- Impact: the owner on 2026-12-09: "10 review rounds sind ein bisschen viel",
+  and on 2026-12-10: "review bis sauber dauert zu lange.. nur bis diminishing
+  returns..".
+- Fix: another round follows only after a behaviour finding (the change does
+  something wrong where it is used). Wording, missing tests, style and cases
+  the intended use does not produce are fixed cheaply or noted, and the slice
+  merges without another round. A round 4 or later needs an accepted Critical
+  or a behaviour finding that survived a repair. First applied to heavy-slot's
+  `--exclusive` change (`9c5497a`): one round, two Warnings and a Suggestion
+  on texts and a test, fixed and shipped. The rule change itself took two
+  rounds: eight Warnings (live texts that still asked for a clean last round,
+  two gaps between the skill and the worker-facing sentence), then two minor
+  ones (a scoped round that leaves out a Critical's repair, one wording),
+  fixed and shipped without a third.
+- Status: resolved (rules in force since 2026-12-10).
+
+Promotion: promoted - `cross-agent-review-cycle`, Review Until Diminishing Returns (`coordination/rules`, the templates, the review harness skills and the handoff skills follow)
+
 ## 2026-12-09 — A suite run per review round filled both hosts: test budget, affected tests only
 
 - Expected: a slice costs about one full gate run, and studio and atlas stay

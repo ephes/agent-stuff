@@ -32,7 +32,7 @@ second account; normally started by `automerge.sh`) handles one finished job
 without repo overlap with other clerks: `git fetch <clone> codex-q/<job>` into
 a fresh worktree from `origin/<integration branch>` (main, or develop where
 AGENTS.md says so), rebase, the gate (blocked checks included), the
-cross-family review gate (`claude-review-loop`) until clean, merge locally,
+cross-family review gate (`claude-review-loop`) until returns diminish, merge locally,
 push only the integration branch, verify with `git ls-remote`, deploy
 (A-class), update the ledger, and append `<job>\t<repo>\t<merge sha>` to
 `coordination/codex/merged.txt` (or `<job>\t<repo>\t<reason>` to `dropped.txt`

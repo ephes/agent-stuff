@@ -1,6 +1,6 @@
 ---
 name: codex-review-loop
-description: "Use when a change needs a fresh-context review by GPT-6.2 Sol before committing — runs `gpt-6.2-sol` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue model with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under cross-agent-review-cycle until the last round is clean (no park, no owner question about rounds). Triggers: \"have sol review this\", \"gpt-6.2-sol review\", \"codex review before commit\", \"run the codex review loop\"."
+description: "Use when a change needs a fresh-context review by GPT-6.2 Sol before committing — runs `gpt-6.2-sol` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue model with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds). Triggers: \"have sol review this\", \"gpt-6.2-sol review\", \"codex review before commit\", \"run the codex review loop\"."
 ---
 
 # Codex Review Loop
@@ -30,9 +30,10 @@ resumes when the reviewer is back (`cross-agent-review-cycle`).
 
 ## The loop around the harness
 
-`cross-agent-review-cycle` owns the loop (review until clean, the clean
-definition, confirmed exit `4`, effort and simplification from round 4, scope
-containment, disputed findings, the commit gate). Never park a slice and never
+`cross-agent-review-cycle` owns the loop (review only until returns diminish,
+when another round is due, the clean definition, confirmed exit `4`, effort and
+simplification from round 4, scope containment, disputed findings, the commit
+gate). Never park a slice and never
 ask the owner about rounds. Your own checks follow agent-stuff
 `coordination/rules/common.md`, "Test budget" (static checks and affected
 tests; a whole suite only when the brief names it or the effect cannot be
@@ -86,7 +87,9 @@ round (below).
 
 - `0` CLEAN. `(scoped)`: files were skipped, truncated or redacted; clean
   within that scope, judge whether the gaps matter.
-- `1` ISSUES. Verify each finding at its source. If every finding is a
+- `1` ISSUES. Verify each finding at its source; another round follows only
+  after a behaviour finding (`cross-agent-review-cycle`, **Review Until
+  Diminishing Returns**). If every finding is a
   Suggestion, the round is Suggestion-only (no separate `SUGGESTIONS_ONLY`
   state here): record dispositions; it is clean when no accepted Critical or
   Warning of the gate is still unverified.
@@ -117,7 +120,8 @@ round (below).
   than looping; retry later with a fresh run directory.
 - `4` the review completed and the slice ledger says the loop is not
   converging. Treat the findings like `1`; whether it is confirmed and what
-  follows is `cross-agent-review-cycle`'s. It never ends the loop.
+  follows is `cross-agent-review-cycle`'s. It never means the findings are
+  resolved.
 
 A clean harness result is exit `0` plus your judgement that `(scoped)` gaps do
 not matter. Exits `1`/`4` pass the commit gate only through the driver's

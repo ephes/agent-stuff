@@ -5,12 +5,32 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Review only until returns diminish (owner 2026-12-10: "review bis sauber dauert zu lange.. nur
+  bis diminishing returns.."). A review loop no longer runs until its last round is clean.
+  Another round follows only after a behaviour finding: one the worker accepts as real that says
+  the change does something wrong where it is used (a wrong result, lost or corrupted data, a
+  security hole, a crash or hang, a broken interface or operator workflow). Wording, missing
+  tests, style and cases the intended use does not produce are minor: the cheap ones are fixed,
+  the rest declined or noted in a line, and the slice merges without another round. A round 4 or
+  later needs an accepted Critical or a behaviour finding that survived a repair, and starts with
+  raised effort and a simpler design. A repair no round verified gets a regression test and is
+  named in the report. Never park and never ask the owner (2026-12-09) stay.
+  `cross-agent-review-cycle` is the source (section "Review Until Diminishing Returns", renamed
+  from "Review Until Clean"; commit gate, effort and hard-case triggers, exit `4`, B-class check);
+  `coordination/rules` (`common.md`, `claude-common.md`, `codex-common.md`, `std.md`), the clerk,
+  merge and implement templates, the three review harness skills with the ledger's advice, the
+  handoff skills, `multi-agent-coordination`, `coordinator-start`, `work-ledger` and the READMEs
+  follow. A B-class pre-action check keeps one difference: every Critical or Warning about the
+  live step or its recovery path gets the changed plan checked again, in every round. Not changed:
+  the campaign add-on `pipy-durable`, a copy of the pipy coordination's own rule block, which
+  still says until `CLEAN` with a round-5 limit.
 - New `tools/guard-ssh-sudo`: a Claude Code `PreToolUse` hook that refuses a command holding
   `sudo` and an `ssh` login not shown to be root (details in its changelog). Agents had kept running
   `ssh macmini 'sudo ...'`, which logs in as jochen there; each failed sudo mailed the owner a
   warning (39 such commands in the transcripts of 2026-11-15 to 2026-12-10, mails from
   2026-11-12 on). The rule itself (SSH as root only) stays in `coordination/rules`; the hook
   enforces its sudo part: a non-root login in a command without sudo stays allowed.
+||||||| parent of 093c33a (Review only until returns diminish, no longer until the last round is clean)
 - Campaign add-ons before their 2026-12-16 expiry (scout N 1210, bundle 1): the add-ons of the
   finished campaigns (coordstate, infra, infra-fix, mailfix, mailrev, ph-r3; no active run cites
   them) are deleted; `pipy-durable`, still dispatching, takes over the two rules its source gained

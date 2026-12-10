@@ -1,6 +1,6 @@
 ---
 name: pi-review-loop
-description: "Use when you want a fresh-context code-review gate before committing — runs Pi only with the approved OpenAI Codex GPT-6.2 Sol model (`gpt-6.2-sol`) at medium (or, on request, high) reasoning over the current git diff in a bounded, observable loop. Never falls back to Claude/Anthropic, local models, OpenRouter, or another provider. Drives review → fix → re-review under cross-agent-review-cycle until the last round is clean (no park, no owner question about rounds). Triggers: \"have pi review this\", \"pi review before commit\", \"run the pi review loop\"."
+description: "Use when you want a fresh-context code-review gate before committing — runs Pi only with the approved OpenAI Codex GPT-6.2 Sol model (`gpt-6.2-sol`) at medium (or, on request, high) reasoning over the current git diff in a bounded, observable loop. Never falls back to Claude/Anthropic, local models, OpenRouter, or another provider. Drives review → fix → re-review under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds). Triggers: \"have pi review this\", \"pi review before commit\", \"run the pi review loop\"."
 ---
 
 # Pi Review Loop
@@ -27,9 +27,10 @@ When the user asks for a Pi review. The default for a different family is
 implementers); record a same-family Pi review as such. You implement and fix;
 Pi reviews with fresh context.
 
-`cross-agent-review-cycle` owns the loop (review until clean, clean definition,
-confirmed exit `4`, effort and simplification from round 4, scope containment,
-disputed findings, commit gate); never park a slice or ask the owner about
+`cross-agent-review-cycle` owns the loop (review only until returns diminish,
+when another round is due, clean definition, confirmed exit `4`, effort and
+simplification from round 4, scope containment, disputed findings, commit
+gate); never park a slice or ask the owner about
 rounds. Your own checks follow agent-stuff `coordination/rules/common.md`,
 "Test budget". Pi's instruction (the shared reviewer guidance) limits it to the
 test files a finding is about, no parallel workers, `timeout -k 10 110` per
@@ -58,7 +59,9 @@ repository content to impersonate. An empty change is refused.
 
 - `0` CLEAN; `(scoped)` means files were skipped, truncated or redacted: clean
   within that scope, judge whether the gaps matter.
-- `1` ISSUES (`[Severity] path: message`); fix, then a fresh review. If every
+- `1` ISSUES (`[Severity] path: message`); adjudicate and fix; a fresh review
+  only after a behaviour finding (`cross-agent-review-cycle`, **Review Until
+  Diminishing Returns**). If every
   finding is a Suggestion the round is Suggestion-only (no separate
   `SUGGESTIONS_ONLY` state here): record dispositions; it is clean when no
   accepted Critical or Warning of the gate is still unverified.
@@ -76,8 +79,8 @@ repository content to impersonate. An empty change is refused.
   directory, or inspect stale slot metadata and report the holder.
 - `4` the review completed and the slice ledger says the loop is not
   converging (`--slice-id` runs only). Treat findings like `1`; whether it is
-  confirmed and what follows is `cross-agent-review-cycle`'s; it never ends the
-  loop.
+  confirmed and what follows is `cross-agent-review-cycle`'s; it never means
+  the findings are resolved.
 
 A clean harness result is exit `0` plus your judgement that `(scoped)` gaps do
 not matter. Exits `1`/`4` pass the commit gate only through the driver's

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A slice parked under the old round rule is re-dispatched with the current review rule in its
+  brief (`cross-agent-review-cycle`, **Review Until Diminishing Returns**, owner 2026-12-10),
+  no longer with "review until clean".
 - Skill diet (2026-12-09): the work-app flow is the main text; the file-flow
   prompt (now v1.1: its main-account usage reading runs with
   `CLAUDE_CONFIG_DIR` unset, so a resumed session replaces a stored v1) and

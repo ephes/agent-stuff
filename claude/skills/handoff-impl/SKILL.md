@@ -25,15 +25,17 @@ Their source is [cross-agent-review-cycle](../../../codex/skills/cross-agent-rev
   assigns end-to-end ownership does the prompt allow the installed review
   harnesses instead (self-review stays distinct from independent review).
   Never grant extra implementers or unrelated external actions implicitly.
-- **Loop.** The review runs until the last round is clean: no Critical or
-  Warning left that is neither fixed and verified by a re-review nor rejected
-  with evidence that disproves it (only a pre-existing finding outside the
-  repair gate may become a follow-up item); a Suggestion-only round with
-  recorded dispositions is clean, a literal `CLEAN` is not required. No round
-  cap, no parking, no owner question about review rounds; from round 4 without
-  convergence raise effort and simplify the design instead of patching (the
-  acceptance criteria still hold); the driver decides disputed findings on the
-  evidence with recorded reasoning; merge only after a clean last round. Never
+- **Loop.** The review runs only until returns diminish
+  (`cross-agent-review-cycle`, **Review Until Diminishing Returns**). Another
+  round follows only after a behaviour finding: an accepted finding that says
+  the change does something wrong where it is used. Wording, missing tests,
+  style and cases the intended use does not produce are minor: the cheap ones
+  are fixed, the rest noted, and the loop ends without another round. A round 4
+  or later needs an accepted Critical or a behaviour finding that survived a
+  repair, and starts with raised effort and a simpler design instead of a
+  patch (the acceptance criteria still hold). No parking, no owner question
+  about review rounds; the driver decides disputed findings on the evidence
+  with recorded reasoning; merge when the loop has ended. Never
   write a fixed round, cycle or retry count into the prompt, even when the
   target repo's AGENTS.md or CLAUDE.md states one (an agent that reaches it
   needs an interactive rescue); point such a cap out to the user instead.
@@ -53,8 +55,9 @@ Their source is [cross-agent-review-cycle](../../../codex/skills/cross-agent-rev
   status: not run, blocked/invalid, completed with findings, advisory closure,
   or clean within stated scope. Earlier open Critical/Warning findings survive
   a narrower clean review; a failed review is not a review; unresolved findings
-  and advisory closure are never `CLEAN`. Only a clean last round opens the
-  commit gate (no owner acceptance or override). An implementation-only worker
+  and advisory closure are never `CLEAN`. The commit gate opens when the loop
+  has ended, with a clean round or with diminished returns (no owner
+  acceptance or override). An implementation-only worker
   reports readiness for the driver, not a verdict.
 - **Tests.** Static checks and the affected tests (test files of the touched
   code, of the code that uses it, and edited test files), while implementing,

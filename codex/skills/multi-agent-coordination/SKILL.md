@@ -11,7 +11,7 @@ repeated here:
 
 - the work app CLI and data contract (stages, items, asks, usage reports,
   rejections, closeout): `work-ledger`;
-- the review loop (until clean, round 4 simplify, effort and hard-case
+- the review loop (until returns diminish, round 4 simplify, effort and hard-case
   escalation, commit gate): `cross-agent-review-cycle`;
 - the binding worker rules (test budget, load cap, push checks, kill rule,
   secrets, data deletion): agent-stuff `coordination/rules/common.md` and
@@ -82,7 +82,7 @@ instead of this section.
   on GitHub, no pull requests).
 - **Clerks** (Claude) deliver one finished job, without repo overlap: fresh
   worktree from `origin/<integration branch>`, rebase, the gate (including the
-  checks the Codex sandbox could not run), cross-family review until clean,
+  checks the Codex sandbox could not run), cross-family review until returns diminish,
   local merge, push of the integration branch only, `git ls-remote`, deploy
   (A-class), ledger update, `workspace-gc remove --apply` of the worktree. A
   clerk blocked outside the review loop (a gate it cannot fix, an unavailable
@@ -125,7 +125,7 @@ campaign's values, because workers see nothing else.
 | Delivery | implement run hands off a bundle; a Claude clerk reviews, merges locally, pushes the integration branch and deploys | open a merge request only; people merge in the GitLab web UI |
 
 - An override changes a value, never a rule: the different-family review gate,
-  the commit gate, review until clean (no round cap, no park, no owner
+  the commit gate, review until diminishing returns (no park, no owner
   question about rounds), the fail-closed harness rules and the **Decision
   classes** stay.
 - The escalation model is for hard cases only (triggers, input and recording:
@@ -179,7 +179,7 @@ Owner decision 2026-11-09: fewer owner approvals, not harder ones (asks that
 arrive in a stream get approved unread). Agents deploy and SSH as root on the
 owner's hosts themselves. Classify every action before it runs:
 
-- **A, do it, then inform**: code, tests, merges after a clean review, and
+- **A, do it, then inform**: code, tests, merges after the review loop has ended, and
   routine deploys on the owner's hosts with a known rollback path (through
   ops-control, dry run first where the tool has one). No backup before a
   deploy; the nightly backups are the safety net (owner 2026-11-12). The worker
@@ -190,9 +190,11 @@ owner's hosts themselves. Classify every action before it runs:
   existing owner rule. Before acting, a different-family reviewer with fresh
   context checks the plan, the evidence and the recovery path ("why could this
   be wrong even if implemented correctly?"; `cross-agent-review-cycle`
-  harnesses, plan and evidence as context files). Not clean: change the plan
-  and check again until clean; from round 4 make the plan simpler. The check
-  is never parked and never put to the owner.
+  harnesses, plan and evidence as context files). A Critical or Warning about
+  the live step or its recovery path changes the plan, and the changed plan is
+  checked again, in every round; findings on wording open no further round;
+  from round 4 the plan gets simpler. The check is never parked and never put
+  to the owner.
 - **C, owner decides, rarely**: giving up a capability someone uses,
   irreversible loss of valuable data, new costs or external commitments,
   noticeable changes for the family. One plain-language sentence on what
@@ -384,7 +386,7 @@ add-on) and:
 - **Bundling**: 3-5 items in the same repo, sized for 30-60 minutes, with one
   review over the whole bundle (single small slices cost more in coordination
   and review than they deliver). List every item slug and one bundle slug for
-  worktree, branch and review slice id; the bundle is reviewed until clean.
+  worktree, branch and review slice id; the bundle is reviewed as one slice.
 - **Worktree**: `git fetch`, then a fresh worktree under `~/workspaces/ws-<slug>/`
   from `origin/<default branch>` (read the repo's AGENTS.md: django-cast uses
   `develop`) or from the predecessor branch of a stack. `~/projects` is
@@ -418,16 +420,18 @@ add-on) and:
   passes (origin under `github.com/ephes/`; otherwise report, never push), then
   verify with `git ls-remote`. No feature branches on GitHub, no pull requests
   (owner 2026-11-16). Implementers hand off (**Roles**); a clerk, or a Claude
-  implementer whose brief says to merge, merges once the review is clean and
-  the gate green. "Open a merge request only" (campaign, for repos where people
+  implementer whose brief says to merge, merges once the review loop has ended
+  and the gate is green. "Open a merge request only" (campaign, for repos where people
   merge): push only the feature branch, open the request, stop; the item stays
   below `merged` until a person merges, and a remote outside
   `github.com/ephes/` needs the owner's naming for the campaign. The brief
   names the deploy class and the rollback path; the merging worker runs A-class
   deploys in the same run.
 - **Review**: the brief carries (or references in `rules/common.md`) the
-  review-until-clean rule of `cross-agent-review-cycle`, **Review Until
-  Clean** (owner 2026-12-09: "nie gefragt, nie geparkt"). Pass each
+  review rule of `cross-agent-review-cycle`, **Review Until Diminishing
+  Returns** (owner 2026-12-09: "nie gefragt, nie geparkt"; 2026-12-10: "nur
+  bis diminishing returns"), and no sentence of its own that asks for a clean
+  last round. Pass each
   `--evidence-file` and `--context-file` as its own quoted argument (a list in
   one shell variable word-splits). Use public APIs or allowlists, not home-made
   HTTP, streaming or delete-safety layers.

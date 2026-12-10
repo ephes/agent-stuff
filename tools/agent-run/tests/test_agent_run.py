@@ -1333,7 +1333,24 @@ class ClerkTests(Base):
         checkout = str(launch.workspace(run) / "demo")
         self.assertIn(f"worktree at {checkout}-$AGENT_RUN_ATTEMPT", text)
         self.assertIn("never park, never ask the owner", text)
-        self.assertIn("until the last round is clean", text)
+        self.assertIn("review only until returns diminish", text)
+        self.assertIn("Another round follows only after a behaviour finding", text)
+        self.assertNotIn("until the last round is clean", text)
+        self.assertIn("a Critical you accept as real always counts as one", text)
+        self.assertIn("regression test that fails without the repair", text)
+
+    def test_an_assembled_clerk_brief_states_one_review_rule(self):
+        # Owner 2026-12-10: review only until returns diminish. The runner's own parts of a clerk's
+        # brief (the closing override and the load note) must not send it back to "until clean".
+        run = {"name": "merge-impl-r1-demo", "kind": "clerk", "parent": "impl-r1-demo",
+               "repo": "ephes/demo", "brief": "B"}
+        brief = launch.compose_brief(run, "claude", Path("/ws"), Path("/logs"),
+                                     clerk={"bundle": "/b/x.bundle", "review": None, "prior": [],
+                                            "meta": {"head": "a" * 40, "base": "b" * 40}})
+        self.assertIn("review only until returns diminish", brief)
+        self.assertIn("after the last review round rebase", brief)
+        for old in ("clean review round", "last round is clean", "clean last round", "last clean round"):
+            self.assertNotIn(old, brief)
 
 class ScheduleTests(Base):
     def test_other_scheduler_host_does_nothing(self):

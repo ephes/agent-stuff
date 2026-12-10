@@ -244,9 +244,9 @@ the one you expect, and never "done".
 | `accepted` | the owner signed off (acceptance request or directly in the UI); only the owner can |
 | `blocked` / `parked` / `dropped` | cannot move / paused or finished at a checkpoint / abandoned (only the owner reopens it) |
 
-Agents never set `parked` to give up on a slice: reviews run until the last
-round is clean (`cross-agent-review-cycle`, **Review Until Clean**), and an item
-held by a real external blocker is `blocked` with that reason (owner
+Agents never set `parked` to give up on a slice: the worker ends a review loop
+itself (`cross-agent-review-cycle`, **Review Until Diminishing Returns**), and
+an item held by a real external blocker is `blocked` with that reason (owner
 2026-12-09: "es wird bitte nie geparkt"). `parked` stays for the owner's own
 pauses and items that already carry it. Reviewed is not merged, merged is not
 installed, installed is not accepted. Items with history cannot be deleted;
