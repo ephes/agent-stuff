@@ -409,7 +409,7 @@ GO_MOD = textwrap.dedent("""\
 
     replace (
     \tgithub.com/local/lib => ../lib // never sent
-    \tgithub.com/pinned/only v1.1.0 => github.com/other/only v9.9.9 // another version: no effect
+    \tgithub.com/pinned/only v1.1.0 => github.com/other/only v1.9.9 // another version: no effect
     \tgithub.com/unused/mod => github.com/unused/fork v1.0.0
     )
 """)
@@ -471,7 +471,7 @@ class GoModTest(Base):
                          {p.name: p.group for p in pkgs})
         pinned = GO_MOD.replace("github.com/pinned/only v1.1.0 =>", "github.com/pinned/only v1.2.0 =>")
         pkgs = lock_audit.parse_gomod(pinned, "go.mod", goprivate="")
-        self.assertIn(("github.com/other/only", "v9.9.9"), {(p.name, p.version) for p in pkgs})
+        self.assertIn(("github.com/other/only", "v1.9.9"), {(p.name, p.version) for p in pkgs})
         self.assertNotIn("github.com/pinned/only", {p.name for p in pkgs})
 
     def test_goprivate_matches_path_prefixes(self):
@@ -486,6 +486,9 @@ class GoModTest(Base):
         self.assertTrue(priv("a]/x", ["a\\]"]))
         self.assertFalse(priv("z/x", ["[z-a0]"]))
         self.assertFalse(priv("a/x", ["[]a]", "[a", "a\\", "[a-]"]))  # bad patterns match nothing, as in Go
+        self.assertFalse(priv("example.com/ax/xfoo", ["example.com/*[a/]x*"]))  # Go commits to a chunk
+        self.assertTrue(priv("example.com/a/x", ["example.com/*[a/]x"]))
+        self.assertFalse(priv("example.com/x", ["example.org", " example.com"]))  # patterns are not trimmed
         self.assertFalse(priv("corp.example/team/lib", ["corp*team"]))  # `*` never matches `/`
         self.assertFalse(priv("corp.example/teamx/secret", ["corp.example/team"]))
         self.assertFalse(priv("corp.example", ["corp.example/team"]))
@@ -525,6 +528,16 @@ class GoModTest(Base):
         self.assertEqual("v8.1.3+incompatible", lock_audit.go_version("v8.1.3+incompatible", "l"))
         self.assertEqual("v1.0.0", lock_audit.go_version("v1", "l"))
         self.assertEqual("v1.2.3-pre", lock_audit.go_version("v1.2.3-pre+meta", "l"))
+        ok = textwrap.dedent("""\
+            require example.com/dep/v2 v2.0.0
+            require example.com/old v2.0.0+incompatible
+            require gopkg.in/yaml.v3 v3.0.1
+            require gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405
+            require example.com/kept v1.0.0 // note\u2028replace example.com/kept => ./x
+        """)
+        got = [(p.name, p.version) for p in lock_audit.parse_gomod(ok, "g", goprivate="")]
+        self.assertEqual(5, len(got), got)
+        self.assertIn(("example.com/kept", "v1.0.0"), got)  # U+2028 does not end the comment
 
     def test_found_in_directories_and_git_checkouts(self):
         found = lock_audit.find_lockfiles([str(self.tmp)], [])
@@ -551,7 +564,16 @@ class GoModTest(Base):
                      "require a/b v1.2.3\u0664\n",
                      'require "a/\\xffb" v1.0.0\n',
                      "require \"a/b\" `v1.0.0`\n",
-                     "require (\n\ta/b v1.0.0 )\n"):
+                     "require (\n\ta/b v1.0.0 )\n",
+                     '"require" a/b v1.0.0\n',
+                     "requires a/b v1.0.0\n",
+                     "go ()\n",
+                     "require example.com/dep v2.0.0\n",
+                     "require example.com/dep/v2 v3.0.0\n",
+                     "require example.com/dep/v1 v1.0.0\n",
+                     "require gopkg.in/yaml v3.0.1\n",
+                     "replace a/b => example.com/dep v2.0.0\n",
+                     "require a/b\u2028v1.0.0\n"):
             (self.tmp / "go" / "go.mod").write_text(body)
             rc, out, _err = self.run_cli(self.tmp / "go", "--json")
             self.assertEqual(2, rc, body)

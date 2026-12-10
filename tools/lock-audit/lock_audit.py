@@ -225,6 +225,9 @@ def add_npm(out: list[Package], label: str, name: str, version: str, resolved, g
 
 
 GO_SPECIAL = "()[]{},"
+GO_SPACE = " \t\r"
+GO_VERBS = {"module", "go", "toolchain", "godebug", "require", "exclude", "replace", "retract", "tool", "ignore"}
+GO_BLOCK_VERBS = GO_VERBS - {"module", "go", "toolchain"}
 GO_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
 GO_SEMVER = re.compile(r"v(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)"
                        r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
@@ -274,8 +277,10 @@ def go_tokens(line: str, where: str) -> tuple[list[str], str]:
     i, n = 0, len(line)
     while i < n:
         c = line[i]
-        if c.isspace():
+        if c in GO_SPACE:
             i += 1
+        elif c.isspace() or not c.isprintable():
+            raise AuditError(f"{where}: unexpected character {c!r}")
         elif line.startswith("//", i):
             return tokens, line[i + 2:].strip()
         elif c in GO_SPECIAL:
@@ -289,7 +294,8 @@ def go_tokens(line: str, where: str) -> tuple[list[str], str]:
             i = m.end()
         else:
             j = i
-            while j < n and not line[j].isspace() and line[j] not in GO_SPECIAL and not line.startswith("//", j):
+            while j < n and not line[j].isspace() and line[j].isprintable() and line[j] not in GO_SPECIAL \
+                    and not line.startswith("//", j):
                 j += 1
             tokens.append(line[i:j])
             i = j
@@ -324,6 +330,43 @@ def go_version(v: str, where: str) -> str:
     return out + ("+incompatible" if build == "incompatible" else "")
 
 
+def go_path_major(path: str, where: str) -> str:
+    """Go's module.SplitPathVersion: the ``/vN`` (``.vN`` for gopkg.in) suffix of a module path."""
+    if path.startswith("gopkg.in/"):
+        i = len(path) - (len("-unstable") if path.endswith("-unstable") else 0)
+        while i > 0 and path[i - 1].isdigit():
+            i -= 1
+        if i <= 1 or path[i - 1] != "v" or path[i - 2] != ".":
+            raise AuditError(f"{where}: invalid module path {path!r}")
+        major = path[i - 2:]
+        if len(major) <= 2 or major[2] == "0" and major != ".v0":
+            raise AuditError(f"{where}: invalid module path {path!r}")
+        return major
+    i, dot = len(path), False
+    while i > 0 and (path[i - 1].isdigit() or path[i - 1] == "."):
+        dot = dot or path[i - 1] == "."
+        i -= 1
+    if i <= 1 or i == len(path) or path[i - 1] != "v" or path[i - 2] != "/":
+        return ""
+    major = path[i - 2:]
+    if dot or len(major) <= 2 or major[2] == "0" or major == "/v1":
+        raise AuditError(f"{where}: invalid module path {path!r}")
+    return major
+
+
+def go_check_major(path: str, version: str, where: str) -> None:
+    """Go's module.CheckPathMajor: the version's major must fit the path's suffix."""
+    major = go_path_major(path, where)
+    if major.startswith(".v") and major.endswith("-unstable"):
+        major = major.removesuffix("-unstable")
+    if version.startswith("v0.0.0-") and major == ".v1":
+        return
+    m = version.split(".")[0]
+    if (m in ("v0", "v1") or version.endswith("+incompatible")) if not major else m == major[1:]:
+        return
+    raise AuditError(f"{where}: version {version} does not fit module path {path}")
+
+
 def go_local(path: str) -> bool:
     """Go's rule for a directory on the right of a ``replace`` (modfile.IsDirectoryPath, all
     systems' syntaxes)."""
@@ -331,71 +374,135 @@ def go_local(path: str) -> bool:
             or bool(re.match(r"[A-Za-z]:", path)))
 
 
-def go_glob(pat: str) -> re.Pattern | None:
-    """A regex for Go's path.Match (``*`` and ``?`` never match ``/``, a ``[…]`` class may, ``^``
-    negates it, ``\\`` escapes, a reversed range matches nothing); None for a pattern Go calls bad
-    (it matches nothing there either)."""
-    out, i, n = [], 0, len(pat)
+class GoBadPattern(Exception):
+    pass
 
-    def char(j: int) -> tuple[str, int] | None:  # one class character, escape resolved
-        if j >= n or pat[j] in "-]":
-            return None
-        if pat[j] == "\\":
-            return (pat[j + 1], j + 2) if j + 1 < n else None
-        return pat[j], j + 1
 
-    while i < n:
-        c = pat[i]
-        if c == "*":
-            out.append("[^/]*")
-            i += 1
-        elif c == "?":
-            out.append("[^/]")
-            i += 1
-        elif c == "\\":
-            if i + 1 >= n:
-                return None
-            out.append(re.escape(pat[i + 1]))
-            i += 2
-        elif c == "[":
-            i += 1
-            neg = i < n and pat[i] == "^"
-            i += neg
-            ranges: list[tuple[str, str]] = []
+def go_get_esc(chunk: str) -> tuple[str, str]:
+    if not chunk or chunk[0] in "-]":
+        raise GoBadPattern
+    if chunk[0] == "\\":
+        chunk = chunk[1:]
+        if not chunk:
+            raise GoBadPattern
+    r, rest = chunk[0], chunk[1:]
+    if not rest:
+        raise GoBadPattern
+    return r, rest
+
+
+def go_match_chunk(chunk: str, s: str) -> tuple[str, bool]:
+    failed = False
+    while chunk:
+        if not failed and not s:
+            failed = True
+        c = chunk[0]
+        if c == "[":
+            r = ""
+            if not failed:
+                r, s = s[0], s[1:]
+            chunk = chunk[1:]
+            negated = chunk[:1] == "^"
+            if negated:
+                chunk = chunk[1:]
+            match, nrange = False, 0
             while True:
-                if i < n and pat[i] == "]" and ranges:
-                    i += 1
+                if chunk[:1] == "]" and nrange > 0:
+                    chunk = chunk[1:]
                     break
-                got = char(i)
-                if got is None:
-                    return None
-                lo, i = got
+                lo, chunk = go_get_esc(chunk)
                 hi = lo
-                if i < n and pat[i] == "-":
-                    got = char(i + 1)
-                    if got is None:
-                        return None
-                    hi, i = got
-                ranges.append((lo, hi))
-            body = "".join(f"{re.escape(a)}-{re.escape(b)}" for a, b in ranges if a <= b)
-            out.append(("[^" + body + "]" if body else "[\\s\\S]") if neg else ("[" + body + "]" if body else "(?!)"))
+                if chunk[0] == "-":
+                    hi, chunk = go_get_esc(chunk[1:])
+                if not failed and lo <= r <= hi:
+                    match = True
+                nrange += 1
+            if match == negated:
+                failed = True
+        elif c == "?":
+            if not failed:
+                if s[0] == "/":
+                    failed = True
+                s = s[1:]
+            chunk = chunk[1:]
         else:
-            out.append(re.escape(c))
-            i += 1
-    return re.compile("".join(out), re.DOTALL)
+            if c == "\\":
+                chunk = chunk[1:]
+                if not chunk:
+                    raise GoBadPattern
+            if not failed:
+                if chunk[0] != s[0]:
+                    failed = True
+                s = s[1:]
+            chunk = chunk[1:]
+    return ("", False) if failed else (s, True)
+
+
+def go_scan_chunk(pattern: str) -> tuple[bool, str, str]:
+    star = False
+    while pattern[:1] == "*":
+        pattern, star = pattern[1:], True
+    inrange, i = False, 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            if i + 1 < len(pattern):
+                i += 1
+        elif c == "[":
+            inrange = True
+        elif c == "]":
+            inrange = False
+        elif c == "*" and not inrange:
+            break
+        i += 1
+    return star, pattern[:i], pattern[i:]
+
+
+def go_path_match(pattern: str, name: str) -> bool:
+    """Go's path.Match, ported line by line; a bad pattern matches nothing (MatchPrefixPatterns
+    drops the error)."""
+    try:
+        while pattern:
+            star, chunk, pattern = go_scan_chunk(pattern)
+            if star and not chunk:
+                return "/" not in name
+            t, ok = go_match_chunk(chunk, name)
+            if ok and (not t or pattern):
+                name = t
+                continue
+            if star:
+                found = False
+                i = 0
+                while i < len(name) and name[i] != "/":
+                    t, ok = go_match_chunk(chunk, name[i + 1:])
+                    if ok:
+                        if not pattern and t:
+                            i += 1
+                            continue
+                        name, found = t, True
+                        break
+                    i += 1
+                if found:
+                    continue
+            while pattern:
+                _, chunk, pattern = go_scan_chunk(pattern)
+                go_match_chunk(chunk, "")
+            return False
+        return not name
+    except GoBadPattern:
+        return False
 
 
 def go_private(module: str, patterns: list[str]) -> bool:
-    """Go's module.MatchPrefixPatterns: a pattern (trailing ``/`` dropped) matches the path prefix
-    of as many elements as it has."""
+    """Go's module.MatchPrefixPatterns: each comma-separated pattern as written (a trailing ``/``
+    dropped) matches the path prefix of as many elements as it has."""
     for pat in patterns:
         pat = pat.removesuffix("/")
         if not pat:
             continue
         n = pat.count("/") + 1
         elems = module.split("/")
-        rx = go_glob(pat)
-        if rx is not None and len(elems) >= n and rx.fullmatch("/".join(elems[:n])):
+        if len(elems) >= n and go_path_match(pat, "/".join(elems[:n])):
             return True
     return False
 
@@ -428,10 +535,10 @@ def go_private_patterns() -> str:
             text = ""
         except OSError as exc:
             raise AuditError(f"go env file {path}: {exc}") from None
-        for line in text.splitlines():
+        for line in text.split("\n"):
             key, sep, val = line.partition("=")
-            if sep and key.strip() in names:
-                saved[key.strip()] = val.strip()
+            if sep and key in names:
+                saved[key] = val
     return ",".join(os.environ.get(k) or saved.get(k, "") for k in names)
 
 
@@ -444,17 +551,21 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
     selected and is not read. Versions are canonicalized as Go does (``v1.2`` is ``v1.2.0``)."""
     if goprivate is None:
         goprivate = go_private_patterns()
-    private = [p.strip() for p in goprivate.split(",") if p.strip()]
+    private = goprivate.split(",")  # as Go reads them: no trimming
     requires: list[tuple[str, str, str]] = []
     replaces: dict[tuple[str, str | None], tuple[str, str | None]] = {}
     block: str | None = None
-    for n, raw in enumerate(text.splitlines(), 1):
+    for n, raw in enumerate(text.split("\n"), 1):
         where = f"line {n}"
         tokens, comment = go_tokens(raw, where)
         if not tokens:
             continue
         if block is None:
             verb, args = tokens[0], tokens[1:]
+            if verb not in GO_VERBS:
+                raise AuditError(f"{where}: unknown directive {verb!r}")
+            if args[:1] == ["("] and verb not in GO_BLOCK_VERBS:
+                raise AuditError(f"{where}: `{verb}` takes no block")
             if args == ["("]:
                 block = verb
                 continue
@@ -473,7 +584,9 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
             if len(args) != 2:
                 raise AuditError(f"{where}: require needs a module path and a version: {raw.strip()!r}")
             indirect = comment == "indirect" or comment.startswith("indirect;")
-            requires.append((go_module(args[0], where), go_version(args[1], where), "indirect" if indirect else "main"))
+            path, version = go_module(args[0], where), go_version(args[1], where)
+            go_check_major(path, version, where)
+            requires.append((path, version, "indirect" if indirect else "main"))
         elif verb == "replace":
             if "=>" not in args:
                 raise AuditError(f"{where}: replace without `=>`: {raw.strip()!r}")
@@ -486,7 +599,12 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
                 raise AuditError(f"{where}: a replacement is a local path without a version or a module"
                                  f" with one: {raw.strip()!r}")
             target = (dest, None) if len(new) == 1 else (go_module(new[0], where), go_version(new[1], where))
-            replaces[(go_module(old[0], where), go_version(old[1], where) if len(old) == 2 else None)] = target
+            if target[1] is not None:
+                go_check_major(target[0], target[1], where)
+            source = (go_module(old[0], where), go_version(old[1], where) if len(old) == 2 else None)
+            if source[1] is not None:
+                go_check_major(source[0], source[1], where)
+            replaces[source] = target
     if block is not None:
         raise AuditError(f"`{block} (` block is not closed")
     out = []
