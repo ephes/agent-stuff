@@ -732,6 +732,31 @@ class AllowlistTest(Base):
         rc, _, err = self.run_cli(self.tmp / "rs", "--allowlist", allow)
         self.assertEqual(0, rc, err)
 
+    def test_renewals_and_reported_reason_ignore_file_order(self):
+        def entry(reason, expires, package="serde_json", lockfile="*/rs/Cargo.lock"):
+            return (f'[[allow]]\nid = "RUSTSEC-2026-0001"\nreason = "{reason}"\n'
+                    f'expires = {expires}\npackage = "{package}"\nlockfile = "{lockfile}"\n')
+
+        rules = [entry("old", "2026-12-08"), entry("interim", "2026-12-09"),
+                 entry("zulu", "2026-12-10"), entry("alpha", "2026-12-10"),
+                 entry("other lock", "2027-01-01", lockfile="*/other/Cargo.lock"),
+                 entry("other package", "2027-01-01", package="other")]
+        for order in (rules, rules[::-1]):
+            allow = self.write("".join(order))
+            for day, expected_rc in ((9, 0), (10, 0), (11, 1)):
+                with self.subTest(first=order[0], day=day):
+                    rc, out, _ = self.run_cli(self.tmp / "rs", "--json", "--allowlist", allow,
+                                              today=dt.date(2026, 12, day))
+                    data = json.loads(out)
+                    self.assertEqual(expected_rc, rc)
+                    if expected_rc == 0:
+                        self.assertEqual(["alpha (until 2026-12-10)"],
+                                         [f["allowed"] for f in data["allowed"]])
+                    else:
+                        self.assertEqual(["serde_json"], [f["package"] for f in data["findings"]])
+                    self.assertIn("allowlist entry RUSTSEC-2026-0001 expired on 2026-12-08",
+                                  data["notes"])
+
     def test_expired_entry_allows_nothing(self):
         allow = self.write("""\
             [[allow]]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Renewed exceptions now apply regardless of file order. Overlapping valid exceptions report a
+  consistent reason, and expired exceptions still appear in the audit notes.
+
 - A repeated OSV page token for the same package version now ends the audit with exit 2
   and an error identifying the package.
 

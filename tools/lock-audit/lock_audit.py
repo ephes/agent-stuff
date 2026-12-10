@@ -26,7 +26,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 OSV_API = "https://api.osv.dev"
@@ -726,7 +726,6 @@ class Allow:
     expires: dt.date
     package: str = ""
     lockfile: str = ""
-    used: bool = field(default=False, compare=False)
 
     def covers(self, f: Finding) -> bool:
         return ((self.id == f.id or self.id in f.aliases)
@@ -773,21 +772,20 @@ def apply_allowlist(findings: list[Finding], allow: list[Allow], today: dt.date
                     ) -> tuple[list[Finding], list[Finding], list[str]]:
     """(open findings, allowed findings, notes on expired entries). An expired entry allows nothing."""
     open_, allowed, notes = [], [], []
+    valid = sorted((a for a in allow if a.expires >= today),
+                   key=lambda a: (-a.expires.toordinal(), a.reason))
     for f in findings:
-        entry = next((a for a in allow if a.covers(f)), None)
+        entry = next((a for a in valid if a.covers(f)), None)
         if entry is None:
             open_.append(f)
-        elif entry.expires < today:
-            entry.used = True
-            open_.append(f)
         else:
-            entry.used = True
             f.allowed = f"{entry.reason} (until {entry.expires})"
             allowed.append(f)
     for a in allow:
         if a.expires < today:
+            matched = any(a.covers(f) for f in findings)
             notes.append(f"allowlist entry {a.id} expired on {a.expires}"
-                         + ("" if a.used else " (matches nothing; remove it)"))
+                         + ("" if matched else " (matches nothing; remove it)"))
     return open_, allowed, notes
 
 
