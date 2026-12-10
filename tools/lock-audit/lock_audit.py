@@ -282,7 +282,7 @@ def go_tokens(line: str, where: str) -> tuple[list[str], str]:
         elif c.isspace() or not c.isprintable():
             raise AuditError(f"{where}: unexpected character {c!r}")
         elif line.startswith("//", i):
-            return tokens, line[i + 2:].strip()
+            return tokens, line[i + 2:]
         elif line.startswith("/*", i):
             raise AuditError(f"{where}: go.mod files must use // comments, not /* */")
         elif c in GO_SPECIAL:
@@ -302,6 +302,12 @@ def go_tokens(line: str, where: str) -> tuple[list[str], str]:
             tokens.append(line[i:j])
             i = j
     return tokens, ""
+
+
+def go_fields(text: str) -> list[str]:
+    """Go's strings.Fields: split at unicode.IsSpace characters only (not at the ASCII separators
+    U+001C..U+001F that Python's str.split also takes)."""
+    return [f for f in re.split(r"[\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+", text) if f]
 
 
 def go_string(tok: str, where: str) -> str:
@@ -408,6 +414,7 @@ def parse_gomod(text: str, label: str, send: bool = False) -> list[Package]:
     requires: list[tuple[str, str, str]] = []
     replaces: dict[tuple[str, str | None], tuple[str, str | None]] = {}
     excludes: set[tuple[str, str]] = set()
+    seen_module = False
     block: str | None = None
     for n, raw in enumerate(text.split("\n"), 1):
         where = f"line {n}"
@@ -434,10 +441,14 @@ def parse_gomod(text: str, label: str, send: bool = False) -> list[Package]:
             raise AuditError(f"{where}: unexpected parenthesis in a `{block}` block")
         else:
             verb, args = block, tokens
-        if verb == "require":
+        if verb == "module":
+            if len(args) != 1 or seen_module:
+                raise AuditError(f"{where}: one module declaration with one path: {raw.strip()!r}")
+            seen_module = True
+        elif verb == "require":
             if len(args) != 2:
                 raise AuditError(f"{where}: require needs a module path and a version: {raw.strip()!r}")
-            f = comment.split()  # Go's isIndirect
+            f = go_fields(comment)  # Go's isIndirect
             indirect = f == ["indirect"] or len(f) > 1 and f[0] == "indirect;"
             path, version = go_module(args[0], where), go_version(args[1], where)
             go_check_major(path, version, where)
@@ -558,9 +569,10 @@ VERSION_PART = re.compile(r"\d+|[a-z]+")
 
 def version_key(v: str) -> tuple:
     """A comparison key good enough to pick the fix of PEP 440 and SemVer versions: numbers
-    compare as numbers, a pre-release tag sorts before the release it precedes. Go uses
-    ``semver_key``."""
-    main, _, pre = v.lower().lstrip("v").partition("-")
+    compare as numbers, a pre-release tag sorts before the release it precedes, a ``+local`` part
+    sorts after its public version (PEP 440). Go uses ``semver_key``."""
+    v, _, local = v.lower().partition("+")  # PEP 440 local version: compared after the public one
+    main, _, pre = v.lstrip("v").partition("-")
     m = re.match(r"^([\d.]+)(.*)$", main)
     nums, rest = (m.group(1), m.group(2) + pre) if m else ("", main + pre)
     nk = tuple(int(n) for n in nums.split(".") if n)
@@ -571,7 +583,9 @@ def version_key(v: str) -> tuple:
     final = (1,) if not parts else (0,) + parts
     if rest.startswith(("post", ".post")):
         final = (2,) + parts
-    return (nk, final)
+    # local segments: numbers numerically and above letters, a longer local above its prefix
+    loc = tuple((1, int(t), "") if t.isdigit() else (0, 0, t) for t in re.split(r"[._-]", local) if t)
+    return (nk, final, loc)
 
 
 def semver_key(v: str) -> tuple:
