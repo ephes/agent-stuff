@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -259,7 +260,7 @@ class PreviewTest(Base):
     def test_preview_does_not_run_git_fsmonitor(self):
         repo, marker = self.tmp / "py", self.tmp / "fsmonitor-ran"
         hook = self.tmp / "hook.sh"
-        hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+        hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\nexit 1\n")
         hook.chmod(0o755)
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
