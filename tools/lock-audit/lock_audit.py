@@ -84,7 +84,7 @@ def git_tracked(top: Path) -> list[Path] | None:
     if not (top / ".git").exists():
         return None
     try:
-        r = subprocess.run(["git", "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60, check=False)
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:
@@ -741,6 +741,9 @@ def load_allowlist(path: Path) -> list[Allow]:
     except (OSError, ValueError) as exc:
         raise AuditError(f"allowlist {path}: {exc}") from None
     out = []
+    unknown_tables = set(data) - {"allow"}
+    if unknown_tables:
+        raise AuditError(f"allowlist {path}: unknown keys {sorted(unknown_tables)} (expected [[allow]])")
     entries = data.get("allow", [])
     if not isinstance(entries, list):
         raise AuditError(f"allowlist {path}: `allow` must be an array of tables ([[allow]])")
@@ -839,7 +842,10 @@ def main(argv: list[str] | None = None, transport=None, today: dt.date | None = 
     allowed: list[Finding] = []
     notes: list[str] = []
     try:
-        allow = load_allowlist(Path(a.allowlist).expanduser()) if a.allowlist else []
+        try:
+            allow = load_allowlist(Path(a.allowlist).expanduser()) if a.allowlist else []
+        except RuntimeError as exc:  # an unresolvable ~user
+            raise AuditError(f"allowlist {a.allowlist}: {exc}") from None
         lockfiles = find_lockfiles(a.paths, a.exclude)
         if not lockfiles:
             raise AuditError("no lockfile found (uv.lock, Cargo.lock, package-lock.json, go.mod)")

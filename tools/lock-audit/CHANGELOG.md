@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Added an offline `--preview` in text and JSON showing queryable and withheld package records per lockfile.
+- An allowlist with unknown top-level keys (for example a misspelled `[[allows]]`) or an unresolvable
+  `~user` path is now an error (exit 2). The tracked-file scan runs `git ls-files` with
+  `core.fsmonitor=false`, so no repository-configured hook runs.
 
 - Renewed exceptions now apply regardless of file order. Overlapping valid exceptions report a
   consistent reason, and expired exceptions still appear in the audit notes.
