@@ -83,6 +83,13 @@ class InventoryTests(unittest.TestCase):
         root = self.make(readme, ["codex/skills/alpha", "codex/skills/beta", "claude/skills/beta"])
         self.assertEqual([], inv.problems(root))
 
+    def test_shared_marker_path_is_case_sensitive(self):
+        readme = README.replace("| Codex | `alpha` | first |",
+                                "| Claude | `alpha` | one copy under `CODEX/skills/` |")
+        root = self.make(readme, ["codex/skills/alpha", "codex/skills/beta", "claude/skills/beta"])
+        self.assertEqual(["codex/skills/alpha: missing from the README skill inventory table (no row for Codex)"],
+                         inv.problems(root))
+
     def test_missing_sections_are_reported(self):
         root = self.make("# demo\n", ["codex/skills/alpha"])
         self.assertEqual(["README.md: no '## Skill inventory' section",

@@ -46,7 +46,7 @@ def table_rows(lines):
 def listed_for(rows, agent, name):
     """Whether a row lists skill `name` for the directory of `agent`."""
     label = AGENT_LABELS.get(agent, agent)
-    shared = re.compile(rf"\bone (shared )?copy under `{re.escape(agent)}/skills/`", re.IGNORECASE)
+    shared = re.compile(rf"\b(?i:one (shared )?copy under) `{re.escape(agent)}/skills/`")
     return any(name in names and (label in agents or shared.search(purpose))
                for agents, names, purpose in rows)
 
