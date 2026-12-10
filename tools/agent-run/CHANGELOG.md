@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Two retries (scout J 1210, bundle 6): `agent-run problem` opens its file a second time when the
+  create answers `FileNotFoundError` (macOS, concurrent creates below a folder descriptor; heavy-slot
+  already does this), and `deliver` lists the runs assigned to its host once more when the first
+  call finds the work app unreachable.
 - A new attempt of the same run on the same host finds the previous final message (scout E 1209,
   bundle 6; harness finding 15): the brief gets a `Previous attempt (runner):` line with the path
   of the `report.out` of the run's latest ended attempt whose worker ran (attempt, state, exit, end

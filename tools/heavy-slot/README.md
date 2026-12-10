@@ -82,7 +82,12 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   command runs or when it gives up. It holds no descriptor for it, so the registry never costs a
   caller its admission. `--status` lists the entries of live processes and removes those whose
   process is gone (a waiter killed with `kill -9`); a reused pid can keep a stale entry visible until
-  that process ends.
+  that process ends. It asks `ps` for the state of the live ones and looks at its first letter only
+  (the rest differs between platforms): `Z` (exited, not reaped yet) drops the entry, `T` (stopped
+  with `kill -STOP` or Ctrl-Z) lists the waiter apart as `stopped` (2026-12-10: a stopped waiter,
+  PID 79201 on 2026-12-09, counted as demand in the work app's host placement). A stopped waiter
+  keeps its entry and counts as waiting again once it is continued. Without an answer from `ps`
+  every live entry counts as waiting.
 - **Exclusive runs.** `--exclusive` first takes `<dir>/exclusive.lock` (its own pool of one, so
   exclusive runs queue behind each other), then every slot (those of the count and any held one
   above it, see "Lowering the count"), keeping each one it gets while it waits for the rest. From the moment it holds `exclusive.lock`, ordinary callers take no freed slot (they
@@ -97,10 +102,12 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   a slot, with the usual `WARNING`.
 - **Status.** `--status` prints a first line `load <load1> max_load <x> gate open|closed|off cores <n>`,
   then the slot lines, a `held_above <n> …` line while slots above a lowered count are held, an
-  `exclusive held …` line while an exclusive run holds the pool and one
-  `waiting …` line per waiter. `--status --json` prints `host`, `cores`, `load1`, `max_load`, `gate`,
-  `slots`, `held`, `held_above`, `waiting`, `exclusive`, `slot_states` and `waiters`; coord-watchdog
-  sends `load1 cores slots held held_above waiting max_load` with its work-app heartbeat
+  `exclusive held …` line while an exclusive run holds the pool, one
+  `waiting …` line per waiter and one `stopped …` line per stopped waiter. `--status --json` prints
+  `host`, `cores`, `load1`, `max_load`, `gate`, `slots`, `held`, `held_above`, `waiting` (stopped
+  waiters left out), `stopped`, `exclusive`, `slot_states`, `waiters` and `stopped_waiters`;
+  coord-watchdog sends `load1 cores slots held held_above waiting stopped max_load` with its work-app
+  heartbeat and reports a waiter stopped for an hour (`waiter-stopped`)
   (`held_above` only when the status has it), and the work app places runs
   with host `any` on the less loaded host (work-ledger `docs/runs-api.md`, "Host placement").
 - **Waiting message.** A caller that has to wait prints a second line: how many other callers
@@ -122,8 +129,12 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
 
 - **Admission log** (macOS only, see the end of this point). Every admission appends one JSON
   line to `<dir>/log/<YYYY-MM-DD>.jsonl`:
-  `t` (local time with offset), `event` (`start`), `host`, `pid`, `slot`, `waited_s`, `label`,
-  `exclusive`, `cmd`, `cwd` and `run` (`AGENT_RUN_NAME`, empty outside agent-run). A caller that
+  `t` (local time with offset), `event` (`start`), `host`, `pid`, `slot`, `waited_s`, `waited_by`,
+  `label`, `exclusive`, `cmd`, `cwd` and `run` (`AGENT_RUN_NAME`, empty outside agent-run).
+  `waited_by` (since 2026-12-10) splits the wait into seconds per reason: `load` (the load gate was
+  closed and the pool busy), `slots` (no free slot; for `--exclusive`: slots it still waited for)
+  and `exclusive` (another exclusive run drained or held the pool). Each attempt to get a slot
+  says what held it back, and the time until the next attempt counts for that reason. A caller that
   gives up after `--max-wait` writes the same line with `event` `gave_up` and no `slot`. A nested
   call that reuses its parent's admission is no admission and writes nothing; neither does a
   command that runs without a slot.
@@ -199,12 +210,15 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   has a readable one, newest first: `day`, `runs` (admissions), `gave_up`, `wait_median_s` and
   `wait_max_s` (median and longest wait of the admissions), `waited_h` (all waiting of the day
   added up, give-ups included), `held_h` (the time between admission and end, added up over the
-  commands that ended that day), the five names with the most admissions and the five with the
-  most slot time.
+  commands that ended that day), the five names with the most admissions, the five with the
+  most slot time and, last, the wait of the day per reason in minutes (`load`, `slots`,
+  `exclusive`, and `unknown` for lines without `waited_by`; reasons without wait are left out, `-`
+  when there is none).
   The name is the agent-run name, else the `ws-*` folder of the working directory, else its last
   part. `--stats --json` prints `host` and `days`, each day with `day`, `runs`, `gave_up`,
   `wait_median_s`, `wait_max_s`, `waited_s`, `by_run` (admissions per name), `ended` (end lines),
-  `held_s` and `held_by_run` (seconds per name). Lines that are not JSON objects are skipped. A
+  `held_s`, `held_by_run` (seconds per name) and `waited_by_s` (seconds per reason, with
+  `unknown`). Lines that are not JSON objects are skipped. A
   name with far more admissions than it has slices repeats heavy runs; a name with hours of slot
   time and few admissions runs whole suites or long jobs.
 - **Known limits.** The review of the log did not end with a clean round, and the owner took

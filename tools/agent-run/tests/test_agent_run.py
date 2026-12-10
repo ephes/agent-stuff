@@ -778,6 +778,47 @@ class ProblemTests(Base):
         self.assertIn("1. only one", body["report"])
 
 
+    def test_problem_retries_a_create_that_finds_no_file_once(self):
+        # macOS can answer ENOENT to an O_CREAT below a folder descriptor while another process
+        # creates the same file (heavy-tests 1209): the second open finds it.
+        aid = "f" * 8 + "-0000-4000-8000-" + "f" * 12
+        adir = store.attempt_dir("pr4", aid)
+        (adir / "logs").mkdir()
+        store.write_json(adir / "attempt.json", {"name": "pr4", "attempt_id": aid, "phase": "running"})
+        real, calls = os.open, []
+
+        def first_create_fails(name, flags, *args, **kwargs):
+            if name == problems.FILE:
+                calls.append(flags)
+                if len(calls) == 1:
+                    raise FileNotFoundError(2, "No such file or directory")
+            return real(name, flags, *args, **kwargs)
+
+        with mock.patch.object(problems.os, "open", side_effect=first_create_fails), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, problems.record(adir, aid, ["raced"]))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("problem recorded (1 in this attempt)", out.getvalue())
+        self.assertIn("1. raced", problems.section(adir))
+        # twice in a row: refused as before, nothing else tried; a read never retries
+        def every_create_fails(name, flags, *args, **kwargs):
+            if name == problems.FILE:
+                calls.append(flags)
+                raise FileNotFoundError(2, "No such file or directory")
+            return real(name, flags, *args, **kwargs)
+
+        calls.clear()
+        with mock.patch.object(problems.os, "open", side_effect=every_create_fails), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(2, problems.record(adir, aid, ["again"]))
+        self.assertEqual(len(calls), 2)
+        self.assertIn("cannot be opened as a regular file", err.getvalue())
+        with mock.patch.object(problems.os, "open", side_effect=first_create_fails):
+            calls.clear()
+            self.assertIsNone(problems._open(adir, os.O_RDONLY))
+        self.assertEqual(len(calls), 1)
+
+
 class DeliverTests(Base):
     def test_outage_at_finish_spools_and_deliver_sends_once(self):
         self.st.add_run(name="d1", brief="FAKE: sleep 1.5\n")
@@ -856,6 +897,31 @@ class DeliverTests(Base):
         with mock.patch.object(ticks, "spawn") as spawn:
             ticks.deliver(self.client)
         spawn.assert_called_once_with("d6")
+
+    def test_deliver_lists_assigned_runs_once_more_after_an_outage(self):
+        self.st.add_run(name="d8", assigned_host="studio")
+        real = self.client.list_runs
+        answers = [api.Unreachable("timed out"), None]
+
+        def flaky(**filters):
+            answer = answers.pop(0)
+            if answer is not None:
+                raise answer
+            return real(**filters)
+
+        with mock.patch.object(self.client, "list_runs", side_effect=flaky) as listing, \
+                mock.patch.object(ticks, "spawn") as spawn:
+            ticks.deliver(self.client)
+        self.assertEqual(listing.call_count, 2)
+        spawn.assert_called_once_with("d8")
+        # unreachable twice: nothing started, no third try; an API error is not retried
+        for error in (api.Unreachable("timed out"), api.ApiError(400, "bad")):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(self.client, "list_runs", side_effect=error) as listing, \
+                    mock.patch.object(ticks, "spawn") as spawn:
+                ticks.deliver(self.client)
+            self.assertEqual(listing.call_count, 2 if isinstance(error, api.Unreachable) else 1)
+            spawn.assert_not_called()
 
     def test_resync_recreates_and_delivers(self):
         self.st.add_run(name="r1", brief="FAKE: true\n", item="it")

@@ -150,7 +150,9 @@ sandbox, a tool that fails) when it happens: `agent-run problem "<one line>"`. T
 - Each problem is one JSON line with fsync in `<attempt>/logs/problems.jsonl` (the log directory is
   writable from the Codex sandbox too). The command holds a `flock` on the file across the count,
   the size check and the append (concurrent calls never pass the limits), and a torn last line from
-  a cut-off write is closed with a newline first (it shows as a dropped line). A write that fails
+  a cut-off write is closed with a newline first (it shows as a dropped line). Creating the file is
+  tried a second time when the first open says that there is no such file: on macOS several
+  processes that create one file below a folder descriptor at the same moment can get that answer. A write that fails
   is cut back to the old length under the lock and reported as not recorded (exit 1); if even
   that fails, exit 1 says it may be recorded all the same.
 - When the attempt ends, the runner appends `## Runner: harness problems` to the report: the
@@ -284,7 +286,9 @@ the brief tells the clerk what is already pushed.
   without result whose runner (pid **and** start time) is gone **and** whose process group is
   empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
-  starts queued runs the scheduler assigned to this host.
+  starts queued runs the scheduler assigned to this host; when listing them finds the work app
+  unreachable (network, timeout, 5xx) it tries once more at once (atlas, 2026-12-04, 08 and 09: a
+  placed run otherwise waited a whole tick).
 - `resync` (only in the restore window: the work app refuses it with 409 unless dispatch is paused,
   see work-ledger `docs/runs-restore.md`): for each local attempt of the last 14 days that the server had started, sends the run
   (the run record of the start answer; the server compares only kind and item of a run it still

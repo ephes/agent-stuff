@@ -79,7 +79,13 @@ def deliver(client, start_assigned=True):
     if start_assigned:
         host = store.host()
         try:
-            queued = client.list_runs(state="queued", host=host)
+            try:
+                queued = client.list_runs(state="queued", host=host)
+            except api.Unreachable as exc:
+                # One more try at once: on atlas single calls time out now and then (2026-12-04, 08
+                # and 09), and a run placed there then waited a whole tick for its start.
+                runner.log(f"deliver: listing runs assigned to {host} failed ({exc}); trying once more")
+                queued = client.list_runs(state="queued", host=host)
         except (api.Unreachable, api.ApiError) as exc:
             runner.log(f"deliver: cannot list runs assigned to {host} ({exc})")
             queued = []

@@ -67,7 +67,14 @@ def _open(adir, flags):
     except OSError:
         return None
     try:
-        fd = os.open(FILE, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dfd)
+        try:
+            fd = os.open(FILE, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dfd)
+        except FileNotFoundError:
+            if not flags & os.O_CREAT:
+                raise
+            # macOS: of several processes that create one file below a folder descriptor at the same
+            # moment, all but one may be told that there is no such file. It is there on the next try.
+            fd = os.open(FILE, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dfd)
     except OSError:
         return None
     finally:
