@@ -59,6 +59,28 @@ def _top_level(inv: Inventory) -> str:
     return (f"at least {n} top-level dirs (roots unreadable)" if incomplete else f"{n} top-level dirs") + (f" (~{human_kb(kb)})" if kb else "")
 
 
+def _notes_files(n: int) -> str:
+    return f"{n} side-session note file{'' if n == 1 else 's'}"
+
+
+def notes_removed_line(notes) -> str:
+    """One line on what the notes sweep removed, or "" when it removed nothing."""
+    if notes is None or not notes.applied or not (notes.files or notes.dirs):
+        return ""
+    return escape(f"removed {_notes_files(notes.files)} ({human_kb(notes.kb)}) and "
+                  f"{notes.dirs} empty subdirector{'y' if notes.dirs == 1 else 'ies'} "
+                  f"from {short(notes.path)}")
+
+
+def _notes_summary(inv: Inventory) -> str:
+    n = inv.notes
+    if n is None or not n.files:
+        return ""
+    if n.applied:
+        return f", {_notes_files(n.files)} ({human_kb(n.kb)})"
+    return f", {_notes_files(n.files)} older than {n.max_age_days:g} days removable ({human_kb(n.kb)})"
+
+
 def _stale_removed(inv: Inventory) -> list:
     return [h for h in inv.husks if h.removed]
 
@@ -78,7 +100,8 @@ def _summary_line(inv: Inventory) -> str:
         stale = [h for h in inv.husks if h.stale]
         return (left + (f", {_dirs(n)} removable" if n else "")
                 + (f", {len(stale)} stale workspace directories removable "
-                   f"({human_kb(sum(h.kb for h in stale))})" if stale else "") + tail)
+                   f"({human_kb(sum(h.kb for h in stale))})" if stale else "")
+                + _notes_summary(inv) + tail)
     if run.refused:
         return "REFUSED, nothing removed (" + "; ".join(run.refused) + "); " + left + tail
     gone = [h for h in inv.husks if h.removed and h.removed_what == "directory"]
@@ -90,6 +113,7 @@ def _summary_line(inv: Inventory) -> str:
                f"({human_kb(sum(h.removed_kb for h in gone))})" if gone else "")
             + (f", caches of {len(caches)} workspace director{'y' if len(caches) == 1 else 'ies'} "
                f"({human_kb(sum(h.removed_kb for h in caches))})" if caches else "")
+            + (_notes_summary(inv) if inv.notes is not None and inv.notes.applied else "")
             + (f"; {run.skipped} skipped" if run.skipped else "")
             + (f"; stopped early: {run.stopped}" if run.stopped else "")
             + f"; left: {left}" + tail)
@@ -118,6 +142,7 @@ def to_json(inv: Inventory, generated_at: str | None = None) -> dict:
         "skipped": [o for o in run.outcomes if not o["outcome"].startswith("removed")] if run else [],
         "stopped": run.stopped if run else "",
         "incomplete": inv.incomplete,
+        "side_notes": inv.notes.to_dict() if inv.notes is not None else None,
     }
 
 
@@ -252,9 +277,36 @@ def to_text(inv: Inventory, generated_at: str | None = None) -> str:
                 w(f"  - {ln}")
             if len(lines) > 5:
                 w(f"  - ... ({len(lines) - 5} more)")
+    if inv.notes is not None:
+        _notes_section(w, inv)
     w("")
-    w("Only class A checkouts, empty top-level workspace directories and workspace "
-      "directories without a checkout that are stale (whole, or just their caches) are ever "
-      "removed, and only with --apply (the scheduled job runs `report --apply`) or "
-      "`workspace-gc remove --apply <path>`. B needs a push first; C and D are never touched.")
+    w("Only class A checkouts, empty top-level workspace directories, workspace "
+      "directories without a checkout that are stale (whole, or just their caches) and "
+      "side-session notes older than the notes age are ever removed, and only with --apply "
+      "(the scheduled job runs `report --apply`) or `workspace-gc remove --apply <path>`. "
+      "B needs a push first; C and D are never touched.")
     return "\n".join(out) + "\n"
+
+
+def _notes_section(w, inv: Inventory) -> None:
+    n = inv.notes
+    w("")
+    w(f"## Side-session notes ({short(n.path)})")
+    w("")
+    if n.status:
+        w(f"- not swept: {n.status}")
+    elif n.applied:
+        w(f"- removed {_notes_files(n.files)} ({human_kb(n.kb)}) older than "
+          f"{n.max_age_days:g} days and {n.dirs} empty "
+          f"subdirector{'y' if n.dirs == 1 else 'ies'}; kept {n.kept} younger")
+    else:
+        prefix = "not swept in this run, " if inv.run is not None else ""
+        w(f"- {prefix}removable: {_notes_files(n.files)} ({human_kb(n.kb)}) older than "
+          f"{n.max_age_days:g} days and {n.dirs} empty "
+          f"subdirector{'y' if n.dirs == 1 else 'ies'}; {n.kept} younger ones stay")
+    if n.stopped:
+        w(f"- stopped early: {n.stopped}")
+    for error in n.errors[:10]:
+        w(f"- error: {error}")
+    if len(n.errors) > 10:
+        w(f"- ... ({len(n.errors) - 10} more errors)")

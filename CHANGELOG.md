@@ -5,6 +5,11 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Side sessions of the Claude app (owner 2026-12-10): a side session is finished only when its
+  results (reports, decisions, plans) are committed and pushed to ops-meta `reviews/`. The app's notes folder `~/Library/Application Support/Claude/side-session-notes/`
+  is a pass-through that workspace-gc now empties of files older than 14 days (its changelog).
+  `coordination/rules/common.md` ("Durable reports") and the brief checklist of
+  `multi-agent-coordination` say so.
 - Review only until returns diminish (owner 2026-12-10: "review bis sauber dauert zu lange.. nur
   bis diminishing returns.."). A review loop no longer runs until its last round is clean.
   Another round follows only after a behaviour finding: one the worker accepts as real that says

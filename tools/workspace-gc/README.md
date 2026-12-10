@@ -2,7 +2,9 @@
 
 Inventories the git checkouts agents leave under `~/workspaces` and removes only
 the ones that are provably safe to lose, plus the empty workspace directories
-that removed checkouts leave behind. Dry run by default. Python 3.11 or newer,
+that removed checkouts leave behind. It also empties the Claude app's
+side-session notes folder of files older than 14 days (see
+[Side-session notes](#side-session-notes)). Dry run by default. Python 3.11 or newer,
 stdlib only, no dependencies. When `python3` on the PATH is older (atlas: the
 login PATH finds `/usr/bin/python3`, 3.9), `bin/workspace-gc` runs itself again
 under the newest working `python3.N` on the PATH (N from 20 down to 11). It
@@ -320,6 +322,44 @@ may already remove one).
 The summary line (also the work item's next action) ends with the number of
 top-level directories under the roots and their approximate size.
 
+## Side-session notes
+
+The Claude desktop app writes the notes of side sessions to
+`~/Library/Application Support/Claude/side-session-notes/<session family>/`
+and never cleans that folder up. It is only a pass-through: a side session's
+results go into a repository (`ops-meta/reviews`) before it ends (agent-stuff
+coordination rules). So `scan --apply` and `report --apply` (the scheduled job)
+remove, after the workspace cleanup,
+
+- every file in that folder and its subdirectories (on the same file system,
+  up to 64 levels deep; see below), whose modification time is older than
+  `--notes-max-age-days` (default 14). A symlink counts as a file with its
+  own modification time and is removed, never its target;
+- then every subdirectory that is empty afterwards and either lost something
+  in this run or was itself last changed before that age. A young empty
+  subdirectory (a new session family) stays, and so does the folder itself.
+
+Without `--apply` the run only counts: the text report has a section
+`## Side-session notes` with the files and empty subdirectories that would go,
+and the summary line adds `N side-session note files older than 14 days
+removable (size)`. After an applied run the section and the summary line say
+what was removed; `latest.json` and `scan --apply --json` carry the numbers
+under `side_notes`. The walk goes through directory descriptors and never
+follows a symlink; a configured folder that is itself a symlink (also spelled
+`dir/` or `dir/.`), missing or not a directory is reported and left alone. It
+stays on the folder's file system and goes at most 64 levels deep; a
+subdirectory beyond either limit is listed as an error. A file that cannot be removed is
+listed as an error and counts as skipped (exit code 1). A refused run (in-use
+sources incomplete) removes no notes either, and a run out of time leaves them
+for the next run.
+
+`--notes-dir DIR` sets the folder (default: `$WORKSPACE_GC_NOTES_DIR` when set,
+else the path above); `--notes-max-age-days 0` turns the sweep off. Both
+hosts that run the scheduled job (Studio and atlas) have the folder, and the
+job uses the default there. The tests point `WORKSPACE_GC_NOTES_DIR` at a
+nonexistent path (`tests/__init__.py`), so no test reads or sweeps the real
+folder.
+
 ## The scheduled job
 
 The Studio runs `workspace-gc report --apply --out-dir
@@ -337,6 +377,8 @@ hours. The job
 
 - removes class A checkouts and empty workspace directories as described here,
   and prunes stale worktree entries. It never touches classes B, C and D;
+- removes side-session notes older than 14 days (see
+  [Side-session notes](#side-session-notes));
 - removes nothing at all when an in-use source cannot be read (see below). The
   report then starts with `REFUSED`, the exit code is 2, and the work item is
   handed to the owner;
@@ -583,7 +625,10 @@ checkout, also in the removal re-check), supersession hints, the
 workspace directories without a checkout, and bounded runs (step and run time
 limits, the shared borrowed-objects walk, git cut off at a deadline, network
 stall limits, `--jobs` bounds and the run lock), and read-only Go module
-caches (made writable only inside the cache, symlinks not followed).
+caches (made writable only inside the cache, symlinks not followed), and the
+side-session notes sweep (`tests.test_notes`: age cut-off, emptied and young
+subdirectories, symlinks, a folder that gains content, refusal, time limit,
+failed removals).
 
 Partial apply runs retain successful removals and report each failed prune or
 attempted empty/husk cleanup. Such runs exit 1; initial signal refusal exits 2.
