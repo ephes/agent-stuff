@@ -239,6 +239,8 @@ class ParseTest(Base):
         order = ["1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0b1", "1.0rc1", "1.0", "1.0+local", "1.0.post1.dev1",
                  "1.0.post1", "1.0.1", "1!0.1"]  # PEP 440, as packaging orders them
         self.assertEqual(order, sorted(reversed(order), key=k))
+        self.assertLess(k("9+\u212a"), k("2"))  # Kelvin sign: no PEP 440 version, below every valid one
+        self.assertEqual(k("1.0RC1+Ab"), k("1.0rc1+ab"))
         v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "ranges": [
             {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.0a1"}]}]}]}
         self.assertEqual("1.0a1", lock_audit.fixed_version(v, lock_audit.Package("l", "PyPI", "x", "1.0.dev1", "main")))

@@ -572,7 +572,7 @@ PEP440 = re.compile(r"""v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*
     (?P<pre>[-_.]?(?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>[0-9]+)?)?
     (?P<post>-(?P<post_n1>[0-9]+)|[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?)?
     (?P<dev>[-_.]?dev[-_.]?(?P<dev_n>[0-9]+)?)?
-    (?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?""", re.VERBOSE | re.ASCII)
+    (?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?""", re.VERBOSE | re.ASCII | re.IGNORECASE)
 LOW, HIGH = (0,), (2,)  # below and above every (1, value)
 
 
@@ -580,13 +580,13 @@ def version_key(v: str) -> tuple:
     """PEP 440 order for PyPI (``packaging``'s: dev < a < b < rc < release < post, a ``+local``
     version after its public one; ``fix_key``). A version that is no PEP 440 version gets a rough
     key (numbers as numbers) that sorts below every PEP 440 one."""
-    m = PEP440.fullmatch(v.strip().lower())
+    m = PEP440.fullmatch(v.strip())  # ASCII-only case folding: a non-ASCII letter never matches
     if not m:
         return (0, tuple((0, int(t)) if t.isdigit() else (-1, t) for t in VERSION_PART.findall(v.lower())))
     release = tuple(int(n) for n in m["release"].split("."))
     while len(release) > 1 and release[-1] == 0:
         release = release[:-1]
-    pre_l = m["pre_l"]
+    pre_l = m["pre_l"] and m["pre_l"].lower()
     if pre_l is None:
         pre = LOW if m["post"] is None and m["dev"] is not None else HIGH
     else:
@@ -595,7 +595,7 @@ def version_key(v: str) -> tuple:
     post = LOW if m["post"] is None else (1, int(m["post_n1"] or m["post_n2"] or 0))
     dev = HIGH if m["dev"] is None else (1, int(m["dev_n"] or 0))
     local = LOW if m["local"] is None else (1, tuple((1, int(t), "") if t.isdigit() else (0, 0, t)
-                                                     for t in re.split(r"[-_.]", m["local"])))
+                                                     for t in re.split(r"[-_.]", m["local"].lower())))
     return (1, (int(m["epoch"] or 0), release, pre, post, dev, local))
 
 
