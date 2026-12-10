@@ -737,7 +737,7 @@ class AllowlistTest(Base):
             return (f'[[allow]]\nid = "RUSTSEC-2026-0001"\nreason = "{reason}"\n'
                     f'expires = {expires}\npackage = "{package}"\nlockfile = "{lockfile}"\n')
 
-        rules = [entry("old", "2026-12-08"), entry("interim", "2026-12-09"),
+        rules = [entry("old", "2026-12-08"), entry("aardvark", "2026-12-09"),
                  entry("zulu", "2026-12-10"), entry("alpha", "2026-12-10"),
                  entry("other lock", "2027-01-01", lockfile="*/other/Cargo.lock"),
                  entry("other package", "2027-01-01", package="other")]
