@@ -15,7 +15,8 @@ Arguments are lockfiles or directories. `package-lock.json` must be lockfileVers
 `"link": true` nor has a version, are errors (exit 2). In a directory that is the top of a git checkout only the
 tracked `uv.lock`, `Cargo.lock`, `package-lock.json` and `go.mod` files count (an untracked nested copy or a
 vendored tree does not); other directories are searched recursively, skipping `node_modules`,
-`.venv`, `target` and the like. `--exclude GLOB` (repeatable) leaves out matching paths.
+`.venv`, `target` and the like. A lockfile below a `vendor/` directory never counts, tracked or not
+(a vendored dependency's own manifest). `--exclude GLOB` (repeatable) leaves out matching paths.
 
 ## What it sends and reads
 
@@ -48,7 +49,8 @@ vendored tree does not); other directories are searched recursively, skipping `n
   malformed `require` or `replace` (an invalid version or one whose major does not fit the module
   path; also in `exclude`), an unclosed block or a bad quoted string is an error (exit 2), as in
   Go; the arguments of `go`, `toolchain`, `retract` and the like decide nothing that is sent and
-  are not checked. A workspace (`go.work`), a vendor tree or `GOFLAGS` are not looked at: the
+  are not checked; `/* */` comments are an error and `module` may be a block, as in Go. A
+  workspace (`go.work`), a vendor tree or `GOFLAGS` are not looked at: the
   audit reads the go.mod as it stands.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
