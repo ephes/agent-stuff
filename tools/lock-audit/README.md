@@ -107,8 +107,11 @@ expires = 2027-03-01
 ```
 
 `id`, `reason` and `expires` are required; an unknown key or a missing field is an error (exit 2).
-An allowed finding moves to `allowed` and does not count. From the day after `expires` the entry
-allows nothing and stderr (`notes` in JSON) names it.
+A finding moves to `allowed` if any entry matches its advisory ID or alias, optional package and
+lockfile glob, and is valid through the audit date (`expires` is inclusive). Among valid matches,
+the report uses the reason with the latest expiry, breaking ties by reason in lexicographic order.
+Every expired entry appears on stderr (`notes` in JSON), including one covered by a renewal.
+“Matches nothing” means its scope matches no finding in this audit.
 
 ## Daily run
 
