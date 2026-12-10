@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `LOCK_AUDIT_PATHS` includes `~/projects/podcast` (scout L 1210, bundle 10): the daily lock audit
+  also checks its Go modules (lock-audit reads `go.mod` now), crates and npm packages.
 - Stopped heavy-slot waiters (scout J 1210, bundle 6): the work-app heartbeat sends `stopped=<n>`
   beside `waiting=<n>`, which no longer counts them (heavy-slot's `--status --json`), so a stopped
   waiter adds nothing to the work app's placement pressure. A waiter stopped for

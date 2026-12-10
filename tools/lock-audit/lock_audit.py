@@ -1,10 +1,11 @@
 """lock-audit: check the registry packages of lockfiles against OSV (osv.dev).
 
-Reads ``uv.lock`` (PyPI), ``Cargo.lock`` (crates.io) and ``package-lock.json`` (npm), sends only
-the name and version of packages that come from a public registry (no path, git or workspace
-packages) to OSV's ``querybatch`` in blocks, fetches the details of the hits only, ignores
-withdrawn advisories and prints one line per finding: lockfile, ecosystem, package and version,
-advisory id, severity, the first fixed version and the dependency group.
+Reads ``uv.lock`` (PyPI), ``Cargo.lock`` (crates.io), ``package-lock.json`` (npm) and ``go.mod``
+(Go), sends only the name and version of packages that come from a public registry (no path, git or
+workspace packages, no module replaced by a local directory, no ``GOPRIVATE`` module) to OSV's
+``querybatch`` in blocks, fetches the details of the hits only, ignores withdrawn advisories and
+prints one line per finding: lockfile, ecosystem, package and version, advisory id, severity, the
+first fixed version and the dependency group.
 
 Exit 0 clean, 1 findings, 2 error (a lockfile that cannot be read, a network or API failure): an
 error is never "clean", also when nothing was found. Python 3.11+ stdlib only. See README.md.
@@ -31,7 +32,7 @@ from pathlib import Path
 OSV_API = "https://api.osv.dev"
 BATCH_SIZE = 1000  # OSV's limit per querybatch request
 PRIVATE = "(not public)"  # group marker: another or an unknown registry; counted, never sent
-LOCKFILES = {"uv.lock": "PyPI", "Cargo.lock": "crates.io", "package-lock.json": "npm"}
+LOCKFILES = {"uv.lock": "PyPI", "Cargo.lock": "crates.io", "package-lock.json": "npm", "go.mod": "Go"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "target", ".tox", ".nox", "dist", "build",
              "__pycache__", ".cache", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
 # Only these public sources are sent to OSV; a package from any other index (a private one) is
@@ -52,7 +53,7 @@ class Package:
     ecosystem: str
     name: str
     version: str
-    group: str  # main, dev, a uv dependency group, extra:<name>; "-" when the lockfile does not say
+    group: str  # main, dev, a uv dependency group, extra:<name>, Go indirect; "-" when the lockfile does not say
 
 
 @dataclass
@@ -223,14 +224,120 @@ def add_npm(out: list[Package], label: str, name: str, version: str, resolved, g
         out.append(Package(label, "npm", name, version, PRIVATE))
 
 
-PARSERS = {"uv.lock": parse_uv, "Cargo.lock": parse_cargo, "package-lock.json": parse_npm}
+GO_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|`[^`]*`|\S+')
+GO_LOCAL = ("./", "../", "/", ".\\", "..\\")
+
+
+def go_local(path: str) -> bool:
+    """Go's rule for a directory on the right of a ``replace`` (modfile.IsDirectoryPath)."""
+    return path in (".", "..") or path.startswith(GO_LOCAL) or bool(re.match(r"[A-Za-z]:[\\/]", path))
+
+
+def go_tokens(line: str, where: str) -> tuple[list[str], str]:
+    """The tokens of one go.mod line (quoted strings unquoted) and its ``//`` comment text."""
+    tokens: list[str] = []
+    pos = 0
+    while True:
+        m = GO_TOKEN.search(line, pos)
+        if not m:
+            return tokens, ""
+        tok = m.group(0)
+        if tok.startswith("//"):
+            return tokens, line[m.start() + 2:].strip()
+        if "//" in tok and tok[0] not in "\"`":
+            tok = tok[:tok.index("//")]
+            tokens.append(tok)
+            return tokens, line[m.start() + len(tok) + 2:].strip()
+        if tok[0] == '"':
+            try:
+                tok = json.loads(tok)
+            except ValueError:
+                raise AuditError(f"{where}: bad quoted string {tok}") from None
+        elif tok[0] == "`":
+            if len(tok) < 2 or not tok.endswith("`"):
+                raise AuditError(f"{where}: unterminated raw string {tok}")
+            tok = tok[1:-1]
+        tokens.append(tok)
+        pos = m.end()
+
+
+def go_private(module: str, patterns: list[str]) -> bool:
+    """Go's ``GOPRIVATE`` rule: a pattern matches a path prefix of as many elements as it has."""
+    for pat in patterns:
+        n = pat.count("/") + 1
+        elems = module.split("/")
+        if len(elems) >= n and fnmatch.fnmatchcase("/".join(elems[:n]), pat):
+            return True
+    return False
+
+
+def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Package]:
+    """The ``require`` lines of a go.mod (``// indirect``: group ``indirect``, else ``main``) with
+    ``replace`` applied: a replacement by another module is checked under that module's path and
+    version, one by a local directory is local code and never sent. A module that ``GOPRIVATE``
+    matches is counted as not checked. go.mod (Go 1.17+, tidy) lists every module that provides a
+    package to the build; ``go.sum`` also holds versions that are not selected and is not read."""
+    if goprivate is None:
+        goprivate = os.environ.get("GOPRIVATE", "")
+    private = [p.strip() for p in goprivate.split(",") if p.strip()]
+    requires: list[tuple[str, str, str]] = []
+    replaces: dict[tuple[str, str | None], tuple[str, str | None]] = {}
+    block: str | None = None
+    for n, raw in enumerate(text.splitlines(), 1):
+        where = f"line {n}"
+        tokens, comment = go_tokens(raw, where)
+        if not tokens:
+            continue
+        if block is None:
+            verb, args = tokens[0], tokens[1:]
+            if args == ["("]:
+                block = verb
+                continue
+            if args[:1] == ["("] or args[-1:] == [")"]:
+                raise AuditError(f"{where}: a block must open with `{verb} (` on a line of its own")
+        elif tokens == [")"]:
+            block = None
+            continue
+        else:
+            verb, args = block, tokens
+        if verb == "require":
+            if len(args) != 2:
+                raise AuditError(f"{where}: require needs a module path and a version: {raw.strip()!r}")
+            indirect = comment == "indirect" or comment.startswith("indirect;")
+            requires.append((args[0], args[1], "indirect" if indirect else "main"))
+        elif verb == "replace":
+            if "=>" not in args:
+                raise AuditError(f"{where}: replace without `=>`: {raw.strip()!r}")
+            i = args.index("=>")
+            old, new = args[:i], args[i + 1:]
+            if len(old) not in (1, 2) or len(new) not in (1, 2):
+                raise AuditError(f"{where}: malformed replace: {raw.strip()!r}")
+            if (len(new) == 1) != go_local(new[0]):
+                raise AuditError(f"{where}: a replacement is a local path without a version or a module"
+                                 f" with one: {raw.strip()!r}")
+            target = (new[0], None) if len(new) == 1 else (new[0], new[1])
+            replaces[(old[0], old[1] if len(old) == 2 else None)] = target
+    if block is not None:
+        raise AuditError(f"`{block} (` block is not closed")
+    out = []
+    for module, version, group in requires:
+        target = replaces.get((module, version)) or replaces.get((module, None))
+        if target is not None:
+            module, version = target
+            if version is None:
+                continue  # a local directory: local code, no registry module
+        out.append(Package(label, "Go", module, version, PRIVATE if go_private(module, private) else group))
+    return out
+
+
+PARSERS = {"uv.lock": parse_uv, "Cargo.lock": parse_cargo, "package-lock.json": parse_npm, "go.mod": parse_gomod}
 
 
 def read_packages(path: Path, label: str) -> list[Package]:
     try:
         text = path.read_text()
         return PARSERS[path.name](text, label)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError) as exc:
+    except (AuditError, OSError, ValueError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError) as exc:
         raise AuditError(f"{label}: cannot read the lockfile: {exc}") from None
 
 
@@ -293,9 +400,12 @@ VERSION_PART = re.compile(r"\d+|[a-z]+")
 
 
 def version_key(v: str) -> tuple:
-    """A comparison key good enough to pick the fix of PEP 440 and SemVer versions: numbers
-    compare as numbers, a pre-release tag sorts before the release it precedes."""
-    main, _, pre = v.lower().lstrip("v").partition("-")
+    """A comparison key good enough to pick the fix of PEP 440, SemVer and Go versions: numbers
+    compare as numbers, a pre-release tag sorts before the release it precedes, a leading ``v`` and
+    build metadata (``+incompatible``, a local version ``+cpu``) are ignored. A Go pseudo-version
+    (``v0.0.0-20230129092748-24d4a6f8daec``, ``v1.2.4-0.2023…``) is a pre-release of the version it
+    names and orders by its timestamp."""
+    main, _, pre = v.lower().removeprefix("v").partition("+")[0].partition("-")
     m = re.match(r"^([\d.]+)(.*)$", main)
     nums, rest = (m.group(1), m.group(2) + pre) if m else ("", main + pre)
     nk = tuple(int(n) for n in nums.split(".") if n)
@@ -499,7 +609,7 @@ def main(argv: list[str] | None = None, transport=None, today: dt.date | None = 
         allow = load_allowlist(Path(a.allowlist).expanduser()) if a.allowlist else []
         lockfiles = find_lockfiles(a.paths, a.exclude)
         if not lockfiles:
-            raise AuditError("no lockfile found (uv.lock, Cargo.lock, package-lock.json)")
+            raise AuditError("no lockfile found (uv.lock, Cargo.lock, package-lock.json, go.mod)")
         pkgs, findings, errors, notes = audit(lockfiles, transport, max(1, a.batch_size))
         findings, allowed, expired = apply_allowlist(findings, allow, today)
         notes += expired
