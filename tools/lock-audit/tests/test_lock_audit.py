@@ -246,6 +246,11 @@ class ParseTest(Base):
                                              {"introduced": "2.0+cu121"}, {"fixed": "2.1"}]}]}]}
         torch = lock_audit.Package("l", "PyPI", "torch", "2.0+cu121", "main")
         self.assertEqual("2.1", lock_audit.fixed_version(v, torch))
+        for eco in ("crates.io", "npm"):  # SemVer: build metadata has no precedence
+            v = {"affected": [{"package": {"ecosystem": eco, "name": "x"}, "ranges": [
+                {"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.2.3+build.2"},
+                                              {"introduced": "1.2.3+build.3"}, {"fixed": "1.2.4"}]}]}]}
+            self.assertEqual("1.2.4", lock_audit.fixed_version(v, lock_audit.Package("l", eco, "x", "1.2.3", "-")), eco)
         self.assertEqual(k("1.0"), k("1.0.0"))
         v = {"affected": [{"package": {"ecosystem": "PyPI", "name": "Foo_Bar"}, "ranges": [
             {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.3"},
@@ -627,6 +632,8 @@ class GoModTest(Base):
                      "module (\n\texample.com/a v1\n)\n",
                      "module (\n\texample.com/a\n\texample.com/b\n)\n",
                      "module example.com/a\nmodule example.com/b\n",
+                     'module "example.com/\\q"\n',
+                     "module (\n\t`example.com/a`\n)\n",
                      "module\n",
                      "require example.com/a/v2 v1.0.0\n",
                      "replace a/b => /abs/lib v1.0.0\n"):

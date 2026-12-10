@@ -4,7 +4,8 @@
 
 - `LOCK_AUDIT_PATHS` includes `~/projects/podcast` (scout L 1210, bundle 10): the daily lock audit
   also checks its Go modules (lock-audit reads `go.mod` now), crates and npm packages. The digest's
-  "höchster Fix" of a Go module is ranked by SemVer precedence (lock-audit's `fix_key`). New
+  "höchster Fix" of a Go, crates.io or npm package is ranked by SemVer precedence, of a PyPI
+  package by PEP 440 (lock-audit's `fix_key`). New
   setting `LOCK_AUDIT_GO_PUBLIC` (`auto`): lock-audit runs with `--go-public` only while
   `LOCK_AUDIT_PATHS` is the built-in list of the owner's repos (their Go modules are public), `1`
   always, `0` never; an overridden path list does not opt in on its own. The paths follow `--`, so

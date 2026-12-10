@@ -444,6 +444,7 @@ def parse_gomod(text: str, label: str, send: bool = False) -> list[Package]:
         if verb == "module":
             if len(args) != 1 or seen_module:
                 raise AuditError(f"{where}: one module declaration with one path: {raw.strip()!r}")
+            go_string(args[0], where)
             seen_module = True
         elif verb == "require":
             if len(args) != 2:
@@ -570,7 +571,7 @@ VERSION_PART = re.compile(r"\d+|[a-z]+")
 def version_key(v: str) -> tuple:
     """A comparison key good enough to pick the fix of PEP 440 and SemVer versions: numbers
     compare as numbers, a pre-release tag sorts before the release it precedes, a ``+local`` part
-    sorts after its public version (PEP 440). Go uses ``semver_key``."""
+    sorts after its public version (PEP 440). Only PyPI uses it (``fix_key``)."""
     v, _, local = v.lower().partition("+")  # PEP 440 local version: compared after the public one
     main, _, pre = v.lstrip("v").partition("-")
     m = re.match(r"^([\d.]+)(.*)$", main)
@@ -589,7 +590,7 @@ def version_key(v: str) -> tuple:
 
 
 def semver_key(v: str) -> tuple:
-    """SemVer 2 precedence (Go): ``v`` and build metadata ignored, a pre-release sorts before its
+    """SemVer 2 precedence (Go, crates.io, npm): ``v`` and build metadata ignored, a pre-release sorts before its
     release, its dot-separated identifiers compare numerically when numeric and numeric before
     alphanumeric, a shorter prefix first. A Go pseudo-version is such a pre-release."""
     core, _, pre = v.removeprefix("v").partition("+")[0].partition("-")
@@ -601,8 +602,9 @@ def semver_key(v: str) -> tuple:
 
 
 def fix_key(ecosystem: str):
-    """The comparison key for an ecosystem's versions (coord-watchdog ranks fixes with it too)."""
-    return semver_key if ecosystem == "Go" else version_key
+    """The comparison key for an ecosystem's versions (coord-watchdog ranks fixes with it too):
+    PEP 440 for PyPI, SemVer (build metadata ignored) for Go, crates.io and npm."""
+    return version_key if ecosystem == "PyPI" else semver_key
 
 
 def fixed_version(vuln: dict, pkg: Package) -> str:

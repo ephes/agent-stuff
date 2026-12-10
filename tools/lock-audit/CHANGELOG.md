@@ -7,8 +7,8 @@
   checks the replacement, one by a local directory is never sent. go.mod names no registry, so Go
   modules are sent only with the new `--go-public` (the caller says the modules are public);
   without it they are counted as not checked. A path Go could not download and an excluded
-  required version are withheld too. The fix of a Go advisory is picked by SemVer precedence
-  (pseudo-versions are pre-releases); a PEP 440 local version (`2.0+cu121`) now sorts after its
+  required version are withheld too. The fix of a Go, crates.io or npm advisory is picked by
+  SemVer precedence (pseudo-versions are pre-releases, build metadata has none); a PEP 440 local version (`2.0+cu121`) now sorts after its
   public version instead of before it. Lockfiles found below a `vendor/` directory are skipped
   (tracked or not). A malformed go.mod (also an invalid version) is an error (exit 2). An error of a
   lockfile parser now names the lockfile. Before, Go advisories (recorder, delve) were only found

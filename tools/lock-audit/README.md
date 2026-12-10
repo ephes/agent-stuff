@@ -69,9 +69,10 @@ One tab-separated line per finding on stdout:
 - severity: the advisory's label (`LOW`, `MODERATE`, `HIGH`, `CRITICAL`), `INFO:<kind>` for
   RustSec notices (`unmaintained`, `unsound`), `CVSS` when only a vector is given, else `UNKNOWN`.
 - fix: the fixed version of the range the installed version is in, else the lowest fix above it,
-  else `-` (for Go as OSV writes it: no `v`, possibly a pseudo-version or `+incompatible`; Go
-  versions compare by SemVer precedence, so a pseudo-version is a pre-release ordered by its
-  timestamp). The daily digest of coord-watchdog shows the highest of these per package version
+  else `-` (for Go as OSV writes it: no `v`, possibly a pseudo-version or `+incompatible`). Go,
+  crates.io and npm versions compare by SemVer precedence (build metadata has none; a Go
+  pseudo-version is a pre-release ordered by its timestamp), PyPI versions by PEP 440 (a `+local`
+  version after its public one). The daily digest of coord-watchdog shows the highest of these per package version
   ("höchster Fix"): a hint, not a proven upgrade target (an advisory's ranges can reopen later).
 - group: for `uv.lock` how the project reaches the package: `main` (runtime), a dependency group
   (`dev`, `docs`, …) or `extra:<name>`, comma-separated when several and not `main`; for npm `dev`
