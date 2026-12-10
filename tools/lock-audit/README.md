@@ -111,7 +111,7 @@ A finding moves to `allowed` if any entry matches its advisory ID or alias, opti
 lockfile glob, and is valid through the audit date (`expires` is inclusive). Among valid matches,
 the report uses the reason with the latest expiry, breaking ties by reason in lexicographic order.
 Every expired entry appears on stderr (`notes` in JSON), including one covered by a renewal.
-“Matches nothing” means its scope matches no finding in this audit.
+The note ends with `(matches nothing; remove it)` when the entry matches no finding in this audit.
 
 ## Daily run
 
