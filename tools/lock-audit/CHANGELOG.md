@@ -3,10 +3,12 @@
 ## Unreleased
 
 - `go.mod` (scout L 1210, bundle 10): `require` lines and blocks are checked as ecosystem `Go`,
-  group `main` or `indirect`. A `replace` by another module checks the replacement, one by a local
-  directory is never sent, a `GOPRIVATE` module is counted as not checked. The version comparison
-  for the fix ignores the `v` prefix and build metadata (`+incompatible`) and orders Go
-  pseudo-versions by their timestamp. A malformed go.mod is an error (exit 2). An error of a
+  group `main` or `indirect`, versions canonicalized as Go does. A `replace` by another module
+  checks the replacement, one by a local directory is never sent, a module that `GOPRIVATE`,
+  `GONOPROXY` or `GONOSUMDB` matches (environment or `go env -w` file) is counted as not checked.
+  The fix of a Go advisory is picked by SemVer precedence (pseudo-versions are pre-releases);
+  the other comparison ignores a `v` prefix and build metadata. A malformed go.mod (also an
+  invalid version) is an error (exit 2). An error of a
   lockfile parser now names the lockfile. Before, Go advisories (recorder, delve) were only found
   by hand.
 - New tool (scout G 1209, bundle 5): checks the registry packages of `uv.lock`, `Cargo.lock` and

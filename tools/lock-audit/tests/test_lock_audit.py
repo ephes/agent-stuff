@@ -434,7 +434,8 @@ class GoModTest(Base):
             for aff in v["affected"]:
                 for rng in aff["ranges"]:
                     rng["type"] = "SEMVER" if aff["package"]["ecosystem"] == "Go" else rng["type"]
-        env = mock.patch.dict(os.environ, {"GOPRIVATE": "corp.example/team"})
+        env = mock.patch.dict(os.environ, {"GOPRIVATE": "corp.example/team", "GONOPROXY": "", "GONOSUMDB": "",
+                                           "GOENV": "off"})
         env.start()
         self.addCleanup(env.stop)
 
@@ -477,9 +478,45 @@ class GoModTest(Base):
         priv = lock_audit.go_private
         self.assertTrue(priv("corp.example/team/secret", ["corp.example"]))
         self.assertTrue(priv("corp.example/team/secret", ["*.example/team"]))
+        self.assertTrue(priv("corp.example/team/lib", ["corp.example/team/"]))  # trailing slash dropped
+        self.assertTrue(priv("corp.example/team/lib", ["corp.examp[a-z]e/t?am"]))
+        self.assertTrue(priv("corp.example/team/lib", ["corp.example/[^x]eam"]))
+        self.assertFalse(priv("corp.example/team/lib", ["corp*team"]))  # `*` never matches `/`
         self.assertFalse(priv("corp.example/teamx/secret", ["corp.example/team"]))
         self.assertFalse(priv("corp.example", ["corp.example/team"]))
-        self.assertFalse(priv("github.com/x/y", ["corp.example", "github.com/z"]))
+        self.assertFalse(priv("github.com/x/y", ["corp.example", "github.com/z", "[bad"]))
+
+    def test_private_patterns_from_go_env_file(self):
+        envfile = self.tmp / "goenv"
+        envfile.write_text("GOPROXY=https://proxy.golang.org\nGOPRIVATE=corp.example\nGONOSUMDB=other.example\n")
+        with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": "", "GONOSUMDB": ""}):
+            self.assertEqual("corp.example,,other.example", lock_audit.go_private_patterns())
+            pkgs = lock_audit.parse_gomod("require corp.example/x v1.0.0\nrequire other.example/y v1.0.0\n", "g")
+            self.assertEqual({lock_audit.PRIVATE}, {p.group for p in pkgs})
+        with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": "env.example"}):
+            self.assertTrue(lock_audit.go_private_patterns().startswith("env.example,"))  # environment first
+        with mock.patch.dict(os.environ, {"GOENV": str(self.tmp / "missing"), "GOPRIVATE": "", "GONOPROXY": "",
+                                          "GONOSUMDB": ""}):
+            self.assertEqual(",,", lock_audit.go_private_patterns())
+
+    def test_go_syntax_variants(self):
+        text = textwrap.dedent("""\
+            require(
+            \t"example.com/\\x6cib" v1.2 // indirect
+            \t`example.com/raw` v1.0.0
+            )
+            replace example.com/lib v1.2.0 => example.com/fork v1.3
+            replace example.com/raw v1.0 => C:dir
+        """)
+        pkgs = lock_audit.parse_gomod(text, "g", goprivate="")
+        self.assertEqual([("example.com/fork", "v1.3.0", "indirect")], [(p.name, p.version, p.group) for p in pkgs])
+        for path in (".", "..", "./a", "../a", ".\\a", "..\\a", "/a", "\\\\host\\share", "C:a", "c:\\a"):
+            self.assertTrue(lock_audit.go_local(path), path)
+        for path in ("example.com/a", ".a", "a/./b"):
+            self.assertFalse(lock_audit.go_local(path), path)
+        self.assertEqual("v8.1.3+incompatible", lock_audit.go_version("v8.1.3+incompatible", "l"))
+        self.assertEqual("v1.0.0", lock_audit.go_version("v1", "l"))
+        self.assertEqual("v1.2.3-pre", lock_audit.go_version("v1.2.3-pre+meta", "l"))
 
     def test_found_in_directories_and_git_checkouts(self):
         found = lock_audit.find_lockfiles([str(self.tmp)], [])
@@ -494,15 +531,26 @@ class GoModTest(Base):
                      "replace a/b => c/d\n",
                      "replace a/b => ./d v1.0.0\n",
                      'require "a/b v1.0.0\n',
-                     "require `a/b v1.0.0\n"):
+                     "require `a/b v1.0.0\n",
+                     "require a/b invalid\n",
+                     "require a/b 1.0.0\n",
+                     "require a/b v1.2-pre\n",
+                     "require a/b v01.0.0\n",
+                     "replace a/b vx => c/d v1.0.0\n",
+                     "replace a/b => c/d latest\n",
+                     'require "a/\\qb" v1.0.0\n',
+                     "require (\n\ta/b v1.0.0 )\n"):
             (self.tmp / "go" / "go.mod").write_text(body)
             rc, out, _err = self.run_cli(self.tmp / "go", "--json")
             self.assertEqual(2, rc, body)
             self.assertIn("go.mod: cannot read the lockfile", json.loads(out)["errors"][0], body)
 
     def test_go_versions(self):
-        k = lock_audit.version_key
+        k = lock_audit.semver_key
         self.assertEqual(k("v8.1.3+incompatible"), k("8.1.3"))
+        self.assertLess(k("v1.2.3-0.20230101000000-abcdefabcdef"), k("1.2.3-rc.1"))  # numeric before alpha
+        self.assertLess(k("1.2.3-rc.1"), k("1.2.3-rc.1.0"))
+        self.assertLess(k("1.2.3-rc.2"), k("1.2.3-rc.10"))
         self.assertLess(k("v8.1.2+incompatible"), k("8.1.3+incompatible"))
         self.assertLess(k("v0.0.0-20200202094626-16171245cfb2"), k("0.0.0-20210226172049-e18ecbb05110"))
         self.assertLess(k("v0.0.0-20210226172049-e18ecbb05110"), k("v0.0.1"))
@@ -516,6 +564,10 @@ class GoModTest(Base):
         self.assertEqual("0.58.1-0.20261009181718-2f1f834330b2", lock_audit.fixed_version(v, pkg))
         pkg = lock_audit.Package("l", "Go", "golang.org/x/crypto", "v0.30.0", "main")
         self.assertEqual("0.31.0", lock_audit.fixed_version(v, pkg))
+        v = {"affected": [{"package": {"ecosystem": "Go", "name": "m"}, "ranges": [
+            {"type": "SEMVER", "events": [{"introduced": "0"}, {"fixed": "1.2.3-rc.1"}]}]}]}
+        pkg = lock_audit.Package("l", "Go", "m", "v1.2.3-0.20230101000000-abcdefabcdef", "main")
+        self.assertEqual("1.2.3-rc.1", lock_audit.fixed_version(v, pkg))
 
 
 class AllowlistTest(Base):
