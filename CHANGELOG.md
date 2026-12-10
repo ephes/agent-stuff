@@ -5,6 +5,21 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Campaign add-ons before their 2026-12-16 expiry (scout N 1210, bundle 1): the add-ons of the
+  finished campaigns (coordstate, infra, infra-fix, mailfix, mailrev, ph-r3; no active run cites
+  them) are deleted; `pipy-durable`, still dispatching, takes over the two rules its source gained
+  (no reviewer switch on a policy refusal, the round-5 limit) and expires on 2027-01-14.
+  `coordination/README.md`, the root README and `CUTOVER.md` now say the cutover happened
+  (2026-12-03); `CUTOVER.md` row 0.9 notes that `claude-katharina` is a pool again since
+  2026-12-09 (work-ledger `11dd1be`).
+- `work-ledger` skill: `work items --search` before creating an item, `--idempotency-key` for
+  `note`/`ask`, `work events --after`, `work hosts` and the run page `/runs/<name>/`.
+- Skill inventory: the README lists `parity-improve`, `pipy-parity-loop`, `workspace-wrap-up`,
+  `opus-review-loop` and both `tmux-transient-ui-verify` copies (and `coordinator-start` in the
+  tree), and the new `.github/scripts/check_skill_inventory.py` (run before every push, with
+  tests in `.github/scripts/tests`) fails when a skill directory is missing from the inventory
+  table or the repo structure tree.
+
 - `tools/lock-audit` reads `go.mod` (scout L 1210, bundle 10), and coord-watchdog's daily audit
   covers `~/projects/podcast`; details in the tools' changelogs.
 - `tools/codex-quota-guard` reads the Codex limit live (scout L 1210, bundle 1): it asks the

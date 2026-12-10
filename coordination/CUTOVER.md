@@ -1,5 +1,9 @@
 # Cutover: coordination state into the work app (Phase 3)
 
+**Done on 2026-12-03** (old directory frozen as `coordination.frozen-2026-12-03`). This runbook stays
+as the record and for the rollback section at the end; where a step states an account or pool rule,
+the current rule is the one in the note under the precondition table.
+
 Plan: ops-meta `reviews/coord-state-work-app-plan-2026-12-02.md` (v6) § 4 Phase 3 and "Rückweg".
 The coordinator runs this on one evening, on the Studio, in **bash** (`bash -l`; the commands are
 not fish). Every step has a check; stop at a failed check and fix that first. Nothing here deletes
@@ -27,6 +31,11 @@ mkdir -p "$SCRATCH"
 | 0.7 | Main-account login on atlas (owner, once; § 3.5) | `ssh atlas 'env -u CLAUDE_CONFIG_DIR ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read'` prints `used=`. Without it usage-collect on atlas logs `claude-main=failed`; the Studio still reports that pool |
 | 0.8 | Rules in git match the live files | `diff $C/katharina/_rules-common.txt ~/projects/agent-stuff/coordination/rules/common.md` and the other rows of `coordination/README.md`; a difference goes into agent-stuff by commit + review **before** the evening |
 | 0.9 | Claude runs use only the main account (owner, 2026-12-03: `claude-katharina` is no longer used; no new worker through `katharina/run.sh` or `atlas-run.sh`, automerge off by `katharina/automerge.off`). The work app offers only `claude` and `codex` per host (work-ledger `RUNS_HOST_POOLS` default `studio=claude,codex;atlas=claude,codex`, deployed) | `work run create` + `start` of a throwaway `worker` run on atlas reports `dispatch.pool` `claude`; or read the deployed default in the work-ledger checkout of the live release |
+
+Row 0.9 held for the cutover evening only. Since 2026-12-09 the second Claude account is in use
+again as its own pool: work-ledger `11dd1be` puts `claude-katharina` back into the
+`RUNS_HOST_POOLS` default of both hosts (`studio=claude,claude-katharina,codex;atlas=…` the same),
+and a run may name it with `--account katharina` (report ops-meta `reviews/capacity-20261209.md`).
 | 0.10 | Long-lived main-account token on atlas (owner; needed before the interactive sign-in there ends, 2026-12-07 at the earliest): `claude setup-token` on atlas, stored as `~/.config/claude-main/oauth-token` (mode 600) | `ssh atlas 'stat -f %Lp ~/.config/claude-main/oauth-token'` prints `600`; without it atlas runs work until the sign-in ends |
 
 ## 1. Stop the starters
@@ -145,7 +154,8 @@ work flag list
 when the old `account.main` was still running; check its `expires_at`. Since 2026-12-03
 `katharina/account.main` holds 2099 (everything on the main account), so step 4 sets
 `account_override=claude` until 2099. That would also pin scouts and reviews to Claude and keep
-Codex out of them; the host pools already leave `claude-katharina` out, so clear it:
+Codex out of them; on the cutover evening the host pools left `claude-katharina` out (row 0.9), so
+clear it:
 
 ```bash
 work flag clear account_override

@@ -1,22 +1,22 @@
 # coordination
 
 The rules and brief templates of the agent coordination, versioned. Plan: ops-meta
-`reviews/coord-state-work-app-plan-2026-12-02.md` § 3.4. Until the cutover (Phase 3) the live
-directory `~/workspaces/ws-work-planning/coordination` stays authoritative; these files are
-copies taken on 2026-12-02 and are refreshed from it at the cutover. After that, changes go
-through a commit and a review here, and every run records the commit it used (`rules_ref`).
+`reviews/coord-state-work-app-plan-2026-12-02.md` § 3.4. Since the cutover (Phase 3, 2026-12-03)
+these files are authoritative: the old live directory was frozen as
+`~/workspaces/ws-work-planning/coordination.frozen-2026-12-03` (read only, kept for the rollback
+window). Changes go through a commit and a review here, and every run records the commit it used
+(`rules_ref`).
 
-The cutover itself (stop the old starters, import, flip the readers, rollback probe, freeze) is
-the runbook [`CUTOVER.md`](CUTOVER.md); its step 0.8 compares these copies with the live files
-first.
+The cutover itself (stop the old starters, import, flip the readers, rollback probe, freeze) was
+the runbook [`CUTOVER.md`](CUTOVER.md), kept as the record and for the rollback it describes.
 
-| File | Source (live directory) | Used by |
+| File | Source (frozen live directory) | Used by |
 |---|---|---|
 | `rules/common.md` | `katharina/_rules-common.txt` | every Claude worker brief |
 | `rules/std.md` | `katharina/_std-1125.txt` (wins where it differs from common) | every Claude worker brief |
 | `rules/claude-common.md` | `claude-common.md` | campaign workers |
 | `rules/codex-common.md` | `codex/COMMON.md` | appended by `agent-run` to every Codex brief (`__W__`, `__L__` filled) |
-| `rules/campaigns/*.md` | `katharina/_<campaign>-common.txt` and similar | briefs of that campaign |
+| `rules/campaigns/*.md` | `katharina/_<campaign>-common.txt` and similar; the header names each source | briefs of that campaign |
 | `templates/merge.md`, `round.md`, `scout.md` | `katharina/merge-tpl.md`, `codex/round-tpl.md`, `codex/scout-tpl.md` | the old file-based pipeline (kept for the rollback window) |
 | `templates/clerk.md` | new (from `merge.md`) | `agent-run schedule`: clerk runs, the bundle comes from the work app |
 | `templates/implement.md` | new (from `round.md`) | `agent-run plan-round`: provider-neutral implementation runs |
@@ -26,8 +26,9 @@ first.
 
 - **Campaign add-ons expire.** The first line of every file in `rules/campaigns/` is
   `Expires: YYYY-MM-DD (...)`. The suite fails once a date has passed (or a header is missing):
-  delete the add-on or extend the date in a commit. The add-ons copied on 2026-12-02 expire on
-  2026-12-16.
+  delete the add-on or extend the date in a commit. On 2026-12-10 the add-ons of the finished
+  campaigns (coordstate, infra, infra-fix, mailfix, mailrev, ph-r3) were deleted; `pipy-durable`
+  (still dispatching) was refreshed from its source and runs until 2027-01-14.
 - **No secrets.** `tests/test_coordination.py` runs the secret check (`tools/agent-run`
   `agent_run/secretscan.py`: the review harnesses' value patterns plus age keys, private keys,
   Telegram bot tokens and SOPS ciphertexts) over every file here; `agent-run` refuses to start

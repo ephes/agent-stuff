@@ -1,4 +1,4 @@
-Expires: 2026-12-16 (campaign add-on, source ~/workspaces/ws-pipy-durable-jobs/briefs/_rules.md; extend or delete by commit)
+Expires: 2027-01-14 (campaign add-on, source ~/workspaces/ws-pipy-durable-jobs/briefs/_rules.md, synced 2026-12-10, keeping the 5/15/45-minute review retry; extend or delete by commit)
 
 ## Rules for pipy durable workers (2026-12-01)
 
@@ -21,3 +21,5 @@ Expires: 2026-12-16 (campaign add-on, source ~/workspaces/ws-pipy-durable-jobs/b
 - Codex workers (account codex): never call claude-review-loop or any Claude CLI (sandbox rule). Review with codex-review-loop `gpt-6.2-sol` high and record the review as same-family.
 - Never edit rows of docs/specs/2026-10-19-durable-execution-plan.md or -evidence.md that tests/fixtures/durable/coverage.json pins (the canonical coverage contract); put new detail in the slice spec instead. If a pinned row must change, update coverage.json in the same commit, rehash, and run tests/durable/test_pi_comparison_coverage.py.
 - Never pin a commit of your own branch (or of another worker branch) in tests, fixtures or docs: the coordinator cherry-picks, so those hashes do not exist on main or in gate clones. Pin commits that are already on origin/main only.
+- A provider refusal (`cyber_policy` or any other policy refusal) is never routed around by switching the reviewer model: retry once with a fresh run dir, then report it as a finding and stop. The Claude fallback is only for an exhausted Codex quota (guard exit 3 or `failure_kind` `quota`).
+- Rounds are not endless (owner rule, hard): from round 4 simplify instead of patching (smaller scope, refuse instead of recover). After round 5 fix only findings that can occur in real operation; record every other finding as a documented limit in the spec (one line each, with the reason) and stop iterating on it. A CLEAN last round stays the goal, reached by a smaller scope, not by more rounds; if round 6+ still reports only impractical findings, the slice ships with those limits and your report lists them.

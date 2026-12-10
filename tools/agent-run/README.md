@@ -428,5 +428,5 @@ restart.
 TMPDIR=<scratch> python3 tests/e2e_local.py --work-ledger <work-ledger worktree> [--real-claude]
 ```
 
-LaunchAgent templates for `deliver` and `schedule` are in the chezmoi source, ignored (not
-installed) until the cutover.
+LaunchAgent templates for `deliver` and `schedule` are in the chezmoi source; they were ignored (not
+installed) until the cutover and run on studio and atlas since 2026-12-03.

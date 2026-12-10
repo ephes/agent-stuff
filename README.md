@@ -16,6 +16,11 @@ chezmoi symlinks.
 | Codex | `implement-handoff` | Generate an implementation prompt for a second agent |
 | Codex | `claude-review-loop` | Supervised, fail-closed Claude review gate (Opus 5.5 at medium by default; `CLAUDE_CONFIG_DIR` selects the account) in a sandboxed throwaway copy; a Suggestion-only round exits `0` as `SUGGESTIONS_ONLY`; describes the copy, bundle, baselines, ledger and slot pool shared by all three review harnesses (details in `reference.md`); default reviewer for Codex and Pi implementers |
 | Codex | `review-handoff` | Generate a code review prompt for a second agent |
+| Codex | `parity-improve` | pipy only: turn captured parity-loop lessons into gated edits to skills, docs, tests or the harness |
+| Codex | `pipy-parity-loop` | pipy only: drive one pi-mono parity gap end to end (select, plan, different-family review, implement, docs, review until clean, commit) |
+| Codex | `workspace-wrap-up` | Wrap up a multi-repo workspace (ops-control `just workspace-create`): validate, commit per repo, sync/promote, report pushed refs; installed under `~/.config/emerge/skills` |
+| Codex | `opus-review-loop` | Legacy compatibility shim for `claude-review-loop`, not installed; new references use `claude-review-loop` |
+| Codex, Claude | `tmux-transient-ui-verify` | Compare transient terminal UI states (spinners, streaming text, cursor, footer) from sampled tmux frames; two copies (`codex/` also writes cursor and row-delta tables), the Claude one in `~/.claude/skills`, the Codex one under `~/.config/emerge/skills` |
 | Claude | `goal-handoff` | Generate a compact goal condition for another agent session |
 | Claude | `handoff-impl` | Generate an implementation prompt for a second agent |
 | Claude | `handoff-review` | Generate a code review prompt for a second agent |
@@ -40,7 +45,7 @@ chezmoi symlinks.
 | [`tools/emerge-daily-watch`](tools/emerge-daily-watch/README.md) | Watches the nightly scheduled emerge pipeline on git.coreso.eu (Studio LaunchAgent via chezmoi, 05:15 and 07:00): failing frontend tests from the job logs (crash, timeout, error, assertion; new or recurring against the 7 earlier runs), a report, and the work-app item `emerge-daily-run` (`blocked` for claude on frontend failures, so the coordinator starts a fix session); no LLM, backend jobs only counted |
 | [`tools/pane-watchdog`](tools/pane-watchdog/README.md) | Read-only scan of herdr panes on given machines for open `/usage`, trust and permission dialogs, finished turns that ask the owner a question, and typed input; ignores dim ghost-text suggestions and never sends keys |
 | [`tools/agent-run`](tools/agent-run/README.md) | One runner for coordination runs on studio and atlas, backed by the work app's runs API (work-ledger `docs/runs-api.md`): `agent-run <name>` (local lock, `start`, worker in its own process group registered before it works, heartbeats, cancel, `result.json` then `finish`), Claude/Codex launch as the old `run.sh` scripts, implementation handoff as a secret-checked, fetch-proven `git bundle`, clerk integration intent journal, `deliver`/`resync`/`gc`/`schedule`/`plan-round`; in operation since the 2026-12-03 cutover (LaunchAgents on studio and atlas); a run with host `any` that is not assigned and does not integrate can be moved by the work app at `start` to a host with fresh capacity data that is clearly less loaded and has a pool for it, the second Claude account runs as pool `claude-katharina` (`--account katharina`), and every worker has `heavy-slot` on its PATH |
-| [`coordination/`](coordination/README.md) | The coordination rules and brief templates, versioned (copies of the live files until the cutover); campaign add-ons carry an `Expires:` date; its suite fails on an expired add-on or a secret-check finding |
+| [`coordination/`](coordination/README.md) | The coordination rules and brief templates, versioned and authoritative since the 2026-12-03 cutover; campaign add-ons carry an `Expires:` date; its suite fails on an expired add-on or a secret-check finding |
 | [`tools/heavy-slot`](tools/heavy-slot/README.md) | Machine-wide cap for heavy steps of parallel workers: `heavy-slot -- just test` runs once one of the host's `flock` slots (`~/.config/heavy-slot/config`: studio 5, atlas 6; a waiting caller follows a change of it) is free and the 1-minute load is below the host's threshold; `--exclusive` for load tests, `--status [--json]` with load, threshold and queue; agent-run puts it on every worker's PATH and the rules send every test run over about a minute through it |
 | [`tools/lock-audit`](tools/lock-audit/README.md) | Checks the registry packages of `uv.lock`, `Cargo.lock`, `package-lock.json` and `go.mod` against OSV (`querybatch` in blocks, details only for hits, withdrawn advisories ignored): id, severity, fix version and dependency group per finding; exit 0 clean, 1 findings, 2 error (never "clean"); `--json` and an allowlist with reason and expiry date. coord-watchdog runs it once a day over the infrastructure repos and podcast on studio and reports one line per package version with a new advisory |
 | [`tools/model-floor`](tools/model-floor/README.md) | `model-floor-check` reports OpenAI model ids below GPT-6.2 (owner rule 2026-11-18) outside history; its suite runs the check over this repository |
@@ -61,6 +66,12 @@ workflow runs:
   has YAML frontmatter whose `name` matches its directory and a non-empty
   `description` (needs PyYAML).
 
+`.github/scripts/check_skill_inventory.py` (stdlib, local only; its tests:
+`python3 -m unittest discover -s .github/scripts/tests -t .github/scripts`)
+fails when a directory with a `SKILL.md` is missing from the skill inventory
+table above or from its agent's `skills/` block in the repo structure below,
+or when that block lists a skill directory that does not exist.
+
 Before a push the test budget decides what runs
 (`coordination/rules/common.md`, "Test budget"): the checks that look at the
 repository as a whole, and the test files of the code the change affects. A
@@ -68,7 +79,8 @@ whole suite runs when a brief names it or when the effect of a change cannot
 be narrowed.
 
 - Before every push, because any change can trip them (a few seconds
-  together): `.github/scripts/check_skill_frontmatter.py` (every `SKILL.md`),
+  together): `.github/scripts/check_skill_frontmatter.py` and
+  `.github/scripts/check_skill_inventory.py` (every `SKILL.md`),
   the `tools/model-floor` suite (every tracked file) and `coordination/tests`
   (the rules and templates, and a secret check over every tracked file).
 - The affected test files: those of the touched code, of the code that uses
@@ -109,7 +121,7 @@ is unchanged under the owner’s no-new-Actions policy; run this suite locally.
 
 ```text
 agent-stuff/
-  .github/              # CI workflow and its frontmatter check
+  .github/              # CI workflow, the frontmatter and skill inventory checks
   docs/
     review-cycle-log.md
     archive/            # closed log history
@@ -128,6 +140,11 @@ agent-stuff/
       review-handoff/
       work-ledger/       # shared by Codex, Claude and Pi
       multi-agent-coordination/  # shared by Codex, Claude and Pi
+      coordinator-start/ # installed for Claude only
+      parity-improve/
+      pipy-parity-loop/
+      tmux-transient-ui-verify/
+      workspace-wrap-up/
   claude/
     README.md
     skills/
@@ -136,6 +153,7 @@ agent-stuff/
       handoff-review/
       pi-review-loop/
       codex-review-loop/
+      tmux-transient-ui-verify/
     commands/
       cmsg.md
   pi/
