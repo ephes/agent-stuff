@@ -50,6 +50,7 @@ chezmoi symlinks.
 | [`tools/lock-audit`](tools/lock-audit/README.md) | Checks the registry packages of `uv.lock`, `Cargo.lock`, `package-lock.json` and `go.mod` against OSV (`querybatch` in blocks, details only for hits, withdrawn advisories ignored): id, severity, fix version and dependency group per finding; exit 0 clean, 1 findings, 2 error (never "clean"); `--json` and an allowlist with reason and expiry date. coord-watchdog runs it once a day over the infrastructure repos and podcast on studio and reports one line per package version with a new advisory |
 | [`tools/model-floor`](tools/model-floor/README.md) | `model-floor-check` reports OpenAI model ids below GPT-6.2 (owner rule 2026-11-18) outside history; its suite runs the check over this repository |
 | [`tools/guard-projects`](tools/guard-projects/README.md) | Opt-in Claude Code `PreToolUse` hook that keeps `~/projects` read-only for agents and blocks pushes outside `github.com/ephes/`, plus `check-push-remote` for pre-push checks |
+| [`tools/guard-ssh-sudo`](tools/guard-ssh-sudo/README.md) | Claude Code `PreToolUse` hook (enabled for every session via the chezmoi `~/.claude/settings.json`) that refuses a command holding `sudo` and an `ssh` login not shown to be root: on the hosts agents log in as root only, and every failed sudo there mails the owner |
 
 ## CI
 
@@ -58,7 +59,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs only on manual dispatch
 workflow runs:
 
 - the hermetic unittest suites of `claude-review-loop`, `codex-review-loop`,
-  `pi-review-loop`, `tools/workspace-gc`, `tools/guard-projects`, `tools/codex-quota-guard`,
+  `pi-review-loop`, `tools/workspace-gc`, `tools/guard-projects`, `tools/guard-ssh-sudo`, `tools/codex-quota-guard`,
   `tools/claude-usage-read`, `tools/pane-watchdog`, `tools/coord-watchdog`, `tools/model-floor`, `tools/emerge-daily-watch` and `tools/lock-audit`, on a macOS runner because the
   harnesses target the Studio. The live model canaries stay skipped: never set
   `CODEX_REVIEW_RUN_CANARY` or `CLAUDE_REVIEW_RUN_CLAUDE_CANARY` in CI.
@@ -168,6 +169,7 @@ agent-stuff/
   tools/
     workspace-gc/       # agent-neutral CLI, not a skill; run from this checkout
     guard-projects/     # opt-in PreToolUse hook and pre-push owner check
+    guard-ssh-sudo/     # PreToolUse hook: no sudo over a non-root ssh login
     claude-usage-read/  # weekly Claude usage via `claude -p /usage`, optional work report
     pane-watchdog/      # read-only herdr pane scan for dialogs, questions, typed input
     agent-run/          # runner for coordination runs against the work app (stdlib)

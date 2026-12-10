@@ -5,6 +5,12 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- New `tools/guard-ssh-sudo`: a Claude Code `PreToolUse` hook that refuses a command holding
+  `sudo` and an `ssh` login not shown to be root (details in its changelog). Agents had kept running
+  `ssh macmini 'sudo ...'`, which logs in as jochen there; each failed sudo mailed the owner a
+  warning (39 such commands in the transcripts of 2026-11-15 to 2026-12-10, mails from
+  2026-11-12 on). The rule itself (SSH as root only) stays in `coordination/rules`; the hook
+  enforces its sudo part: a non-root login in a command without sudo stays allowed.
 - Campaign add-ons before their 2026-12-16 expiry (scout N 1210, bundle 1): the add-ons of the
   finished campaigns (coordstate, infra, infra-fix, mailfix, mailrev, ph-r3; no active run cites
   them) are deleted; `pipy-durable`, still dispatching, takes over the two rules its source gained
