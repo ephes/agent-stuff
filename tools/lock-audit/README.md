@@ -19,6 +19,21 @@ vendored tree does not); other directories are searched recursively, skipping `n
 below a `vendor/` directory is skipped, tracked or not (a vendored dependency's own manifest); a
 lockfile or directory given explicitly is always read. `--exclude GLOB` (repeatable) leaves out matching paths.
 
+## Offline preview
+
+```sh
+python3.14 tools/lock-audit/bin/lock-audit --preview --json ~/projects/fastdeploy ~/projects/graphyard --exclude '*/archive/*'
+```
+
+`--preview` uses the audit's file selection, parsers and `--go-public` setting without
+contacting OSV. Each row gives the lockfile path, ecosystem, and counts of package records
+eligible for an OSV query (`queryable`) and held back by the parser's privacy rules
+(`withheld`). Packages ignored by the parser do not count. The same package in two files
+counts in each. JSON output contains `mode: "preview"`, the rows in `lockfiles` and any
+`errors`. Exit 0 means the preview completed. An empty selection or input error gives
+exit 2. A lockfile that fails to parse appears in the errors and other readable files
+still have rows. A supplied allowlist is validated locally.
+
 ## What it sends and reads
 
 - Only packages from the public registries: uv `source = { registry = "https://pypi.org/simple" }`,

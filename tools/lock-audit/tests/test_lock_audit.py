@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -193,6 +194,66 @@ class Base(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = lock_audit.main([str(a) for a in args], transport=self.osv, today=today)
         return rc, out.getvalue(), err.getvalue()
+
+
+class PreviewTest(Base):
+    def setUp(self):
+        super().setUp()
+        class Offline:
+            def post(self, path, payload):
+                raise AssertionError("unexpected OSV POST")
+
+            def get(self, path):
+                raise AssertionError("unexpected OSV GET")
+
+        self.osv = Offline()
+
+    def test_preview_two_checkouts(self):
+        py, rs = self.tmp / "py", self.tmp / "rs"
+        (rs / "uv.lock").write_text(UV_LOCK)  # same packages in another checkout
+        (rs / "go.mod").write_text("module example.org/app\nrequire example.org/lib v1.2.0\n")
+        for repo in [py, rs]:
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        (py / "go.mod").write_text("untracked copy")
+        for flags, queryable, withheld in [((), 0, 1), (("--go-public",), 1, 0)]:
+            with self.subTest(flags=flags):
+                rc, out, err = self.run_cli("--preview", "--json", *flags, "--exclude", "*/Cargo.lock",
+                                            py, rs, py / "uv.lock")
+                self.assertEqual((rc, err), (0, ""))
+                report = json.loads(out)
+                self.assertEqual(report["mode"], "preview")
+                self.assertEqual(report["errors"], [])
+                self.assertEqual(report["lockfiles"], [
+                    {"path": str(py / "uv.lock"), "ecosystem": "PyPI", "queryable": 5, "withheld": 0},
+                    {"path": str(rs / "go.mod"), "ecosystem": "Go", "queryable": queryable, "withheld": withheld},
+                    {"path": str(rs / "uv.lock"), "ecosystem": "PyPI", "queryable": 5, "withheld": 0},
+                ])
+
+    def test_preview_text(self):
+        path = self.tmp / "js" / "package-lock.json"
+        rc, out, err = self.run_cli("--preview", path)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("preview", out)
+        self.assertIn(f"{path}\tnpm\t2\t0", out)
+        self.assertIn("queryable\twithheld", out)
+
+    def test_preview_empty_selection(self):
+        rc, out, err = self.run_cli("--preview", "--json", self.tmp, "--exclude", "*")
+        self.assertEqual((rc, err), (2, ""))
+        report = json.loads(out)
+        self.assertEqual(report["mode"], "preview")
+        self.assertEqual(report["lockfiles"], [])
+        self.assertIn("no lockfile found", report["errors"][0])
+
+    def test_preview_bad_lockfile_keeps_readable_files(self):
+        path = self.tmp / "py" / "uv.lock"
+        path.write_bytes(b"\xff")
+        rc, out, err = self.run_cli("--preview", path, self.tmp / "rs")
+        self.assertEqual(rc, 2)
+        self.assertIn(f"{path}: cannot read", err)
+        self.assertIn("preview", out)
+        self.assertIn("Cargo.lock\tcrates.io\t1\t0", out)
 
 
 class ParseTest(Base):

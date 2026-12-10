@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added an offline `--preview` in text and JSON showing queryable and withheld package records per lockfile.
+
 - Renewed exceptions now apply regardless of file order. Overlapping valid exceptions report a
   consistent reason, and expired exceptions still appear in the audit notes.
 
