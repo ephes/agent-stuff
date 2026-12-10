@@ -233,7 +233,6 @@ GO_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 
 GO_SEMVER = re.compile(r"v(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)"
                        r"(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?"
                        r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?)?)?", re.ASCII)
-GO_MODULE = re.compile(r"[A-Za-z0-9._~+!/-]+", re.ASCII)  # the characters a module path may hold
 
 
 def go_unquote(lit: str, where: str) -> str:
@@ -313,10 +312,7 @@ def go_string(tok: str, where: str) -> str:
 
 
 def go_module(tok: str, where: str) -> str:
-    path = go_string(tok, where)  # whether Go could download it is go_downloadable's question
-    if not GO_MODULE.fullmatch(path):
-        raise AuditError(f"{where}: {path!r} is no module path")
-    return path
+    return go_string(tok, where)  # whether Go could download it is go_downloadable's question
 
 
 def go_version(v: str, where: str) -> str:
@@ -530,7 +526,7 @@ def go_downloadable(path: str) -> bool:
     return True
 
 
-GO_VARS = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOWORK")
+GO_VARS = ("GOPRIVATE", "GONOPROXY", "GONOSUMDB", "GOPROXY", "GOWORK", "GOFLAGS")
 # Go's default and its bare form: only then does Go fetch every module no private pattern matches
 # from Google's public proxy, so that its path is public already. Any other value withholds all.
 GO_PUBLIC_PROXIES = ("https://proxy.golang.org,direct", "https://proxy.golang.org")
@@ -539,23 +535,29 @@ GO_PUBLIC_PROXIES = ("https://proxy.golang.org,direct", "https://proxy.golang.or
 def go_config(moddir: Path, go_bin: str | None = None) -> str | None:
     """The patterns of the modules not to send (``GOPRIVATE``, ``GONOPROXY``, ``GONOSUMDB``,
     comma-joined), or None when no module of this go.mod may be sent: no ``go`` on PATH, a
-    ``GOPROXY`` other than the default, or a workspace (``GOWORK``; its replacements are not read).
-    Go itself answers, from the module's directory as a build there sees it (``go -C <dir> env
-    -json -changed=false``, Go 1.23+, local toolchain); a failure or a missing variable is an error."""
+    ``GOPROXY`` other than the default, a workspace (``GOWORK``; its replacements are not read), or
+    ``GOFLAGS`` naming ``-modfile`` or ``-overlay`` (another manifest than this file). Go itself
+    answers (``go env -json -changed=false``, Go 1.23+, local toolchain), started in the module
+    directory as a build there is, once by the path as given and once by the resolved one (a
+    symlinked directory can sit in another workspace); a failure or a missing variable is an error."""
     go_bin = go_bin if go_bin is not None else shutil.which("go")
     if not go_bin:
         return None
-    try:
-        r = subprocess.run([go_bin, "-C", str(moddir), "env", "-json", "-changed=false", *GO_VARS],
-                           capture_output=True, timeout=60, env=dict(os.environ, GOTOOLCHAIN="local"), check=False)
-        data = json.loads(r.stdout) if r.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        data = None
-    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in GO_VARS):
-        raise AuditError(f"`{go_bin} -C {moddir} env -json -changed=false` failed (Go 1.23+ needed)")
-    if data["GOPROXY"] not in GO_PUBLIC_PROXIES or data["GOWORK"] not in ("", "off"):
-        return None
-    return ",".join(data[k] for k in GO_VARS[:3])
+    patterns: list[str] = []
+    for d in dict.fromkeys((os.path.abspath(moddir), os.path.realpath(moddir))):
+        try:
+            r = subprocess.run([go_bin, "env", "-json", "-changed=false", *GO_VARS], capture_output=True, timeout=60,
+                               cwd=d, env=dict(os.environ, GOTOOLCHAIN="local", PWD=d), check=False)
+            data = json.loads(r.stdout) if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            data = None
+        if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in GO_VARS):
+            raise AuditError(f"`{go_bin} env -json -changed=false` in {d} failed (Go 1.23+ needed)")
+        if (data["GOPROXY"] not in GO_PUBLIC_PROXIES or data["GOWORK"] not in ("", "off")
+                or re.search(r"(^|\s)--?(modfile|overlay)\b", data["GOFLAGS"])):
+            return None
+        patterns += [data[k] for k in GO_VARS[:3]]
+    return ",".join(patterns)
 
 
 def parse_gomod(text: str, label: str, goprivate: str | None = "") -> list[Package]:

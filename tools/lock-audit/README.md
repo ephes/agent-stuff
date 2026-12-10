@@ -35,15 +35,18 @@ vendored tree does not); other directories are searched recursively, skipping `n
   replacement under its own path and version (a replace naming another version of `old` has no
   effect); a replacement by a local directory (`=> ../lib`, Go's directory rule for every
   system's path syntax) is local code and never sent.
-- Which Go modules may be sent, Go itself says: lock-audit runs `go -C <module dir> env -json
-  -changed=false GOPRIVATE GONOPROXY GONOSUMDB GOPROXY GOWORK` (Go 1.23+, local toolchain, no
+- Which Go modules may be sent, Go itself says: lock-audit runs `go env -json -changed=false
+  GOPRIVATE GONOPROXY GONOSUMDB GOPROXY GOWORK GOFLAGS` (Go 1.23+, local toolchain, no
   download), so the module directory sees exactly what a build there sees (environment, `go env -w`
   file, `$GOROOT/go.env`, an enclosing `go.work`). A module whose path one of the three pattern
   lists matches (a port of Go's `path.Match` prefix rule), or that Go could never download
   (`module.CheckPath`: e.g. no dot in the first element), is counted as not checked and never
   sent. Every requirement of the go.mod is withheld that way when there is no `go` on `PATH`, when
   `GOPROXY` is not Go's default `https://proxy.golang.org,direct` (or `https://proxy.golang.org`),
-  or when a workspace is active (`GOWORK`: its replacements are not read). The boundary is Go's
+  when a workspace is active (`GOWORK`: its replacements are not read), or when `GOFLAGS` names
+  `-modfile` or `-overlay` (Go would read another manifest). Go is started in the module directory,
+  once by the path as given and once by its resolved path (a symlinked directory may sit in another
+  workspace). The boundary is Go's
   own: with the default proxy Go asks `proxy.golang.org` for every such module, so its path is
   public already. A failing `go env` or a missing variable is an error (exit 2).
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
@@ -51,7 +54,7 @@ vendored tree does not); other directories are searched recursively, skipping `n
   OSV answers them like the bare form). The Go standard library and the `toolchain` line are not
   checked: the line is only the lowest toolchain, not the one that builds. An unknown directive, a
   malformed `require` or `replace` (an invalid version or one whose major does not fit the module
-  path, a non-ASCII module path), an unclosed block or a bad quoted string is an error (exit 2), as
+  path), an unclosed block or a bad quoted string is an error (exit 2), as
   in Go; the arguments of the other directives (`go`, `toolchain`, `exclude`, `retract`, …) decide
   nothing that is sent and are not checked. The `GOPRIVATE` matching is a port of Go's `path.Match`.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked

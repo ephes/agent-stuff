@@ -508,23 +508,26 @@ class GoModTest(Base):
         return str(fake)
 
     def test_go_config_from_go_itself(self):
-        want = ('[ "$1 $2 $3 $4 $5 $GOTOOLCHAIN" = "-C %s env -json -changed=false local" ] || exit 3'
-                % (self.tmp / "go"))
+        moddir = self.tmp / "go"
+        want = ('[ "$1 $2 $3 $GOTOOLCHAIN $(pwd -P)" = "env -json -changed=false local %s" ] || exit 3'
+                % os.path.realpath(moddir))
         answer = {"GOPRIVATE": "root.example", "GONOPROXY": "root.example", "GONOSUMDB": "x",
-                  "GOPROXY": "https://proxy.golang.org,direct", "GOWORK": ""}
+                  "GOPROXY": "https://proxy.golang.org,direct", "GOWORK": "", "GOFLAGS": "-mod=mod"}
         go = self.fake_go(want + "\necho '" + json.dumps(answer) + "'")
-        self.assertEqual("root.example,root.example,x", REAL_GO_CONFIG(self.tmp / "go", go))
+        got = REAL_GO_CONFIG(moddir, go).split(",")  # asked by the given and by the resolved path
+        self.assertEqual({"root.example", "x"}, set(got))
         for change in ({"GOPROXY": "https://goproxy.corp.example,direct"}, {"GOPROXY": "direct"},
-                       {"GOPROXY": "https://proxy.golang.org,broken"}, {"GOWORK": "/w/go.work"}):
+                       {"GOPROXY": "https://proxy.golang.org,broken"}, {"GOWORK": "/w/go.work"},
+                       {"GOFLAGS": "-modfile=other.mod"}, {"GOFLAGS": "-mod=mod --overlay=o.json"}):
             go = self.fake_go("echo '" + json.dumps(answer | change) + "'")
-            self.assertIsNone(REAL_GO_CONFIG(self.tmp / "go", go), change)  # nothing of this go.mod is sent
+            self.assertIsNone(REAL_GO_CONFIG(moddir, go), change)  # nothing of this go.mod is sent
         empty = answer | {"GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOWORK": "off"}
-        self.assertEqual(",,", REAL_GO_CONFIG(self.tmp / "go", self.fake_go("echo '" + json.dumps(empty) + "'")))
-        for body in ("exit 1", "echo '{}'", "echo '" + json.dumps({k: answer[k] for k in list(answer)[:4]}) + "'"):
+        self.assertEqual("", REAL_GO_CONFIG(moddir, self.fake_go("echo '" + json.dumps(empty) + "'")).strip(","))
+        for body in ("exit 1", "echo '{}'", "echo '" + json.dumps({k: answer[k] for k in list(answer)[:5]}) + "'"):
             with self.assertRaises(lock_audit.AuditError, msg=body):
-                REAL_GO_CONFIG(self.tmp / "go", self.fake_go(body))
+                REAL_GO_CONFIG(moddir, self.fake_go(body))
         with mock.patch.object(lock_audit.shutil, "which", return_value=None):
-            self.assertIsNone(REAL_GO_CONFIG(self.tmp / "go"))  # no go: nothing is sent
+            self.assertIsNone(REAL_GO_CONFIG(moddir))  # no go: nothing is sent
 
     def test_withheld_go_mod_counts_every_requirement(self):
         self.go_config.return_value = None
@@ -546,6 +549,10 @@ class GoModTest(Base):
         self.assertEqual({"internalmodule/local-only": lock_audit.PRIVATE, "Example.com/x": lock_audit.PRIVATE,
                           "example.com/ok": "main", "../internal/lib": lock_audit.PRIVATE,
                           "example.invalid//local": lock_audit.PRIVATE}, {p.name: p.group for p in pkgs})
+        text = ('require "example.com/caf\u00e9" v1.0.0\nrequire example.com/x\u00e9 v1.0.0\n'
+                "replace example.com/x\u00e9 => ../x\n")
+        self.assertEqual([("example.com/caf\u00e9", lock_audit.PRIVATE)],
+                         [(p.name, p.group) for p in lock_audit.parse_gomod(text, "g", goprivate="")])
         for path in ("example.com/a.b/c~d_e-f", "gopkg.in/yaml.v3", "example.com/Upper"):
             self.assertTrue(lock_audit.go_downloadable(path), path)
         for path in ("example.com/.hidden", "example.com/x.", "example.com//x", "example.com/con",
@@ -560,18 +567,30 @@ class GoModTest(Base):
         envfile.write_bytes(b"GOPRIVATE=corp.example\n")
         clean = {"GOENV": str(envfile), "GOPRIVATE": "", "GONOPROXY": "", "GONOSUMDB": "", "GOPROXY": "",
                  "GOWORK": "", "GOFLAGS": "-changed"}
+
+        def private(d):
+            got = REAL_GO_CONFIG(d, REAL_GO)
+            return None if got is None else lock_audit.go_private("corp.example/dep", got.split(","))
+
         with mock.patch.dict(os.environ, clean):
-            self.assertEqual("corp.example,corp.example,corp.example", REAL_GO_CONFIG(moddir, REAL_GO))
-            (self.tmp / "go.work").write_text("go 1.26\n\nuse ./go\n")  # a workspace above the module
-            alias = self.tmp / "alias"
-            alias.symlink_to(moddir)
-            self.assertIsNone(REAL_GO_CONFIG(moddir, REAL_GO))
-            self.assertIsNone(REAL_GO_CONFIG(alias, REAL_GO))
-            with mock.patch.dict(os.environ, {"GOWORK": "off"}):
-                self.assertIsNotNone(REAL_GO_CONFIG(moddir, REAL_GO))
+            self.assertTrue(private(moddir))
+            (moddir / "goenv").write_bytes(b"GOPRIVATE=corp.example\n")
+            with mock.patch.dict(os.environ, {"GOENV": "goenv"}):
+                self.assertTrue(private(moddir))  # a relative GOENV as a build in the module directory reads it
+            with mock.patch.dict(os.environ, {"GOFLAGS": "-modfile=other.mod"}):
+                self.assertIsNone(private(moddir))
             with mock.patch.dict(os.environ, {"GOPROXY": "https://goproxy.corp.example"}):
-                (self.tmp / "go.work").unlink()
-                self.assertIsNone(REAL_GO_CONFIG(moddir, REAL_GO))
+                self.assertIsNone(private(moddir))
+            ws = self.tmp / "ws"
+            ws.mkdir()
+            (ws / "go.work").write_text("go 1.26\n")
+            (ws / "alias").symlink_to(moddir)  # the logical path is in a workspace, the real one is not
+            self.assertTrue(private(moddir))
+            self.assertIsNone(private(ws / "alias"))
+            (self.tmp / "go.work").write_text("go 1.26\n\nuse ./go\n")  # now the real one is too
+            self.assertIsNone(private(moddir))
+            with mock.patch.dict(os.environ, {"GOWORK": "off"}):
+                self.assertTrue(private(ws / "alias"))
 
     def test_bare_cr_stays_in_a_comment(self):
         (self.tmp / "go" / "go.mod").write_bytes(
@@ -634,7 +653,6 @@ class GoModTest(Base):
                      'require "a/\\qb" v1.0.0\n',
                      'require a/b"v1.2.3"\n',
                      "require a/b v1.2.3\u0664\n",
-                     'require "a/\\xffb" v1.0.0\n',
                      "require \"a/b\" `v1.0.0`\n",
                      "require (\n\ta/b v1.0.0 )\n",
                      '"require" a/b v1.0.0\n',
