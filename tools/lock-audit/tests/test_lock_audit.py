@@ -527,18 +527,23 @@ class GoModTest(Base):
             fake.write_text(f"#!/bin/sh\n{body}\n")  # a failure or a missing variable is an error
             with self.assertRaises(lock_audit.AuditError, msg=body):
                 lock_audit.go_private_patterns(str(fake))
-        fake.write_text("#!/bin/sh\necho '{\"GOPRIVATE\": \"\", \"GONOPROXY\": \"\", \"GONOSUMDB\": \"\"}'\n")
-        envfile = self.tmp / "goenv"
-        envfile.write_bytes(b"GOPRIVATE=corp.example\n")
-        envfile.chmod(0)
-        self.addCleanup(envfile.chmod, 0o600)
-        with mock.patch.dict(os.environ, {"GOENV": str(envfile)}), self.assertRaises(lock_audit.AuditError):
-            lock_audit.go_private_patterns(str(fake))  # Go would skip the unreadable file
         fake.write_text("#!/bin/sh\nexit 1\n")
         lock_audit.shutil.which.return_value = str(fake)  # a go that fails makes the go.mod unreadable
         rc, out, _ = self.run_cli(self.tmp / "go", "--json")
         self.assertEqual(2, rc)
         self.assertEqual([], [q for b in self.osv.batches for q in b])
+
+    def test_unusable_env_file_without_go_is_an_error(self):
+        envfile = self.tmp / "goenv"
+        envfile.write_bytes(b"GOPRIVATE=corp.example\n")
+        with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPRIVATE": ""}):
+            with mock.patch.object(lock_audit.Path, "read_bytes", side_effect=PermissionError("denied")), \
+                    self.assertRaises(lock_audit.AuditError):
+                lock_audit.go_private_patterns()
+            envfile.unlink()
+            os.mkfifo(envfile)  # reading it would block
+            with self.assertRaises(lock_audit.AuditError):
+                lock_audit.go_private_patterns()
 
     @unittest.skipUnless(REAL_GO, "no go toolchain")
     def test_private_patterns_from_the_real_go(self):
