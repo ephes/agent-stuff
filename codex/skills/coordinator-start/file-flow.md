@@ -25,7 +25,7 @@ Periodic coordinator check (coordinator-start) v1.1.
 0. Heartbeat: touch ~/workspaces/ws-work-planning/coordination/coordinator.heartbeat
    (coord-watchdog reports it after 45 minutes without a touch; never touch it without running this check).
 1. Usage: work usage status --max-age 30m --provider claude. Exit 0: the Studio's usage-collect LaunchAgent keeps
-   both Claude pools fresh (it runs work usage collect-codex too; a Codex reading is only as new as the last Codex session).
+   both Claude pools fresh (it runs work usage collect-codex too, which reads the Codex pool live from codex app-server).
    Otherwise see why in ssh studio 'cat ~/.local/state/usage-collect/latest.txt' (every step's latest outcome and output)
    and report the stale pools by hand on the Studio:
    env -u CLAUDE_CONFIG_DIR ~/projects/agent-stuff/tools/claude-usage-read/bin/claude-usage-read --report --pool claude;

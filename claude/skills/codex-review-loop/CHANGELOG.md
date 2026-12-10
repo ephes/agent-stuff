@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The quota guard reads the Codex limit live from `codex app-server` with the review's Codex
+  home, else from its session records (`tools/codex-quota-guard`, scout L 1210). The test
+  package sets `CODEX_QUOTA_LIVE=0`; the installed-entry-point quota test sets it explicitly.
 - Skill diet (2026-12-09): `SKILL.md` keeps invocation, exit codes, failure kinds and the
   driver's next step, model and effort pins, the quota guard, a boundary summary and Daybreak;
   the sandbox profile, PyPowSyBl carve-out, session-audit limits, lifecycle internals and the

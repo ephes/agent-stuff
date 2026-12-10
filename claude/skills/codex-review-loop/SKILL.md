@@ -126,12 +126,13 @@ adjudication; `2`/`3` never pass; nothing is relabeled `CLEAN`.
 ## Codex quota guard
 
 With paid credits Codex does not refuse when the subscription window is used
-up; it spends credits. Before preparing anything the harness reads the newest
-rate-limit reading from the session records of the Codex home the review uses
-(`CODEX_REVIEW_HOME` or `~/.codex`; `tools/codex-quota-guard`, the source of
-`work usage collect-codex`) and fails closed while a window is at 100 % and has
-not reset (`PROVIDER_ERROR`, `failure_kind` `quota`, exit `2`). No reading at
-all (a fresh machine) does not block. `CODEX_QUOTA_ALLOW_CREDITS=1` allows a
+up; it spends credits. Before preparing anything the harness asks
+`tools/codex-quota-guard` for the account's windows: live from `codex
+app-server` with the Codex home the review uses (`CODEX_REVIEW_HOME` or
+`~/.codex`; no model call, at most 10 s), else from that home's session
+records, the two sources of `work usage collect-codex`. It fails closed while a
+window is at 100 % and has not reset (`PROVIDER_ERROR`, `failure_kind` `quota`,
+exit `2`). No reading at all (a fresh machine) does not block. `CODEX_QUOTA_ALLOW_CREDITS=1` allows a
 credit-funded run (owner decision only); `CODEX_QUOTA_MAX_PERCENT` lowers the
 threshold.
 

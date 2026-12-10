@@ -85,7 +85,8 @@ class TestQuotaGuard(unittest.TestCase):
         os.makedirs(empty)
         # The guard follows the home the review spends against
         # (CODEX_REVIEW_HOME), not an unrelated exported CODEX_HOME.
-        env = dict(os.environ, CODEX_REVIEW_HOME=home, CODEX_HOME=empty)
+        # The session records decide: no live reading from a real codex.
+        env = dict(os.environ, CODEX_REVIEW_HOME=home, CODEX_HOME=empty, CODEX_QUOTA_LIVE="0")
         env.pop("CODEX_QUOTA_ALLOW_CREDITS", None)
         proc = subprocess.run([sys.executable, BIN, "--repo", self.fx.repo,
                                "--run-dir", run_dir, "--lock-dir", self.fx.lock],

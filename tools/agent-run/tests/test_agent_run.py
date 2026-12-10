@@ -423,6 +423,39 @@ class RunTests(Base):
         self.assertNotIn("not-a-number", launch.guard_reason(3, bad))
         self.assertNotIn("Codex", launch.guard_reason(2, block))
 
+    def test_guard_reason_reads_the_real_guards_live_and_fallback_blocks(self):
+        # The guard in this repository, with a fake `codex app-server`: the live block line and
+        # the session-record fallback (live read refused) both keep the shape agent-run passes on.
+        guard = TOOL.parent / "codex-quota-guard" / "bin" / "codex-quota-guard"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            resets = int(time.time()) + 3600
+            fake = tmp / "codex"
+            fake.write_text(
+                f"#!{sys.executable}\nimport json, os, sys\n"
+                "for line in sys.stdin:\n"
+                "    if json.loads(line).get('id') == 2:\n"
+                "        reply = json.loads(os.environ['FAKE_REPLY'])\n"
+                "        print(json.dumps(dict(id=2, **reply)), flush=True)\n")
+            fake.chmod(0o755)
+            sessions = tmp / "sessions"
+            sessions.mkdir()
+            (sessions / "rollout-a.jsonl").write_text(json.dumps({
+                "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "payload": {"rate_limits": {"primary": {
+                    "used_percent": 100, "window_minutes": 300, "resets_at": resets}}}}) + "\n")
+            live = {"result": {"rateLimits": {"primary": {
+                "usedPercent": 100, "windowDurationMins": 10080, "resetsAt": resets}}}}
+            refused = {"error": {"message": "not logged in"}}
+            for reply, label in ((live, "weekly"), (refused, "5-hour")):
+                env = {"PATH": "", "HOME": str(tmp), "CODEX_HOME": str(tmp),
+                       "CODEX_QUOTA_CODEX_BIN": str(fake), "FAKE_REPLY": json.dumps(reply)}
+                r = subprocess.run([sys.executable, str(guard), "--quiet"], env=env, check=False,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(3, r.returncode, r.stderr)
+                self.assertRegex(launch.guard_reason(r.returncode, r.stderr),
+                                 rf"^Codex {label} limit is at 100% until .+ UTC \(reading from .+ UTC\)$")
+
     def test_clock_uses_the_recorded_start(self):
         self.assertEqual("2026-12-09 08:15", launch.clock("2026-12-09T09:15:30+01:00"))
         self.assertEqual("2026-12-09 08:15", launch.clock("2026-12-09T08:15:00"))
