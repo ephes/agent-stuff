@@ -19,7 +19,8 @@ CREATE_FIELDS = {"name", "kind", "item", "parent", "campaign", "repo", "host_req
 class State:
     def __init__(self):
         self.lock = threading.Lock()
-        self.runs, self.attempts, self.bundles, self.flags = {}, {}, {}, {}
+        self.runs, self.attempts, self.bundles = {}, {}, {}
+        self.flags = []
         self.calls = []            # (method, path)
         self.down = False          # answer 503 to everything
         self.block = None          # reason: start answers blocked
@@ -88,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
         if raw and method != "PUT":
             body = json.loads(raw)
         if path == "/api/flags" and method == "GET":
-            return self._send(200, {"flags": [{"name": k, "value": v} for k, v in st.flags.items()]})
+            return self._send(200, {"flags": st.flags})
         if path == "/api/runs" and method == "GET":
             rows = list(st.runs.values())
             for k, v in query.items():

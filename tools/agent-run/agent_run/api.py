@@ -198,9 +198,11 @@ class Client:
         rows = resp.get("flags", resp) if isinstance(resp, dict) else resp
         if isinstance(rows, dict):
             row = rows.get(name)
-            return row.get("value") if isinstance(row, dict) else row
+            if isinstance(row, dict):
+                return None if row.get("active") is False else row.get("value")
+            return row
         for row in rows or []:
-            if row.get("name") == name:
+            if row.get("name") == name and row.get("active") is not False:
                 return row.get("value")
         return None
 

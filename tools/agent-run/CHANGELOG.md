@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ignore expired work-app flags when selecting the scheduler host or reading the cutover time.
+
 - The clerk's per-attempt override states the review rule of 2026-12-10 (owner: "nur bis
   diminishing returns"): review only until returns diminish, another round only after a
   behaviour finding, a round 4 or later only after an accepted Critical or a failed repair. It
