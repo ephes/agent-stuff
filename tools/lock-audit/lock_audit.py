@@ -516,8 +516,56 @@ GO_DEFAULT_PROXY = "https://proxy.golang.org,direct"
 
 def go_public_origin(goproxy: str) -> bool:
     """Whether Go fetches a module that no private pattern matches through Google's public proxy
-    first; only then is its path public already."""
-    return re.split(r"[,|]", goproxy, maxsplit=1)[0].rstrip("/") == "https://proxy.golang.org"
+    first; only then is its path public already. The list is read as Go's proxyList reads it
+    (entries trimmed, empty ones skipped, nothing after ``off`` or ``direct``, a bare host gets
+    ``https://``); an entry Go would refuse makes the whole list unusable: False."""
+    entries: list[str] = []
+    for raw in re.split(r"[,|]", goproxy):
+        url = raw.strip()
+        if not url:
+            continue
+        if url in ("off", "direct"):
+            entries.append(url)
+            break
+        if any(c in url for c in ".:/") and ":/" not in url and not url.startswith(("/", "\\")):
+            url = "https://" + url
+        if not re.fullmatch(r"(?:https?|file)://[!-~]+", url):
+            return False
+        entries.append(url)
+    return bool(entries) and entries[0].rstrip("/") == "https://proxy.golang.org"
+
+
+GO_RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])")
+
+
+def go_downloadable(path: str) -> bool:
+    """Go's module.CheckPath: only such a path is ever requested from a proxy (a dot in the first
+    element, lower-case first element, ``-._~`` and ASCII letters and digits, no empty, dot-only,
+    leading-dot or trailing-dot element, no Windows short or reserved name)."""
+    if not path or path[0] == "-" or path.endswith("/"):
+        return False
+    elems = path.split("/")
+    first = elems[0]
+    if "." not in first or not re.fullmatch(r"[-.0-9a-z]+", first):
+        return False
+    for e in elems:
+        if (not e or e.strip(".") == "" or e[0] == "." or e[-1] == "."
+                or not re.fullmatch(r"[-._~0-9A-Za-z]+", e)
+                or GO_RESERVED.fullmatch(e.split(".")[0])
+                or re.search(r"~[0-9]+$", e.split(".")[0])):
+            return False
+    return True
+
+
+def go_workspace(gomod: Path) -> bool:
+    """Whether a go.work can change how Go resolves this module's requirements: ``GOWORK`` names a
+    file, or (``GOWORK`` empty) a go.work lies in the module's directory or above it."""
+    gowork = os.environ.get("GOWORK", "")
+    if gowork == "off":
+        return False
+    if gowork:
+        return True
+    return any((d / "go.work").exists() for d in Path(os.path.abspath(gomod)).parents)
 
 
 def go_env_file() -> Path | None:
@@ -579,11 +627,13 @@ def go_private_patterns(go_bin: str | None = None) -> str:
     return ",".join(values[k] for k in GO_PRIVATE_VARS)
 
 
-def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Package]:
+def parse_gomod(text: str, label: str, goprivate: str | None = None, workspace: bool = False) -> list[Package]:
     """The ``require`` lines of a go.mod (``// indirect``: group ``indirect``, else ``main``) with
     ``replace`` applied: a replacement by another module is checked under that module's path and
     version, one by a local directory is local code and never sent. A module that ``GOPRIVATE``,
-    ``GONOPROXY`` or ``GONOSUMDB`` matches is counted as not checked. go.mod (Go 1.17+, tidy) lists
+    ``GONOPROXY`` or ``GONOSUMDB`` matches, one Go could not download (``go_downloadable``), and
+    every module under a go.work (``workspace``: its replacements are not read) is counted as not
+    checked and never sent. go.mod (Go 1.17+, tidy) lists
     every module that provides a package to the build; ``go.sum`` also holds versions that are not
     selected and is not read. Versions are canonicalized as Go does (``v1.2`` is ``v1.2.0``)."""
     if goprivate is None:
@@ -652,7 +702,8 @@ def parse_gomod(text: str, label: str, goprivate: str | None = None) -> list[Pac
             module, version = target
             if version is None:
                 continue  # a local directory: local code, no registry module
-        out.append(Package(label, "Go", module, version, PRIVATE if go_private(module, private) else group))
+        withheld = workspace or not go_downloadable(module) or go_private(module, private)
+        out.append(Package(label, "Go", module, version, PRIVATE if withheld else group))
     return out
 
 
@@ -662,6 +713,8 @@ PARSERS = {"uv.lock": parse_uv, "Cargo.lock": parse_cargo, "package-lock.json": 
 def read_packages(path: Path, label: str) -> list[Package]:
     try:
         text = path.read_bytes().decode()  # no newline translation: Go keeps a bare CR inside a comment
+        if path.name == "go.mod":
+            return parse_gomod(text, label, workspace=go_workspace(path))
         return PARSERS[path.name](text, label)
     except (AuditError, OSError, ValueError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError) as exc:
         raise AuditError(f"{label}: cannot read the lockfile: {exc}") from None

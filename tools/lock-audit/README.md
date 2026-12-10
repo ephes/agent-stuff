@@ -37,9 +37,12 @@ vendored tree does not); other directories are searched recursively, skipping `n
   system's path syntax) is local code and never sent. go.mod names no registry, so a module whose
   path `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` matches (Go's path-prefix glob rule) is counted as
   not checked and never sent. Go's own view is the boundary: a module Go fetches through
-  `proxy.golang.org` has a public path already. When `GOPROXY` does not start with
-  `https://proxy.golang.org` (a company proxy, `direct`, `off`), no Go module is sent at all; all
-  are counted as not checked. With a `go` on `PATH` (Go 1.23+) the four variables come from `go env -json
+  `proxy.golang.org` has a public path already. When `GOPROXY` (read as Go reads the list) does not
+  start with `https://proxy.golang.org` or holds an entry Go would refuse (a company proxy,
+  `direct`, `off`, a typo), no Go module is sent at all; all are counted as not checked. So are a
+  path Go could never download (`module.CheckPath`: e.g. no dot in the first element) and every
+  module of a go.mod under a `go.work` (in its directory or above, or `GOWORK` naming one; the
+  workspace's replacements are not read). With a `go` on `PATH` (Go 1.23+) the four variables come from `go env -json
   -changed=false` in the caller's directory with the local toolchain (no download); a failure or a
   missing variable is an error (exit 2). Without one they come from the environment, else the `go
   env -w` file (`GOENV` or `~/Library/Application Support/go/env`; an empty value there counts),

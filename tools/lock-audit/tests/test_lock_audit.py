@@ -438,7 +438,7 @@ class GoModTest(Base):
                 for rng in aff["ranges"]:
                     rng["type"] = "SEMVER" if aff["package"]["ecosystem"] == "Go" else rng["type"]
         env = mock.patch.dict(os.environ, {"GOPRIVATE": "corp.example/team", "GONOPROXY": "", "GONOSUMDB": "",
-                                           "GOPROXY": "", "GOSUMDB": "", "GOENV": "off"})
+                                           "GOPROXY": "", "GOSUMDB": "", "GOENV": "off", "GOWORK": ""})
         env.start()
         self.addCleanup(env.stop)
         nogo = mock.patch.object(lock_audit.shutil, "which", return_value=None)  # no `go` on PATH
@@ -548,6 +548,39 @@ class GoModTest(Base):
         envfile.write_bytes(b"GOPROXY=\nGOSUMDB=off\n")  # `go env -w GOPROXY= GOSUMDB=off`
         with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPROXY": ""}):
             self.assertEqual("*", lock_audit.go_private_patterns())
+
+    def test_proxy_list_as_go_reads_it(self):
+        public = ("https://proxy.golang.org", " https://proxy.golang.org , direct", "proxy.golang.org|direct",
+                  ",https://proxy.golang.org/,direct,anything after direct is ignored")
+        for proxy in public:
+            self.assertTrue(lock_audit.go_public_origin(proxy), proxy)
+        for proxy in ("https://proxy.golang.org,broken", "https://proxy.golang.org,ftp://x",
+                      "direct,https://proxy.golang.org",
+                      "https://goproxy.corp.example,https://proxy.golang.org", "off", "", " , "):
+            self.assertFalse(lock_audit.go_public_origin(proxy), proxy)
+
+    def test_undownloadable_paths_and_workspaces_are_withheld(self):
+        text = "require internalmodule/local-only v1.0.0\nrequire Example.com/x v1.0.0\nrequire example.com/ok v1.0.0\n"
+        pkgs = lock_audit.parse_gomod(text, "g", goprivate="")
+        self.assertEqual({"internalmodule/local-only": lock_audit.PRIVATE, "Example.com/x": lock_audit.PRIVATE,
+                          "example.com/ok": "main"}, {p.name: p.group for p in pkgs})
+        for path in ("example.com/a.b/c~d_e-f", "gopkg.in/yaml.v3", "example.com/Upper"):
+            self.assertTrue(lock_audit.go_downloadable(path), path)
+        for path in ("example.com/.hidden", "example.com/x.", "example.com//x", "example.com/con",
+                     "example.com/nul.txt",
+                     "example.com/abc~1", "-example.com/x", "localhost/x", "example.com/x+y"):
+            self.assertFalse(lock_audit.go_downloadable(path), path)
+        gomod = self.tmp / "go" / "go.mod"
+        self.assertFalse(lock_audit.go_workspace(gomod))
+        (self.tmp / "go.work").write_text("go 1.26\nuse ./go\n")  # a workspace above the module
+        self.assertTrue(lock_audit.go_workspace(gomod))
+        rc, out, _ = self.run_cli(self.tmp / "go", "--json")
+        self.assertEqual([], [q for b in self.osv.batches for q in b])
+        with mock.patch.dict(os.environ, {"GOWORK": "off"}):
+            self.assertFalse(lock_audit.go_workspace(gomod))
+        (self.tmp / "go.work").unlink()
+        with mock.patch.dict(os.environ, {"GOWORK": "/elsewhere/go.work"}):
+            self.assertTrue(lock_audit.go_workspace(gomod))
 
     def test_unusable_env_file_without_go_is_an_error(self):
         envfile = self.tmp / "goenv"
