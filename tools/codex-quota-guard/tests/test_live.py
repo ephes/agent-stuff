@@ -160,6 +160,47 @@ for line in sys.stdin:
         self.assertEqual(proc.wait(timeout=10), -15)
         self.assertTrue(stopped(json.loads(self.seen.read_text())["pid"]), "codex survived the guard")
 
+    def test_relative_path_that_looks_like_an_option(self):
+        directory = self.tmp / "-rel"
+        directory.mkdir()
+        binary = self.fake(limits(100))
+        binary.rename(directory / "codex")
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+        status = self.check({"PATH": "", guard.BIN_ENV: "-rel/codex"})
+        self.assertEqual(status.source, guard.SOURCE_LIVE, status.live_error)
+        self.assertTrue(status.blocked)
+
+    def test_signal_right_after_the_start_still_stops_the_group(self):
+        # SIGTERM arrives the moment Popen returns, before the probe waits for anything.
+        binary = self.fake(mode="silent", launcher=True)
+        script = self.tmp / "terminate_after_start.py"
+        script.write_text(f"""
+import os, signal, subprocess, sys
+sys.path.insert(0, {str(GUARD_BIN.parent.parent)!r})
+import codex_quota_guard as guard
+real = subprocess.Popen
+def popen(*args, **kwargs):
+    proc = real(*args, **kwargs)
+    os.kill(os.getpid(), signal.SIGTERM)
+    return proc
+subprocess.Popen = popen
+guard.check(home=__import__("pathlib").Path({str(self.home)!r}),
+            env={{"PATH": "", guard.BIN_ENV: {str(binary)!r}}})
+print("survived")
+""")
+        started = time.monotonic()
+        proc = subprocess.run([sys.executable, "-I", str(script)], capture_output=True, text=True,
+                              timeout=30, check=False)
+        self.assertEqual(proc.returncode, -15, proc.stdout + proc.stderr)
+        self.assertLess(time.monotonic() - started, guard.LIVE_TIMEOUT_S / 2, "waited for the deadline")
+        if self.seen.exists():  # the shell may die before the fake records itself
+            self.assertTrue(stopped(json.loads(self.seen.read_text())["pid"]), "codex survived the guard")
+        time.sleep(1.5)  # a surviving group would start the fake by now
+        if self.seen.exists():
+            self.assertTrue(stopped(json.loads(self.seen.read_text())["pid"]), "codex survived the guard")
+
     def test_open_live_window_allows_although_old_sessions_say_100(self):
         self.write_sessions(100)
         status = self.check(self.env(self.fake(limits(40))))
