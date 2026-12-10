@@ -65,9 +65,10 @@ class LiveTest(unittest.TestCase):
         script = self.tmp / ("codex-inner" if launcher else "codex")
         script.write_text(f"""#!{sys.executable}
 import json, os, sys, time
-with open({str(self.seen)!r}, "w") as handle:
+with open({str(self.seen)!r} + ".tmp", "w") as handle:
     json.dump({{"argv": sys.argv[1:], "codex_home": os.environ.get("CODEX_HOME"), "pid": os.getpid(),
                "env": sorted(os.environ)}}, handle)
+os.replace({str(self.seen)!r} + ".tmp", {str(self.seen)!r})  # whole or absent for the readers
 reply = json.loads({json.dumps(json.dumps(reply))})
 for line in sys.stdin:
     message = json.loads(line)
@@ -169,6 +170,21 @@ for line in sys.stdin:
         os.chdir(self.tmp)
         self.addCleanup(os.chdir, cwd)
         status = self.check({"PATH": "", guard.BIN_ENV: "-rel/codex"})
+        self.assertEqual(status.source, guard.SOURCE_LIVE, status.live_error)
+        self.assertTrue(status.blocked)
+
+    def test_relative_path_through_a_symlinked_directory_is_not_normalized(self):
+        # `linked/../codex` names <target's parent>/codex, not ./codex.
+        (self.tmp / "real" / "sub").mkdir(parents=True)
+        (self.tmp / "linked").symlink_to(self.tmp / "real" / "sub")
+        self.fake(limits(100)).rename(self.tmp / "real" / "codex")
+        decoy = self.tmp / "codex"
+        decoy.write_text("#!/bin/sh\nexit 0\n")
+        decoy.chmod(0o755)
+        cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, cwd)
+        status = self.check({"PATH": "", guard.BIN_ENV: "linked/../codex"})
         self.assertEqual(status.source, guard.SOURCE_LIVE, status.live_error)
         self.assertTrue(status.blocked)
 
