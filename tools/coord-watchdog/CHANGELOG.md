@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The `waiter-stopped` finding says that a waiter stopped in the middle of an attempt keeps the
+  lock it had just taken, instead of naming the locks an `--exclusive` waiter used to collect:
+  since heavy-slot's change of 2026-12-10 an exclusive run takes one slot and a waiter holds no
+  lock between its attempts. The README's note on `held_above` names commands admitted
+  before a lowered count only (an exclusive run takes no slot above the count any more).
 - `LOCK_AUDIT_PATHS` includes `~/projects/podcast` (scout L 1210, bundle 10): the daily lock audit
   also checks its Go modules (lock-audit reads `go.mod` now), crates and npm packages. The digest's
   "höchster Fix" of a Go, crates.io or npm package is ranked by SemVer precedence, of a PyPI

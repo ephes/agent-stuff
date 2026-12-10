@@ -9,7 +9,7 @@ $H -- just test                      # waits for a free slot and a load below th
 $H --label "daybook gates" -- sh -c 'just lint && just typecheck && just test'
 $H --slots 2 --max-wait 600 -- uv run pytest -n 4
 $H -- uv run pytest tests/app        # a repo whose own config says `-n auto` gets four workers ("Slot width")
-$H --exclusive --label "locust 200u" -- just loadtest   # load test: alone, every slot held
+$H --exclusive --label "locust 200u" -- just loadtest   # load test: one exclusive run at a time, in a normal slot
 $H --status                          # load 9.80  max_load 16  gate open  cores 16, then one line per slot
 $H --status --json                   # the same as one JSON object (coord-watchdog heartbeat)
 $H -- timeout 3600 just test         # a time limit goes inside: around heavy-slot it also counts the wait
@@ -69,12 +69,10 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   the new count (`slot-4.lock` when `slots` went from 5 to 3). Nobody is admitted to such a slot
   any more, and ordinary callers take the slots of the new count beside it, so until those
   commands end up to the old count can run (the load gate still applies). While it is held such
-  a slot still counts: the pool is not idle for the closed load gate, `--exclusive` waits for it
-  and holds it with the others (it takes every regular `slot-<k>.lock` file of the pool), and
+  a slot still counts: the pool is not idle for the closed load gate, and
   `--status` lists it after the others (`--json`: `"above": true`, included in `held`) and counts
   such holders in a `held_above <n>` line (`--json`: `held_above`, a part of `held`; 0 once they
-  have ended). An `--exclusive` run that holds such a leftover slot file with the others counts there
-  too, while it holds it. So `held` above `slots` is no fault: `held` is every real holder, never
+  have ended). So `held` above `slots` is no fault: `held` is every real holder, never
   fewer. `held_above` is a diagnosis; nothing admits or places by it. A nested
   call inside a command that holds such a slot reuses it as before.
 - **Queue.** A waiting caller writes an entry `<dir>/waiting/<pid>-<ns>.wait` (holder line: pid,
@@ -86,25 +84,42 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   (the rest differs between platforms): `Z` (exited, not reaped yet) drops the entry, `T` (stopped
   with `kill -STOP` or Ctrl-Z) lists the waiter apart as `stopped` (2026-12-10: a stopped waiter,
   PID 79201 on 2026-12-09, counted as demand in the work app's host placement). A stopped waiter
-  keeps its entry and counts as waiting again once it is continued; a stopped `--exclusive` waiter
-  keeps the locks it already took. Without an answer from `ps` every live entry counts as waiting
-  and the stopped ones are unknown (`--status`: a `stopped unknown …` line; `--json`: `stopped` and
-  `stopped_waiters` null).
-- **Exclusive runs.** `--exclusive` first takes `<dir>/exclusive.lock` (its own pool of one, so
-  exclusive runs queue behind each other), then every slot (those of the count and any held one
-  above it, see "Lowering the count"), keeping each one it gets while it waits for the rest. From the moment it holds `exclusive.lock`, ordinary callers take no freed slot (they
-  wait with `exclusive run, waiting`). The load gate does not apply. The command holds the exclusive
-  lock and every slot; nested ordinary heavy-slot calls inside it reuse that admission. An
-  `--exclusive` call inside any heavy-slot command of the same pool (`HEAVY_SLOT_HELD_DIR`) is refused
-  (exit 2: it would wait for its own parent's locks); give the outer command `--exclusive` instead.
-  An ordinary caller that finds `exclusive.lock` taken right after it locked a slot gives the slot back
-  and waits. It probes `exclusive.lock` by name each time; a probe that fails (no descriptor left,
-  unusable file) counts as free (fail-open, like every other unusable part of the pool). If a slot cannot be used (not a regular
-  single-link file, no descriptor left), the exclusive run gives back what it holds and runs without
-  a slot, with the usual `WARNING`.
+  keeps its entry and counts as waiting again once it is continued. Between its attempts a waiter
+  holds no lock, an `--exclusive` one neither (since 2026-12-10); one that is stopped in the
+  middle of an attempt keeps the lock it had just taken. Without an answer from `ps`
+  every live entry counts as waiting and the stopped ones are unknown (`--status`: a `stopped
+  unknown …` line; `--json`: `stopped` and `stopped_waiters` null).
+- **Exclusive runs** (changed 2026-12-10). `--exclusive` is for runs of which a host takes one at
+  a time: load tests and benchmarks. The caller takes `<dir>/exclusive.lock` and then a slot like
+  every other caller (same load gate, same width). The command holds both to its end; nested
+  ordinary heavy-slot calls inside it reuse that admission. So exclusive runs queue behind each
+  other (`exclusive run, waiting`), and ordinary callers never wait for one: they take the other
+  slots beside it. An exclusive caller that gets no slot gives the exclusive lock back at once and
+  takes it again with its next attempt. An `--exclusive` call inside any heavy-slot command of the
+  same pool (`HEAVY_SLOT_HELD_DIR`) is refused (exit 2: inside an exclusive command it would wait
+  for its parent's exclusive lock, inside an ordinary one for a second slot while its parent keeps
+  the first); give the outer command `--exclusive` instead. An unusable slot is passed by, as for
+  every caller. If `exclusive.lock` cannot be used (not a regular single-link file, no descriptor
+  left) or no slot can, the caller gives back what it holds and the run starts without a slot,
+  with the usual `WARNING`, like every command in a pool that cannot be used.
+  Until 2026-12-10 an exclusive run took every slot, and from the moment it held `exclusive.lock`
+  no ordinary caller was admitted while it waited for the pool to empty. On 2026-12-09 one such
+  request waited 95 minutes on the Studio for a command that ran for 141 minutes, and nobody was
+  admitted in that time; 5.7 of the 8.2 hours that callers waited in that night were spent behind
+  two exclusive requests (ops-meta `reviews/heavy-tests-20261209.md`). What is given up: no command
+  has the host to itself. A load test that takes the load over `max_load` keeps new callers out
+  through the load gate (the pool is not idle, the test holds a slot) while the commands that
+  already run go on; a benchmark measures beside them. Simulator, GUI and browser suites have a
+  lane of their own (`coordination/rules/common.md`, "Test budget": `heavy-slot --dir
+  ~/.cache/heavy-slot/gui --slots 1 --max-load 0 -- heavy-slot -- <command>`); that lane and
+  `--exclusive` do not exclude each other. Callers that already waited when this version was
+  installed run the old code. An exclusive one still takes every slot it can get and waits for
+  the rest, while new callers no longer make way for it. An ordinary one still makes way for
+  whoever holds `exclusive.lock`: it waits while a new exclusive run lasts although slots are
+  free, and logs that time as `exclusive`.
 - **Status.** `--status` prints a first line `load <load1> max_load <x> gate open|closed|off cores <n>`,
   then the slot lines, a `held_above <n> …` line while slots above a lowered count are held, an
-  `exclusive held …` line while an exclusive run holds the pool, one
+  `exclusive held …` line while an exclusive run is in progress, one
   `waiting …` line per waiter and one `stopped …` line per stopped waiter. `--status --json` prints
   `host`, `cores`, `load1`, `max_load`, `gate`, `slots`, `held`, `held_above`, `waiting` (stopped
   waiters left out), `stopped`, `exclusive`, `slot_states`, `waiters` and `stopped_waiters`;
@@ -135,8 +150,9 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   `label`, `exclusive`, `cmd`, `cwd` and `run` (`AGENT_RUN_NAME`, empty outside agent-run).
   `waited_by` (since 2026-12-10) splits the wait into seconds per reason: `load` (the load gate was
   closed and the pool busy, or the one slot a closed gate leaves went to another caller), `slots`
-  (no free slot; for `--exclusive`: slots it still waited for)
-  and `exclusive` (another exclusive run drained or held the pool). Each attempt to get a slot
+  (no free slot) and `exclusive` (an exclusive caller waited for another exclusive run; from a
+  caller that runs the code of before 2026-12-10, also one that already waited when the change
+  was installed: the time it made way for an exclusive run). Each attempt to get a slot
   says what held it back, and the time until the next attempt counts for that reason. A caller that
   gives up after `--max-wait` writes the same line with `event` `gave_up` and no `slot`. A nested
   call that reuses its parent's admission is no admission and writes nothing; neither does a
@@ -250,7 +266,8 @@ log: emerge-frontend's `addopts` say `-n auto`, its conftest answers that with u
 and one such run beside three others took the Studio's load to 18, over the threshold of 16, while
 a slot was free.
 
-- **What the command gets.** An admitted command has `PYTEST_XDIST_AUTO_NUM_WORKERS=4` and
+- **What the command gets.** An admitted command (an `--exclusive` one too, since 2026-12-10: it
+  holds one slot) has `PYTEST_XDIST_AUTO_NUM_WORKERS=4` and
   `PYTHON_CPU_COUNT=4` in its environment. pytest-xdist takes the first for `-n auto` and
   `-n logical`. Python 3.13 and later answers `os.cpu_count()` and `os.process_cpu_count()` with
   the second: that reaches a repo that works out its worker count itself (emerge-frontend's
@@ -260,15 +277,14 @@ a slot was free.
 - **Saying otherwise.** A variable the caller has set, also to an empty value, is left alone:
   `PYTHON_CPU_COUNT= PYTEST_XDIST_AUTO_NUM_WORKERS= heavy-slot -- <command>` runs the command with
   the machine's count.
-- **Where heavy-slot sets nothing.** For `--exclusive` (that run holds every slot), for a command
-  that runs without a slot (`WARNING … running WITHOUT a slot`), and for a nested call that reuses
-  an admission. What is in the environment already stays there in all three cases: the caller's
-  own values, and inside an admission the width that the outer call set.
+- **Where heavy-slot sets nothing.** For a command that runs without a slot (`WARNING … running
+  WITHOUT a slot`) and for a nested call that reuses an admission. What is in the environment
+  already stays there in both cases: the caller's own values, and inside an admission the width
+  that the outer call set.
 - **heavy-slot itself counts the machine** (`sysconf`, not `os.cpu_count()`): the default
   `max_load` and `cores` in `--status` are the same inside a slot as outside.
 - **Limits.** Python before 3.13 ignores `PYTHON_CPU_COUNT`: plain `-n auto` is still held to four
-  there by the first variable, a conftest that counts the CPUs itself is not. An `--exclusive` run
-  started inside another pool's admission (a lane in front of it) keeps that admission's width.
+  there by the first variable, a conftest that counts the CPUs itself is not.
 
 ## Behaviour
 

@@ -146,9 +146,8 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   `HEAVY_SLOT_BIN`, read once per cycle; without it only `load1` and `cores`). `waiting` leaves
   waiters out that are stopped (`kill -STOP`, Ctrl-Z): they ask for no slot while stopped, and
   `stopped` counts them (sent only when the status has a number there). `held` counts every real holder; `held_above` is the part of it that holds a
-  slot above the current count (a command admitted before the count was lowered, or an
-  `--exclusive` run, which takes every slot file of the pool), so `held` above `slots` explains
-  itself. `held_above` is a diagnosis for the reader of the heartbeat: the work app does not use it,
+  slot above the current count (a command admitted before the count was lowered), so `held`
+  above `slots` explains itself. `held_above` is a diagnosis for the reader of the heartbeat: the work app does not use it,
   and it is only sent when the heavy-slot status has the field. The work app reads the other
   tokens to place runs with host `any` on the less
   loaded host and to stop new starts on an overloaded one (work-ledger `docs/runs-api.md`, "Host

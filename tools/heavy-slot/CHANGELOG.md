@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `--exclusive` no longer empties the pool (owner 2026-12-10, after the first night of the
+  admission log, ops-meta `reviews/heavy-tests-20261209.md`: 5.7 of the 8.2 hours that callers
+  waited were spent behind two exclusive requests; one of them waited 95 minutes on the Studio for
+  a command that ran for 141, and nobody was admitted in that time). An exclusive caller now takes
+  `exclusive.lock` and then one slot like every other caller: same load gate, same width
+  (`PYTEST_XDIST_AUTO_NUM_WORKERS` and `PYTHON_CPU_COUNT` are set for it too). One exclusive run
+  per pool at a time; ordinary callers never wait for it and take the other slots beside it. An
+  exclusive caller that gets no slot gives the exclusive lock back until its next attempt, so no
+  waiter holds a lock between its attempts. Gone with it: the `exclusive` wait reason for ordinary
+  callers, what exclusive runs did with slots above a lowered count, and the locks an exclusive
+  waiter collected while it waited (a waiter that is stopped in the middle of an attempt still
+  keeps the lock that attempt had just taken, the exclusive lock included). What is given up: no command has the host to itself; while a load test
+  holds the load over `max_load`, the load gate keeps new callers out and the commands that
+  already run go on. Callers that already waited when this was installed keep the old code: an
+  exclusive one still takes every slot it can get, while new callers no longer make way for it,
+  and an ordinary one still makes way for whoever holds `exclusive.lock`, so it waits while a new
+  exclusive run lasts although slots are free (and logs that time as `exclusive`).
 - Honest queue and wait reasons (scout J 1210, bundle 6). A waiter stopped with `kill -STOP` or
   Ctrl-Z (`ps` state `T`, first letter only) no longer counts as waiting: `--status` lists it on a
   `stopped …` line, `--status --json` has `stopped` and `stopped_waiters`, and `waiting`/`waiters`

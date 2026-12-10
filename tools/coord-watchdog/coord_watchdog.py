@@ -778,8 +778,8 @@ STOPPED_PID = re.compile(r"pid (\d+) ")
 
 def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
     """``waiter-stopped`` for each heavy-slot waiter that has been stopped (``stopped_waiters`` of the
-    status, ps state T) for STOPPED_WAITER_MIN: its run makes no progress, and an ``--exclusive``
-    waiter keeps the locks it already took. Since when it is stopped is this watchdog's own
+    status, ps state T) for STOPPED_WAITER_MIN: its run makes no progress, and stopped in the middle
+    of an attempt it keeps the lock it had just taken. Since when it is stopped is this watchdog's own
     observation (state ``stopped_waiters``: waiter line -> first cycle that saw it stopped). A status
     without the list (unreadable, ``ps`` gave no answer, or from before the field) changes nothing
     that is known and opens no finding; one that is open stays open, like after a failed swap read."""
@@ -803,8 +803,9 @@ def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult
             continue
         res.add(key, "waiter-stopped",
                 f"heavy-slot waiter on {cfg.host} stopped (ps state T) for {minutes(now - since)}"
-                f"{'' if fresh else ' (current reading failed)'}: {line}; its run cannot go on, and an"
-                " --exclusive waiter keeps the locks it already took: `kill -CONT` or end it on that host")
+                f"{'' if fresh else ' (current reading failed)'}: {line}; its run cannot go on, and"
+                " stopped in the middle of an attempt it keeps the lock it had just taken: `kill -CONT` or"
+                " end it on that host")
 
 
 def capacity_note(cfg: Config, snap: dict | None = None) -> str:

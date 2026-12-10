@@ -14,11 +14,12 @@ config file, default: the CPU count), except when no slot of the pool is held at
 not come from heavy steps, and holding back would only starve the queue). A caller that waits reads a
 changed config file again, so a raised ``slots`` or ``max_load`` reaches it without a restart. A slot
 stands for SLOT_WIDTH CPUs: the admitted command is told so through its environment (pytest-xdist's ``-n auto`` and Python's
-``os.cpu_count()`` then answer with it). ``--exclusive`` (load tests)
-takes the pool's exclusive lock and then every slot, so no other heavy step runs beside it. Waiters
-register in ``waiting/``, so ``--status`` (and ``--status --json`` for the watchdog heartbeat) shows the
-queue next to the load and the threshold. On macOS every admission is one line in ``log/<day>.jsonl``
-(who, what, how long it waited), appended by a detached process so that no caller waits for the log.
+``os.cpu_count()`` then answer with it). ``--exclusive`` (load tests, benchmarks) takes the pool's
+exclusive lock and then a slot like every other caller: one such run per pool at a time, and the
+other heavy steps go on beside it. Waiters register in ``waiting/``, so ``--status`` (and
+``--status --json`` for the watchdog heartbeat) shows the queue next to the load and the threshold.
+On macOS every admission is one line in ``log/<day>.jsonl`` (who, what, how long it waited),
+appended by a detached process so that no caller waits for the log.
 A second detached process waits for the command to end and appends a line with the time in between;
 ``--stats`` sums the last days up.
 
@@ -49,7 +50,7 @@ from pathlib import Path
 DEFAULT_DIR = "~/.cache/heavy-slot"
 DEFAULT_CONFIG = "~/.config/heavy-slot/config"
 WAITING = "waiting"  # waiter registry (one locked file per waiting caller)
-EXCLUSIVE = "exclusive.lock"  # serializes --exclusive callers (their own pool of one)
+EXCLUSIVE = "exclusive.lock"  # one --exclusive run at a time: held with a slot, never while waiting
 LOG = "log"  # admission log: one JSON line per admitted command, one file per day
 LOG_WRITER_LIMIT = 10  # seconds a detached process of the log may take for writing one line
 # What ends a process group politely (Ctrl-C, a tool's time limit, a closed terminal). The detached
@@ -118,7 +119,7 @@ def parser() -> argparse.ArgumentParser:
                    help="take a slot only while the 1-minute load average is below this (unless no slot is "
                         "held); 0 disables the gate (HEAVY_SLOT_MAX_LOAD, config max_load, default: CPU count)")
     p.add_argument("--exclusive", action="store_true",
-                   help="hold every slot of the pool (load tests): no other heavy step runs beside COMMAND")
+                   help="one exclusive COMMAND per pool at a time (load tests, benchmarks), in a slot like any other")
     p.add_argument("--label", default="", help="shown to waiting callers (default: executable basename)")
     p.add_argument("--status", action="store_true",
                    help="show load, threshold, slots, holders and waiters, then exit")
@@ -294,10 +295,10 @@ def slot_index(name: str) -> int | None:
 def above(directory: Path, slots: int) -> list[Path]:
     """The regular slot files of the pool above the first ``slots``: left from a larger count. Nobody
     is admitted to one of them any more, but a command admitted before the count was lowered may
-    still hold one: such a slot counts for the load gate (the pool is not idle) and for --exclusive
-    (which waits for it). Each possible name is looked up by itself (at most MAX_SLOTS), so a pool
-    that may be entered but not listed is no different; a name that cannot be looked up for another
-    reason than its absence is kept (the lock attempt on it then decides)."""
+    still hold one: such a slot counts for the load gate (the pool is not idle). Each possible name
+    is looked up by itself (at most MAX_SLOTS), so a pool that may be entered but not listed is no
+    different; a name that cannot be looked up for another reason than its absence is kept (the
+    lock attempt on it then decides)."""
     found = []
     for k in range(slots, MAX_SLOTS):
         path = directory / f"slot-{k}.lock"
@@ -562,7 +563,7 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
         "gate": gate,
         "slots": len(paths),
         "held": sum(s["state"] == "held" for s in slots),  # every real holder, those above the count too
-        # Of ``held``: slots above the count (left from a larger one) that a command or an exclusive run holds.
+        # Of ``held``: slots above the count (left from a larger one) that a command still holds.
         "held_above": sum(s["state"] == "held" and s.get("above", False) for s in slots),
         "waiting": len(waiting),
         # Waiters stopped by a signal (``ps`` state T): not part of ``waiting``, they ask for no slot until
@@ -989,7 +990,7 @@ def inherited_slot_fd(path: Path) -> int | None:
 def become(command: list[str], held: str, pool: str | None = None, fd: int | None = None,
            extra: list[int] = (), width: bool = False) -> int:
     """Replace this process with ``command`` (returns only when it cannot be started). ``extra``: further
-    lock descriptors the command keeps (--exclusive: the exclusive lock and the other slots).
+    lock descriptors the command keeps (--exclusive: the exclusive lock).
     ``width``: tell the command that it has SLOT_WIDTH CPUs, where the caller did not say otherwise."""
 
     for keep in ([fd] if fd is not None else []) + list(extra):
@@ -1067,16 +1068,6 @@ def release(held: list[tuple[int, Path]]) -> None:
     held.clear()
 
 
-def draining(directory: Path) -> bool:
-    """An exclusive caller holds ``exclusive.lock`` (it drains the pool or runs). Probed by name each time
-    (a replaced file is seen); a probe that fails for any reason counts as free (fail-open: the cap is a
-    load brake, an unusable part of the pool never stops a command)."""
-    try:
-        return slot_state(directory / EXCLUSIVE)[0]
-    except OSError:
-        return False
-
-
 def rounded(waited_by: dict[str, float]) -> dict[str, float]:
     """The seconds per reason of a log line, to a tenth."""
     return {name: round(value, 1) for name, value in waited_by.items()}
@@ -1084,55 +1075,49 @@ def rounded(waited_by: dict[str, float]) -> dict[str, float]:
 
 def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
          mine: list[tuple[int, Path]]) -> str | None:
-    """One acquisition attempt. Adds what it locked to ``mine`` (for --exclusive the exclusive lock
-    first, then the slots one by one, kept while waiting for the rest). None once done, else what
-    holds the caller back (WAIT_REASONS): ``exclusive`` (another exclusive run drains or holds the
-    pool), ``load`` (the load gate is closed and the pool busy) or ``slots`` (no free slot; for an
-    exclusive caller: slots it still waits for). Raises OSError when the pool cannot be used (the
-    caller runs unguarded)."""
+    """One acquisition attempt. Adds what it locked to ``mine``: for --exclusive the pool's exclusive
+    lock, then for every caller one slot. None once done, else what holds the caller back
+    (WAIT_REASONS), and ``mine`` is empty again, so a caller that waits holds no lock: ``exclusive``
+    (another exclusive run has the exclusive lock), ``load`` (the load gate is closed and the pool
+    busy) or ``slots`` (no free slot). Raises OSError when the pool cannot be used (the caller
+    releases ``mine`` and runs unguarded)."""
 
-    if not exclusive:
-        if draining(directory):
-            return "exclusive"  # an exclusive run drains or holds the pool: freed slots are its
-        candidates = paths
-        gated = gate_state(max_load)[0] == "closed"
-        if gated:
-            if any_held(paths + above(directory, len(paths))):
-                return "load"  # above max_load only an idle pool admits (else the queue could starve)
-            # One admission at a time while the gate is closed: everyone competes for the same slot,
-            # the first usable one, so two callers that both saw an idle pool cannot both start.
-            candidates = []
-            for path in paths:
-                try:
-                    os.close(open_slot(path, os.O_RDWR | os.O_CREAT))
-                except OSError:
-                    continue
-                candidates = [path]
-                break
-        got = try_acquire(candidates or paths)
-        if got and draining(directory):
-            os.close(got[0])  # an exclusive run began draining meanwhile: the slot is its
-            return "exclusive"
-        if not got:
-            # Behind a closed gate only one slot is eligible: losing it to another caller is the gate's.
-            return "load" if gated and candidates else "slots"
-        mine.append(got)
-        return None
-    if not mine:
+    if exclusive:
         got = try_acquire([directory / EXCLUSIVE])
         if not got:
             return "exclusive"
         mine.append(got)
-    # Every slot of the count, and every slot above it that is left from a larger count (``above``).
-    needed = paths + above(directory, len(paths))
-    taken = {path for _, path in mine}
-    for path in needed:
-        if path not in taken:
-            got = try_acquire([path])  # any error (unusable slot, no descriptor left): unguarded
-            if got:
-                mine.append(got)
-                taken.add(path)
-    return None if all(path in taken for path in needed) else "slots"
+    blocked = take_slot(paths, directory, max_load, mine)
+    if blocked:
+        release(mine)
+    return blocked
+
+
+def take_slot(paths: list[Path], directory: Path, max_load: float,
+              mine: list[tuple[int, Path]]) -> str | None:
+    """The slot of one acquisition attempt (``take``): added to ``mine``, else ``load`` or ``slots``."""
+
+    candidates = paths
+    gated = gate_state(max_load)[0] == "closed"
+    if gated:
+        if any_held(paths + above(directory, len(paths))):
+            return "load"  # above max_load only an idle pool admits (else the queue could starve)
+        # One admission at a time while the gate is closed: everyone competes for the same slot,
+        # the first usable one, so two callers that both saw an idle pool cannot both start.
+        candidates = []
+        for path in paths:
+            try:
+                os.close(open_slot(path, os.O_RDWR | os.O_CREAT))
+            except OSError:
+                continue
+            candidates = [path]
+            break
+    got = try_acquire(candidates or paths)
+    if not got:
+        # Behind a closed gate only one slot is eligible: losing it to another caller is the gate's.
+        return "load" if gated and candidates else "slots"
+    mine.append(got)
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1163,7 +1148,8 @@ def main(argv: list[str] | None = None) -> int:
     pool = os.path.realpath(directory)
     held = os.environ.get("HEAVY_SLOT_HELD")
     if args.exclusive and os.environ.get("HEAVY_SLOT_HELD_DIR") == pool:
-        # Inside an admission of this pool an exclusive call would wait for its own parent's locks.
+        # Inside an exclusive command of this pool the call would wait for its own parent's exclusive
+        # lock, inside an ordinary one for a second slot while its parent keeps the first.
         warn("heavy-slot: --exclusive inside a heavy-slot command of the same pool; give the outer "
              "command --exclusive and run this one directly")
         return EX_USAGE
@@ -1233,7 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
             if not announced:
                 holders = "; ".join(h for h in (holder(p) for p in paths) if h)
                 gate, load = gate_state(max_load)
-                why = ("exclusive run" if args.exclusive or blocked == "exclusive"
+                why = ("exclusive run" if blocked == "exclusive"
                        else f"load {load:.2f} >= max_load {max_load:g}" if blocked == "load" and load is not None
                        else "no free slot")
                 warn(f"heavy-slot: {why}, waiting (holders: {holders or 'unknown'})")
@@ -1279,13 +1265,12 @@ def main(argv: list[str] | None = None) -> int:
     fd, path = slot_fds[0]
     waited = time.monotonic() - started
     if announced:
-        warn(f"heavy-slot: got {path.name if not args.exclusive else 'every slot'} after {waited:.0f} s")
+        warn(f"heavy-slot: got {path.name} after {waited:.0f} s")
     note(directory, "start", slot=path.name, waited_s=round(waited, 1), waited_by=rounded(waited_by),
          label=label, cmd=shown_command(command), exclusive=args.exclusive)
     try:
-        # One slot is SLOT_WIDTH CPUs wide; an exclusive run holds all of them.
-        return become(command, path.name, pool, fd, extra=[f for f, _ in parked if f != fd],
-                      width=not args.exclusive)
+        # One slot is SLOT_WIDTH CPUs wide, for an exclusive run too.
+        return become(command, path.name, pool, fd, extra=[f for f, _ in parked if f != fd], width=True)
     finally:
         release(parked)
 
