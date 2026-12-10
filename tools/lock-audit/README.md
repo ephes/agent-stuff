@@ -37,13 +37,13 @@ vendored tree does not); other directories are searched recursively, skipping `n
   system's path syntax) is local code and never sent. go.mod names no registry, so a module whose
   path `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` matches (Go's path-prefix glob rule) is counted as
   not checked and never sent. Go's own view is the boundary: a module Go fetches through
-  `proxy.golang.org` or checks against `sum.golang.org` has a public path already. When `GOPROXY`
-  does not start with `https://proxy.golang.org` and `GOSUMDB` is not `sum.golang.org` (a company
-  proxy with the checksum database off), no Go module is sent at all; all are counted as not
-  checked. With a `go` on `PATH` (Go 1.23+) the five variables come from `go env -json
+  `proxy.golang.org` has a public path already. When `GOPROXY` does not start with
+  `https://proxy.golang.org` (a company proxy, `direct`, `off`), no Go module is sent at all; all
+  are counted as not checked. With a `go` on `PATH` (Go 1.23+) the four variables come from `go env -json
   -changed=false` in the caller's directory with the local toolchain (no download); a failure or a
   missing variable is an error (exit 2). Without one they come from the environment, else the `go
-  env -w` file (`GOENV` or `~/Library/Application Support/go/env`), else Go's defaults; that file
+  env -w` file (`GOENV` or `~/Library/Application Support/go/env`; an empty value there counts),
+  else Go's defaults; that file
   existing but unreadable or not a regular file is an error.
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;

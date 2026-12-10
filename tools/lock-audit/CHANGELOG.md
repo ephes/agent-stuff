@@ -7,8 +7,7 @@
   checks the replacement, one by a local directory is never sent, a module that `GOPRIVATE`,
   `GONOPROXY` or `GONOSUMDB` matches (`go env -json -changed=false` when `go` 1.23+ is on PATH,
   its failure an error; else environment or `go env -w` file; Go's `path.Match` ported) is counted
-  as not checked, and so is every Go module when Go asks neither proxy.golang.org nor
-  sum.golang.org (`GOPROXY`, `GOSUMDB`).
+  as not checked, and so is every Go module when `GOPROXY` does not start with proxy.golang.org.
   The fix of a Go advisory is picked by SemVer precedence (pseudo-versions are pre-releases);
   the other comparison ignores a `v` prefix and build metadata. A malformed go.mod (also an
   invalid version) is an error (exit 2). An error of a

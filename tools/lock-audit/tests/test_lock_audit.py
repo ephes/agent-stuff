@@ -520,8 +520,7 @@ class GoModTest(Base):
         fake = self.tmp / "fakego"
         fake.write_text("#!/bin/sh\n[ \"$1 $2 $3 $GOTOOLCHAIN\" = \"env -json -changed=false local\" ] || exit 3\n"
                         "echo '{\"GOPRIVATE\": \"root.example\", \"GONOPROXY\": \"root.example\","
-                        " \"GONOSUMDB\": \"x\", \"GOPROXY\": \"https://proxy.golang.org,direct\","
-                        " \"GOSUMDB\": \"sum.golang.org\"}'\n")
+                        " \"GONOSUMDB\": \"x\", \"GOPROXY\": \"https://proxy.golang.org,direct\"}'\n")
         fake.chmod(0o755)
         self.assertEqual("root.example,root.example,x", lock_audit.go_private_patterns(str(fake)))
         for body in ("exit 1", "echo '{\"GOPRIVATE\": \"\", \"GONOPROXY\": \"\"}'", "echo '{}'"):
@@ -541,11 +540,14 @@ class GoModTest(Base):
         self.assertEqual(0, rc)
         self.assertEqual([], [q for b in self.osv.batches for q in b])
         self.assertIn("6 package(s) of a non-public or unknown registry not checked", json.loads(out)["notes"][0])
-        for proxy, sumdb in (("https://goproxy.corp.example", "sum.golang.org"), ("https://proxy.golang.org", "off"),
-                             ("https://proxy.golang.org/|direct", "off")):
-            self.assertTrue(lock_audit.go_public_origin(proxy, sumdb), (proxy, sumdb))
-        self.assertFalse(lock_audit.go_public_origin("direct", "off"))
-        self.assertFalse(lock_audit.go_public_origin("off", "sum.corp.example"))
+        for proxy in ("https://proxy.golang.org", "https://proxy.golang.org/|direct", "https://proxy.golang.org,direct"):
+            self.assertTrue(lock_audit.go_public_origin(proxy), proxy)
+        for proxy in ("https://goproxy.corp.example,https://proxy.golang.org", "direct", "off", ""):
+            self.assertFalse(lock_audit.go_public_origin(proxy), proxy)  # sum.golang.org may go via a mirror
+        envfile = self.tmp / "goenv"
+        envfile.write_bytes(b"GOPROXY=\nGOSUMDB=off\n")  # `go env -w GOPROXY= GOSUMDB=off`
+        with mock.patch.dict(os.environ, {"GOENV": str(envfile), "GOPROXY": ""}):
+            self.assertEqual("*", lock_audit.go_private_patterns())
 
     def test_unusable_env_file_without_go_is_an_error(self):
         envfile = self.tmp / "goenv"
