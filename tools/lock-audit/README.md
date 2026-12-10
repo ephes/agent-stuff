@@ -35,16 +35,19 @@ vendored tree does not); other directories are searched recursively, skipping `n
   replacement under its own path and version (a replace naming another version of `old` has no
   effect); a replacement by a local directory (`=> ../lib`, Go's directory rule for every
   system's path syntax) is local code and never sent. go.mod names no registry, so a module whose
-  path `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` matches (as Go reads them: the environment, else
-  the file `go env -w` writes, `GOENV` or `~/Library/Application Support/go/env`; Go's path-prefix
-  glob rule) is counted as not checked and never sent; every other module is public by its path.
+  path `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` matches (Go's path-prefix glob rule) is counted as
+  not checked and never sent; every other module is public by its path. With a `go` on `PATH` the
+  patterns come from `go env -json` (environment, `go env -w` file, `$GOROOT/go.env`; local
+  toolchain, no download; a failure is an error), without one from the environment, else the
+  `go env -w` file (`GOENV` or `~/Library/Application Support/go/env`).
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;
   OSV answers them like the bare form). The Go standard library and the `toolchain` line are not
-  checked: the line is only the lowest toolchain, not the one that builds. What Go's own go.mod
-  parser refuses (an unknown directive, a malformed `require` or `replace`, an invalid version or
-  one whose major does not fit the module path, an unclosed block, a bad quoted string) is an error
-  (exit 2); so is a non-ASCII module path. The `GOPRIVATE` matching is a port of Go's `path.Match`.
+  checked: the line is only the lowest toolchain, not the one that builds. An unknown directive, a
+  malformed `require` or `replace` (an invalid version or one whose major does not fit the module
+  path, a non-ASCII module path), an unclosed block or a bad quoted string is an error (exit 2), as
+  in Go; the arguments of the other directives (`go`, `toolchain`, `exclude`, `retract`, …) decide
+  nothing that is sent and are not checked. The `GOPRIVATE` matching is a port of Go's `path.Match`.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
