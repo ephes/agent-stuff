@@ -543,6 +543,7 @@ def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, 
     keys = sorted({(p.ecosystem, p.name, p.version) for p in pkgs})
     hits: dict[tuple[str, str, str], list[str]] = {}
     pending: list[tuple[tuple[str, str, str], str | None]] = [(k, None) for k in keys]
+    seen_tokens: set[tuple[tuple[str, str, str], str]] = set()
     while pending:
         block, pending = pending[:batch_size], pending[batch_size:]
         queries = []
@@ -561,7 +562,14 @@ def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, 
                     hits[key].append(v["id"])
             token = (res or {}).get("next_page_token")
             if token:
-                pending.append((key, token))
+                eco, name, version = key
+                if not isinstance(token, str):
+                    raise AuditError(f"OSV querybatch: invalid page token for {eco} {name} {version}")
+                page = (key, token)
+                if page in seen_tokens:
+                    raise AuditError(f"OSV querybatch: repeated page token for {eco} {name} {version}")
+                seen_tokens.add(page)
+                pending.append(page)
     return {p: hits[(p.ecosystem, p.name, p.version)] for p in pkgs if (p.ecosystem, p.name, p.version) in hits}
 
 

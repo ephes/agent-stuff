@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A repeated OSV page token for the same package version now ends the audit with exit 2
+  and an error identifying the package.
+
 - `go.mod` (scout L 1210, bundle 10): `require` lines and blocks are checked as ecosystem `Go`,
   group `main` or `indirect`, versions canonicalized as Go does. A `replace` by another module
   checks the replacement, one by a local directory is never sent. go.mod names no registry, so Go
