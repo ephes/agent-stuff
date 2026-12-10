@@ -74,18 +74,6 @@ class LiveError(Exception):
     """No live reading; the message says why and never carries account data."""
 
 
-class _Terminated(BaseException):
-    """SIGTERM or SIGHUP arrived while the live probe ran (see ``_cleanup_on_termination``)."""
-
-    def __init__(self, signum):
-        super().__init__(signum)
-        self.signum = signum
-
-
-def _raise_terminated(signum, frame):
-    raise _Terminated(signum)
-
-
 def codex_home(env=None) -> Path:
     env = os.environ if env is None else env
     return Path(env.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
@@ -255,10 +243,12 @@ def live_reading(home: Path, env=None, now: datetime | None = None,
         raise LiveError(f"codex CLI not found; set {BIN_ENV} or put codex on PATH")
     if not (os.path.isfile(executable) and os.access(executable, os.X_OK)):
         raise LiveError("codex app-server did not start: not an executable file")
+    # Absolute: the shell below must not read a path such as `-x/codex` as an option.
+    executable = os.path.abspath(executable)
     child_env = {key: env[key] for key in LIVE_ALLOWED_VARS if key in env}
     child_env["CODEX_HOME"] = str(home)
-    with _cleanup_on_termination():
-        reply = _ask(executable, child_env, time.monotonic() + timeout, timeout)
+    with _Termination() as termination:
+        reply = _ask(executable, child_env, time.monotonic() + timeout, timeout, termination)
     if "result" not in reply:
         error = reply.get("error")
         detail = error.get("message") if isinstance(error, dict) else None
@@ -267,28 +257,46 @@ def live_reading(home: Path, env=None, now: datetime | None = None,
     return now, windows_from_live(reply["result"], now)
 
 
-class _cleanup_on_termination:
-    """While the probe runs, SIGTERM and SIGHUP (left at their default) raise, so the probe's
-    ``finally`` kills the Codex group; afterwards the signal is delivered again with its default
-    action. A caller's own handlers stay as they are."""
+class _Termination:
+    """While the probe runs, SIGTERM and SIGHUP (left at their default) are held: the handler
+    notes the signal and kills the Codex group if one was started (``started`` kills it at once
+    when the signal came first). After the cleanup the default action is restored and the signal
+    delivered again, so the guard still ends by it. A caller's own handlers stay as they are."""
 
     def __enter__(self):
-        self.saved = {}
+        self.saved, self.signum, self.pid = {}, None, None
         if threading.current_thread() is threading.main_thread():
             for signum in (signal.SIGTERM, signal.SIGHUP):
                 if signal.getsignal(signum) == signal.SIG_DFL:
-                    self.saved[signum] = signal.signal(signum, _raise_terminated)
+                    self.saved[signum] = signal.signal(signum, self._handle)
         return self
+
+    def _handle(self, signum, frame):
+        if self.signum is None:
+            self.signum = signum
+        self.kill()
+
+    def started(self, pid: int):
+        self.pid = pid
+        if self.signum is not None:
+            self.kill()
+
+    def kill(self):
+        if self.pid is not None:
+            try:
+                os.killpg(self.pid, signal.SIGKILL)
+            except OSError:
+                pass
 
     def __exit__(self, kind, exc, tb):
         for signum, handler in self.saved.items():
             signal.signal(signum, handler)
-        if isinstance(exc, _Terminated):
-            os.kill(os.getpid(), exc.signum)
+        if self.signum is not None:
+            os.kill(os.getpid(), self.signum)
         return False
 
 
-def _ask(executable: str, child_env: dict, deadline: float, timeout: float) -> dict:
+def _ask(executable: str, child_env: dict, deadline: float, timeout: float, termination: _Termination) -> dict:
     """The reply to ``account/rateLimits/read``. The CLI runs in its own process group, killed
     after the reply or at the deadline (``codex`` is usually a launcher whose native child shares
     its pipes). It is started through ``/bin/sh -c 'exec ...'`` so that ``Popen`` returns at once:
@@ -308,6 +316,7 @@ def _ask(executable: str, child_env: dict, deadline: float, timeout: float) -> d
     except (OSError, ValueError) as exc:
         detail = getattr(exc, "strerror", None) or exc.__class__.__name__
         raise LiveError(f"codex app-server did not start: {detail}") from None
+    termination.started(proc.pid)
     reply = None
     try:
         # stdin stays open until the reply: app-server exits on EOF before answering.
@@ -323,10 +332,8 @@ def _ask(executable: str, child_env: dict, deadline: float, timeout: float) -> d
         reply = None
     finally:
         # The group before the wait: the unreaped leader keeps its group id from being reused.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        termination.kill()
+        termination.pid = None  # a later signal must not reach a reused group id
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:

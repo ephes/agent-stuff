@@ -21,8 +21,8 @@ at most those 10 seconds and leaves no process behind. It is started through
 `/bin/sh -c 'exec ...'`, so an `exec` that macOS Gatekeeper holds for a
 dialog (a quarantined binary) waits inside the child, where the deadline
 reaches it. A SIGTERM or SIGHUP to the guard during the probe (left at their
-default by the caller) kills the group first and then ends the guard as
-before. The reading counts from the moment the reply arrives.
+default by the caller) kills the group at once and then ends the guard by
+that signal, as before. The reading counts from the moment the reply arrives.
 
 When the live reading fails (no `codex` binary, a start error, a refusal such
 as "not logged in", no usable windows, no reply in time) the guard falls back
