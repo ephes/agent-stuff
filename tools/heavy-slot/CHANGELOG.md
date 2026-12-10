@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Honest queue and wait reasons (scout J 1210, bundle 6). A waiter stopped with `kill -STOP` or
+  Ctrl-Z (`ps` state `T`, first letter only) no longer counts as waiting: `--status` lists it on a
+  `stopped …` line, `--status --json` has `stopped` and `stopped_waiters`, and `waiting`/`waiters`
+  leave it out (it counts again once continued). The `start` and `gave_up` lines of the admission
+  log carry `waited_by`, the wait in seconds per reason (`load`, `slots`, `exclusive`), and
+  `--stats` sums it up per day (`waited_by_s`; a last text column in minutes, `unknown` for older
+  lines).
 - Status counts the holders above a lowered count separately (scout E 1209, bundle 10:
   `se-c4-heavyslot` saw more held than configured slots): `--status` prints a `held_above <n>` line
   while such slots are held, `--status --json` has `held_above` (a part of `held`, 0 once they have

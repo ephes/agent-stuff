@@ -55,6 +55,8 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "USAGE_PROVIDERS": ("claude", "str"),  # comma list; empty: every provider
     "LOAD_THRESHOLD": ("", "float"),  # default: 2.5 x CPU count
     "LOAD_SUSTAIN_MIN": ("30", "float"),
+    # Work-app mode: minutes a heavy-slot waiter may stay stopped (kill -STOP, Ctrl-Z) before `waiter-stopped`.
+    "STOPPED_WAITER_MIN": ("60", "float"),
     "SWAP_THRESHOLD_GB": ("16", "float"),
     "SWAP_SUSTAIN_MIN": ("15", "float"),
     "ESCALATE_MIN": ("15", "float"),
@@ -399,6 +401,8 @@ class Finding:
 class CheckResult:
     findings: list[Finding] = field(default_factory=list)
     info: list[str] = field(default_factory=list)
+    # Work-app mode: this cycle's `heavy-slot --status --json` (read once: findings and heartbeat).
+    slots: dict = field(default_factory=dict)
 
     def add(self, key: str, kind: str, detail: str) -> None:
         self.findings.append(Finding(key, kind, detail))
@@ -752,17 +756,51 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     return True
 
 
-def capacity_note(cfg: Config) -> str:
-    """``load1=… cores=… slots=… held=… held_above=… waiting=… max_load=…`` of this host for the work app's host
-    placement. Best effort: without a readable heavy-slot status only the load and the core count."""
+def heavy_slot_status(cfg: Config) -> dict:
+    """``heavy-slot --status --json`` of this host; empty when it cannot be read."""
     try:
         r = subprocess.run([cfg.s("PYTHON_BIN"), cfg.s("HEAVY_SLOT_BIN"), "--status", "--json"],
                            capture_output=True, text=True, timeout=30)
         snap = json.loads(r.stdout) if r.returncode == 0 else {}
     except (OSError, subprocess.SubprocessError, ValueError):
         snap = {}
-    if not isinstance(snap, dict):
-        snap = {}
+    return snap if isinstance(snap, dict) else {}
+
+
+STOPPED_PID = re.compile(r"pid (\d+) ")
+
+
+def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
+    """``waiter-stopped`` for each heavy-slot waiter that has been stopped (``stopped_waiters`` of the
+    status, ps state T) for STOPPED_WAITER_MIN. A stopped waiter takes nothing, but its run makes no
+    progress either. Since when it is stopped is this watchdog's own observation (state
+    ``stopped_waiters``: waiter line -> first cycle that saw it stopped); an unreadable status keeps
+    what is known, like a failed swap read."""
+    known = state.get("stopped_waiters")
+    known = known if isinstance(known, dict) else {}
+    lines = res.slots.get("stopped_waiters")
+    if isinstance(lines, list):
+        seen = {line: known.get(line, now) for line in lines if isinstance(line, str)}
+        state["stopped_waiters"] = seen
+    else:  # no status (or one from before the field): a failed read is no recovery
+        seen = known
+    if seen:
+        res.info.append(f"heavy-slot waiters stopped {len(seen)}")
+    for line, since in seen.items():
+        if not isinstance(since, (int, float)) or now - since < cfg.f("STOPPED_WAITER_MIN") * 60:
+            continue
+        match = STOPPED_PID.match(line)
+        res.add(f"stopped-waiter:{match.group(1) if match else line[:40]}", "waiter-stopped",
+                f"heavy-slot waiter stopped (ps state T) for {minutes(now - since)}: {line}; it holds"
+                " no slot but its run cannot go on: `kill -CONT` or end it")
+
+
+def capacity_note(cfg: Config, snap: dict | None = None) -> str:
+    """``load1=… cores=… slots=… held=… held_above=… waiting=… stopped=… max_load=…`` of this host for the
+    work app's host placement, from ``snap`` (``heavy_slot_status``; read here when None). Best effort:
+    without a readable heavy-slot status only the load and the core count."""
+    if snap is None:
+        snap = heavy_slot_status(cfg)
     load = snap.get("load1")
     if not isinstance(load, (int, float)):
         try:
@@ -773,7 +811,8 @@ def capacity_note(cfg: Config) -> str:
     parts = [f"load1={load:.2f}", f"cores={cores}"]
     # ``held`` is every real holder; ``held_above`` (heavy-slot since 2026-12-09, missing in an older status)
     # is the part of it above a lowered count, so held > slots reads as a lowered count, not a fault.
-    parts += [f"{key}={snap[key]}" for key in ("slots", "held", "held_above", "waiting")
+    # ``waiting`` leaves stopped waiters out, ``stopped`` counts them (heavy-slot since 2026-12-10).
+    parts += [f"{key}={snap[key]}" for key in ("slots", "held", "held_above", "waiting", "stopped")
               if isinstance(snap.get(key), int) and not isinstance(snap.get(key), bool)]
     if isinstance(snap.get("max_load"), (int, float)):
         parts.append(f"max_load={snap['max_load']:g}")
@@ -783,7 +822,7 @@ def capacity_note(cfg: Config) -> str:
 def report_alive(cfg: Config, res: CheckResult, now: float) -> None:
     """Workapp mode: this watchdog's own heartbeat with the host's capacity (best effort; a failure is
     logged)."""
-    note = f"findings {len(res.findings)} {capacity_note(cfg)}".strip()
+    note = f"findings {len(res.findings)} {capacity_note(cfg, res.slots)}".strip()
     rc, out = run_quiet([cfg.s("WORK_BIN"), "heartbeat", f"watchdog-{cfg.host}", "--note", note], 60)
     if rc != 0:
         log_line(cfg, "watchdog.log", f"own heartbeat failed rc={rc} {out}", now)
@@ -796,6 +835,8 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         check_usage(cfg, res)
         check_load(cfg, now, state, res)
         check_swap(cfg, now, state, res)
+        res.slots = heavy_slot_status(cfg)
+        check_stopped_waiters(cfg, now, state, res)
         if not report:
             res.findings = []
         return res

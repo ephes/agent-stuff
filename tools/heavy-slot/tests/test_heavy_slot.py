@@ -984,7 +984,7 @@ class CapacityTest(Fixture):
             mock.patch.object(hs, "try_acquire", side_effect=exclusive_starts_right_after),
         ):
             mine = []
-            self.assertFalse(hs.take(hs.slot_paths(self.dir, 2), self.dir, False, 0, mine))
+            self.assertEqual(hs.take(hs.slot_paths(self.dir, 2), self.dir, False, 0, mine), "exclusive")
         self.assertEqual(mine, [])
         self.assertFalse(hs.is_held(self.dir / "slot-0.lock"))
 
@@ -1065,6 +1065,67 @@ class CapacityTest(Fixture):
             self.assertEqual(hs.waiters(self.dir), [])
         self.assertEqual(run.call_args.args[0], ["ps", "-o", "pid=,stat=", "-p", str(me)])
         self.assertFalse((self.dir / hs.WAITING / f"{me}-1.wait").exists())
+
+    def test_stopped_waiter_is_listed_apart(self):
+        self.hold()
+        waiter = self.start("--label", "suite of x", "--max-wait", "30", "--", "true")
+        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir)) == 1))
+        os.kill(waiter.pid, signal.SIGSTOP)
+        self.addCleanup(self.kill_quietly, waiter.pid)
+        self.assertTrue(self.wait_for(lambda: hs.queue(self.dir)[1] != []))
+        snap = json.loads(self.finish(self.start("--status", "--json"))[1])
+        self.assertEqual((snap["waiting"], snap["stopped"], snap["waiters"]), (0, 1, []))
+        self.assertTrue(snap["stopped_waiters"][0].endswith(": suite of x"), snap)
+        _, rest, _ = self.status_of(self.start("--status"))
+        self.assertRegex(rest, r"\nstopped\tpid \d+ since [0-9:]+: suite of x\n$")
+        self.assertNotIn("waiting\t", rest)
+        os.kill(waiter.pid, signal.SIGCONT)
+        self.assertTrue(self.wait_for(lambda: hs.queue(self.dir)[1] == [] and len(hs.waiters(self.dir)) == 1))
+        snap = json.loads(self.finish(self.start("--status", "--json"))[1])
+        self.assertEqual((snap["waiting"], snap["stopped"]), (1, 0))
+
+    def test_only_the_first_letter_of_the_ps_state_counts(self):
+        (self.dir / hs.WAITING).mkdir(parents=True)
+        me = os.getpid()
+        (self.dir / hs.WAITING / f"{me}-1.wait").write_text("pid x since 00:00:00: me\n")
+        for state, expected in (("T", ([], ["pid x since 00:00:00: me"])), ("TN+", ([], ["pid x since 00:00:00: me"])),
+                                ("S+", (["pid x since 00:00:00: me"], [])), ("t", (["pid x since 00:00:00: me"], []))):
+            with self.subTest(state):
+                ps = subprocess.CompletedProcess([], 0, stdout=f"  {me} {state}\n", stderr="")
+                with mock.patch.object(hs.subprocess, "run", return_value=ps):
+                    self.assertEqual(hs.queue(self.dir), expected)
+        # the waiting message leaves the ps probe out
+        with mock.patch.object(hs.subprocess, "run") as run:
+            self.assertEqual(hs.waiters(self.dir, check_states=False), ["pid x since 00:00:00: me"])
+        run.assert_not_called()
+
+    def test_take_says_what_holds_the_caller_back(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        paths = hs.slot_paths(self.dir, 2)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.hold("slot-0.lock")
+            self.hold("slot-1.lock")
+            self.assertEqual(hs.take(paths, self.dir, False, 0, []), "slots")
+            mine = []
+            self.assertEqual(hs.take(paths, self.dir, True, 0, mine), "slots")  # has the exclusive lock, waits
+            hs.release(mine)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(hs, "load1", return_value=50.0):
+            fresh = self.tmp / "other"
+            fresh.mkdir()
+            fd = os.open(fresh / "slot-1.lock", os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.addCleanup(os.close, fd)
+            self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 10, []), "load")
+            mine = []
+            self.assertIsNone(hs.take(hs.slot_paths(fresh, 2), fresh, False, 100, mine))
+            self.assertEqual(len(mine), 1)
+            hs.release(mine)
+            ex = os.open(fresh / hs.EXCLUSIVE, os.O_RDWR | os.O_CREAT, 0o644)
+            fcntl.flock(ex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.addCleanup(os.close, ex)
+            self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 100, []), "exclusive")
+            self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, True, 100, []), "exclusive")
 
     def test_waiters_count_when_ps_is_unavailable(self):
         entry = (self.dir / hs.WAITING / f"{os.getpid()}-1.wait")
@@ -1575,6 +1636,11 @@ class LogTest(Fixture):
         self.assertIn("(heavy-slot -- timeout SECONDS COMMAND)", hint)
         [record] = self.records()
         self.assertGreaterEqual(record["waited_s"], 0.4)
+        # the wait counts for the reason that held it back: the only slot was taken
+        self.assertEqual(sorted(record["waited_by"]), ["exclusive", "load", "slots"])
+        self.assertGreaterEqual(record["waited_by"]["slots"], 0.3)
+        self.assertEqual((record["waited_by"]["load"], record["waited_by"]["exclusive"]), (0, 0))
+        self.assertLessEqual(sum(record["waited_by"].values()), record["waited_s"] + 0.1)
 
     @macos_log
     def test_two_admissions_after_a_wait_write_two_lines(self):
@@ -1597,7 +1663,19 @@ class LogTest(Fixture):
         [record] = self.records()
         self.assertEqual((record["event"], record["cmd"], record["label"]), ("gave_up", "echo ran", "echo"))
         self.assertGreaterEqual(record["waited_s"], 0.3)
+        self.assertGreaterEqual(record["waited_by"]["slots"], 0.2)
+        self.assertEqual(record["waited_by"]["load"], 0)
         self.assertNotIn("slot", record)
+
+    @macos_log
+    def test_wait_for_the_load_gate_is_logged_as_load(self):
+        self.env["HEAVY_SLOTS"] = "2"
+        self.hold("slot-0.lock")
+        rc, _, _ = self.finish(self.start("--max-load", "0.000001", "--max-wait", "0.3", "--", "true"))
+        self.assertEqual(rc, hs.EX_TEMPFAIL)
+        [record] = self.records()
+        self.assertGreaterEqual(record["waited_by"]["load"], 0.2)
+        self.assertEqual((record["waited_by"]["slots"], record["waited_by"]["exclusive"]), (0, 0))
 
     @macos_log
     def test_exclusive_admission_is_marked(self):
@@ -2124,8 +2202,11 @@ class LogTest(Fixture):
 
     def test_stats_sums_up_each_day(self):
         ws = "/Users/x/workspaces/ws-demo/repo"
-        self.write_day(0, {"event": "start", "run": "a", "waited_s": 10}, {"event": "start", "run": "a", "waited_s": 30},
-                       {"event": "start", "run": "", "cwd": ws, "waited_s": 20.26}, {"event": "gave_up", "waited_s": 7200},
+        self.write_day(0, {"event": "start", "run": "a", "waited_s": 10,
+                           "waited_by": {"load": 6, "slots": 4, "exclusive": 0}},
+                       {"event": "start", "run": "a", "waited_s": 30},
+                       {"event": "start", "run": "", "cwd": ws, "waited_s": 20.26},
+                       {"event": "gave_up", "waited_s": 7200, "waited_by": {"slots": 3600, "exclusive": 3600, "x": 9}},
                        "not json", "[1]", '{"event": "start", "waited_s": 1e999}', {"event": "other"},
                        "[" * 100000,
                        # ended today: an hour and 50 minutes for a, half an hour for ws-demo, one without a time
@@ -2139,16 +2220,19 @@ class LogTest(Fixture):
         self.assertEqual((rc, err), (0, ""))
         # median and longest wait: of the admissions (0, 10, 20.26, 30 -> 15.13); waited_h: with the give-up
         self.assertEqual(out.splitlines(), [
-            "day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\theld_h\tmost admissions\tmost slot time",
+            "day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\theld_h\tmost admissions\tmost slot time\t"
+            "waited by reason",
             f"{self.day()}\t4\t1\t15\t30\t2.0\t2.3\ta 2, unknown 1, ws-demo 1\t"
-            "a 1.8 h, ws-demo 0.5 h, unknown 0.0 h",
-            f"{self.day(1)}\t2\t0\t10\t20\t0.0\t0.0\tb 2\t"])
+            "a 1.8 h, ws-demo 0.5 h, unknown 0.0 h\tload 0.1 min, slots 60.1 min, exclusive 60.0 min, unknown 0.8 min",
+            f"{self.day(1)}\t2\t0\t10\t20\t0.0\t0.0\tb 2\t\tunknown 0.3 min"])
         rc, out, err = self.finish(self.start("--stats", "2", "--json"))
         self.assertEqual((rc, err), (0, ""))
         report = json.loads(out)
         self.assertEqual(report["host"], hs.socket.gethostname().split(".")[0])
         self.assertEqual(report["days"][0], {"day": self.day(), "runs": 4, "gave_up": 1, "wait_median_s": 15.1,
                                              "wait_max_s": 30.0, "waited_s": 7260.3,
+                                             "waited_by_s": {"load": 6.0, "slots": 3604.0, "exclusive": 3600.0,
+                                                             "unknown": 50.3},
                                              "by_run": {"a": 2, "ws-demo": 1, "unknown": 1},
                                              "ended": 4, "held_s": 8400.0,
                                              "held_by_run": {"a": 6600.0, "ws-demo": 1800.0, "unknown": 0.0}})
@@ -2162,7 +2246,7 @@ class LogTest(Fixture):
         rc, out, _ = self.finish(self.start("--stats"))
         self.assertEqual(rc, 0)
         [row] = out.splitlines()[1:]
-        self.assertTrue(row.endswith("\tr0 1, r1 1, r2 1, r3 1, r4 1, +2 more\t"), row)
+        self.assertTrue(row.endswith("\tr0 1, r1 1, r2 1, r3 1, r4 1, +2 more\t\t-"), row)
         self.assertEqual(hs.top_five({f"r{k}": 3600.0 * k for k in range(7)}, lambda held: f"{held / 3600:.0f} h"),
                          "r6 6 h, r5 5 h, r4 4 h, r3 3 h, r2 2 h, +2 more")
 

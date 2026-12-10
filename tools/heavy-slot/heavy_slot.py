@@ -58,6 +58,7 @@ LOG_WRITER_LIMIT = 10  # seconds a detached process of the log may take for writ
 GROUP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
 ACL_TYPE_EXTENDED = 0x100  # macOS <sys/acl.h>
 DEFAULT_STATS_DAYS = 7
+WAIT_REASONS = ("load", "slots", "exclusive")  # what keeps a caller waiting (``take``)
 MAX_STATS_DAYS = 366
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 CONFIG_MAX = 1 << 16  # bytes of a config file read at most
@@ -426,34 +427,43 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def zombies(pids: list[int]) -> set[int]:
-    """The pids among ``pids`` that have exited but are not reaped yet (``ps`` state Z); empty when ``ps``
-    cannot tell."""
+def process_states(pids: list[int]) -> dict[int, str]:
+    """The ``ps`` state of each pid in ``pids`` that ``ps`` lists, as its first letter only (the rest of the
+    field differs between platforms): ``Z`` exited but not reaped yet, ``T`` stopped (``kill -STOP``,
+    Ctrl-Z). Empty when ``ps`` cannot tell."""
     if not pids:
-        return set()
+        return {}
     try:
         out = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids))],
                              capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
-        return set()
-    found = set()
+        return {}
+    found = {}
     for line in out.splitlines():
         fields = line.split()
-        if len(fields) >= 2 and fields[0].isdigit() and fields[1].startswith("Z"):
-            found.add(int(fields[0]))
+        if len(fields) >= 2 and fields[0].isdigit():
+            found[int(fields[0])] = fields[1][0]
     return found
 
 
-def waiters(directory: Path, check_zombies: bool = True) -> list[str]:
-    """Holder lines of live waiters (entry ``<pid>-<ns>.wait``); entries whose process is gone are removed.
+def waiters(directory: Path, check_states: bool = True) -> list[str]:
+    """Holder lines of the callers that wait (``queue``) and are not stopped."""
+    return queue(directory, check_states)[0]
+
+
+def queue(directory: Path, check_states: bool = True) -> tuple[list[str], list[str]]:
+    """Holder lines of live waiters (entry ``<pid>-<ns>.wait``), as (waiting, stopped); entries whose
+    process is gone are removed. A stopped waiter (``ps`` state ``T``) is listed apart: it keeps its
+    entry but takes no slot while it is stopped, so counting it as waiting would overstate the demand.
     A waiter holds no descriptor for its entry, so the registry can never cost a caller its admission.
-    ``check_zombies=False`` leaves out the ``ps`` probe for waiters that exited but are not reaped yet
-    (the waiting message: nothing slow belongs on the retry path)."""
-    lines = []
+    ``check_states=False`` leaves out the ``ps`` probe (the waiting message: nothing slow belongs on the
+    retry path): waiters that exited but are not reaped yet then count as waiting, stopped ones too."""
+    waiting: list[str] = []
+    stopped: list[str] = []
     try:
         entries = sorted((directory / WAITING).glob("*.wait"))
     except OSError:
-        return lines
+        return waiting, stopped
     live = []
     for path in entries:
         head = path.name.split("-", 1)[0]
@@ -467,10 +477,10 @@ def waiters(directory: Path, check_zombies: bool = True) -> list[str]:
                 path.unlink()
             except OSError:
                 pass
-    dead = zombies([pid for pid, _ in live]) if check_zombies else set()
+    states = process_states([pid for pid, _ in live]) if check_states else {}
     for pid, path in live:
         try:
-            if pid in dead:  # exited, not reaped yet: no longer waiting
+            if states.get(pid) == "Z":  # exited, not reaped yet: no longer waiting
                 path.unlink()
                 continue
             fd = open_slot(path, os.O_RDONLY)
@@ -478,12 +488,12 @@ def waiters(directory: Path, check_zombies: bool = True) -> list[str]:
             continue
         try:
             with open(fd, encoding="utf-8", errors="replace", closefd=False) as stream:
-                lines.append(single_line(stream.read(200)))
+                (stopped if states.get(pid) == "T" else waiting).append(single_line(stream.read(200)))
         except OSError:
             pass
         finally:
             os.close(fd)
-    return lines
+    return waiting, stopped
 
 
 def register_waiter(directory: Path, label: str) -> Path | None:
@@ -539,7 +549,7 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
         exclusive = slot_state(directory / EXCLUSIVE, read_holder=True)
     except OSError:
         exclusive = (False, "")
-    waiting = waiters(directory)
+    waiting, stopped = queue(directory)
     return {
         "host": socket.gethostname().split(".")[0],
         "cores": cores(),
@@ -551,9 +561,12 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
         # Of ``held``: slots above the count (left from a larger one) that a command or an exclusive run holds.
         "held_above": sum(s["state"] == "held" and s.get("above", False) for s in slots),
         "waiting": len(waiting),
+        # Waiters stopped by a signal (``ps`` state T): not part of ``waiting``, they take nothing until resumed.
+        "stopped": len(stopped),
         "exclusive": exclusive[1] if exclusive[0] else None,
         "slot_states": slots,
         "waiters": waiting,
+        "stopped_waiters": stopped,
     }
 
 
@@ -573,6 +586,8 @@ def status(directory: Path, paths: list[Path], max_load: float, as_json: bool = 
         print(f"exclusive\theld\t{snap['exclusive']}")
     for line in snap["waiters"]:
         print(f"waiting\t{line}")
+    for line in snap["stopped_waiters"]:
+        print(f"stopped\t{line}")
     return 0
 
 
@@ -886,7 +901,8 @@ def day_records(path: Path) -> list[dict] | None:
 
 def summary(directory: Path, days: int) -> list[dict]:
     """Per day with a readable log file (newest first): admissions, give-ups, the median and the longest
-    wait of the admissions, all waiting of the day (give-ups included), admissions per run, and of the
+    wait of the admissions, all waiting of the day (give-ups included) in all and per reason
+    (WAIT_REASONS, and ``unknown`` for lines that do not split their wait up), admissions per run, and of the
     commands that ended that day their number and the time between admission and end, in all and per
     run."""
     out = []
@@ -902,6 +918,14 @@ def summary(directory: Path, days: int) -> list[dict]:
         by_run = {}
         for record in admitted:
             by_run[who(record)] = by_run.get(who(record), 0) + 1
+        by_reason = dict.fromkeys(WAIT_REASONS + ("unknown",), 0.0)
+        for record in admitted + [record for record in records if record.get("event") == "gave_up"]:
+            parts = record.get("waited_by")
+            if isinstance(parts, dict) and parts:  # lines from before 2026-12-10 have none
+                for name in WAIT_REASONS:
+                    by_reason[name] += seconds(parts.get(name))
+            else:
+                by_reason["unknown"] += seconds(record.get("waited_s"))
         ended = [record for record in records if record.get("event") == "end"]
         held = {}
         for record in ended:
@@ -909,7 +933,9 @@ def summary(directory: Path, days: int) -> list[dict]:
         out.append({"day": day, "runs": len(waits), "gave_up": len(lost),
                     "wait_median_s": round(statistics.median(waits), 1) if waits else 0.0,
                     "wait_max_s": round(waits[-1], 1) if waits else 0.0,
-                    "waited_s": round(sum(waits) + sum(lost), 1), "by_run": by_run,
+                    "waited_s": round(sum(waits) + sum(lost), 1),
+                    "waited_by_s": {name: round(value, 1) for name, value in by_reason.items()},
+                    "by_run": by_run,
                     "ended": len(ended), "held_s": round(sum(held.values()), 1),
                     "held_by_run": {name: round(value, 1) for name, value in held.items()}})
     return out
@@ -928,12 +954,14 @@ def stats(directory: Path, days: int, as_json: bool = False) -> int:
     if as_json:
         print(json.dumps({"host": socket.gethostname().split(".")[0], "days": rows}, sort_keys=True))
         return 0
-    print("day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\theld_h\tmost admissions\tmost slot time")
+    print("day\truns\tgave_up\twait_median_s\twait_max_s\twaited_h\theld_h\tmost admissions\tmost slot time\t"
+          "waited by reason")
     for row in rows:
+        reasons = ", ".join(f"{name} {value / 60:.1f} min" for name, value in row["waited_by_s"].items() if value)
         print(f"{row['day']}\t{row['runs']}\t{row['gave_up']}\t{row['wait_median_s']:.0f}\t"
               f"{row['wait_max_s']:.0f}\t{row['waited_s'] / 3600:.1f}\t{row['held_s'] / 3600:.1f}\t"
               f"{top_five(row['by_run'], str)}\t"
-              f"{top_five(row['held_by_run'], lambda held: f'{held / 3600:.1f} h')}")
+              f"{top_five(row['held_by_run'], lambda held: f'{held / 3600:.1f} h')}\t{reasons or '-'}")
     return 0
 
 
@@ -1042,19 +1070,27 @@ def draining(directory: Path) -> bool:
         return False
 
 
+def rounded(waited_by: dict[str, float]) -> dict[str, float]:
+    """The seconds per reason of a log line, to a tenth."""
+    return {name: round(value, 1) for name, value in waited_by.items()}
+
+
 def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
-         mine: list[tuple[int, Path]]) -> bool:
+         mine: list[tuple[int, Path]]) -> str | None:
     """One acquisition attempt. Adds what it locked to ``mine`` (for --exclusive the exclusive lock
-    first, then the slots one by one, kept while waiting for the rest). True once done. Raises OSError
-    when the pool cannot be used (the caller runs unguarded)."""
+    first, then the slots one by one, kept while waiting for the rest). None once done, else what
+    holds the caller back (WAIT_REASONS): ``exclusive`` (another exclusive run drains or holds the
+    pool), ``load`` (the load gate is closed and the pool busy) or ``slots`` (no free slot; for an
+    exclusive caller: slots it still waits for). Raises OSError when the pool cannot be used (the
+    caller runs unguarded)."""
 
     if not exclusive:
         if draining(directory):
-            return False  # an exclusive run drains or holds the pool: freed slots are its
+            return "exclusive"  # an exclusive run drains or holds the pool: freed slots are its
         candidates = paths
         if gate_state(max_load)[0] == "closed":
             if any_held(paths + above(directory, len(paths))):
-                return False  # above max_load only an idle pool admits (else the queue could starve)
+                return "load"  # above max_load only an idle pool admits (else the queue could starve)
             # One admission at a time while the gate is closed: everyone competes for the same slot,
             # the first usable one, so two callers that both saw an idle pool cannot both start.
             candidates = []
@@ -1068,14 +1104,15 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
         got = try_acquire(candidates or paths)
         if got and draining(directory):
             os.close(got[0])  # an exclusive run began draining meanwhile: the slot is its
-            return False
-        if got:
-            mine.append(got)
-        return bool(got)
+            return "exclusive"
+        if not got:
+            return "slots"
+        mine.append(got)
+        return None
     if not mine:
         got = try_acquire([directory / EXCLUSIVE])
         if not got:
-            return False
+            return "exclusive"
         mine.append(got)
     # Every slot of the count, and every slot above it that is left from a larger count (``above``).
     needed = paths + above(directory, len(paths))
@@ -1086,7 +1123,7 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
             if got:
                 mine.append(got)
                 taken.add(path)
-    return all(path in taken for path in needed)
+    return None if all(path in taken for path in needed) else "slots"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1138,6 +1175,11 @@ def main(argv: list[str] | None = None) -> int:
     # Use the full budget if dividing a tiny positive wait rounds down to zero.
     interval = min(POLL, max_wait / 4 or max_wait) if max_wait else POLL
     started = time.monotonic()
+    # Seconds of waiting per reason (WAIT_REASONS): the time from one attempt to the next counts for
+    # the reason the earlier one gave. In the start and gave_up lines of the log.
+    waited_by = dict.fromkeys(WAIT_REASONS, 0.0)
+    reason = None
+    attempted = started
     announced = False
     waiter = None
     mine: list[tuple[int, Path]] = []
@@ -1147,19 +1189,27 @@ def main(argv: list[str] | None = None) -> int:
     try:
         while True:
             try:
-                done = take(paths, directory, args.exclusive, max_load, mine)
+                blocked = take(paths, directory, args.exclusive, max_load, mine)
             except OSError as exc:
                 release(mine)
-                waited = time.monotonic() - started
+                now = time.monotonic()
+                if reason is not None:
+                    waited_by[reason] += now - attempted
+                waited = now - started
                 if max_wait and waited > max_wait:
                     warn(f"heavy-slot: no slot after {waited:.0f} s; not run: {label}")
-                    note(directory, "gave_up", waited_s=round(waited, 1), label=label,
-                         cmd=shown_command(command), exclusive=args.exclusive)
+                    note(directory, "gave_up", waited_s=round(waited, 1), waited_by=rounded(waited_by),
+                         label=label, cmd=shown_command(command), exclusive=args.exclusive)
                     return EX_TEMPFAIL
                 unregister_waiter(waiter)  # the command replaces this process: no waiter entry may stay
                 waiter = None
                 return unguarded(command, f"cannot use {directory}: {exc}")
-            waited = time.monotonic() - started
+            now = time.monotonic()
+            if reason is not None:
+                waited_by[reason] += now - attempted
+            attempted, reason = now, blocked
+            waited = now - started
+            done = blocked is None
             if done and max_wait and waited > max_wait:
                 release(mine)  # acquired, but only after the deadline: too late
                 done = False
@@ -1168,17 +1218,17 @@ def main(argv: list[str] | None = None) -> int:
             if max_wait and waited >= max_wait:
                 release(mine)
                 warn(f"heavy-slot: no free slot after {waited:.0f} s; not run: {label}")
-                note(directory, "gave_up", waited_s=round(waited, 1), label=label,
-                     cmd=shown_command(command), exclusive=args.exclusive)
+                note(directory, "gave_up", waited_s=round(waited, 1), waited_by=rounded(waited_by),
+                     label=label, cmd=shown_command(command), exclusive=args.exclusive)
                 return EX_TEMPFAIL
             if not announced:
                 holders = "; ".join(h for h in (holder(p) for p in paths) if h)
                 gate, load = gate_state(max_load)
-                why = ("exclusive run" if args.exclusive or draining(directory)
-                       else f"load {load:.2f} >= max_load {max_load:g}" if gate == "closed" and load is not None
+                why = ("exclusive run" if args.exclusive or blocked == "exclusive"
+                       else f"load {load:.2f} >= max_load {max_load:g}" if blocked == "load" and load is not None
                        else "no free slot")
                 warn(f"heavy-slot: {why}, waiting (holders: {holders or 'unknown'})")
-                others = len(waiters(directory, check_zombies=False))
+                others = len(waiters(directory, check_states=False))
                 warn(f"heavy-slot: {others} other caller(s) waiting. The wait counts against "
                      "every time limit around this call: put a limit inside (heavy-slot -- timeout SECONDS "
                      "COMMAND) and start a long run in the background")
@@ -1221,8 +1271,8 @@ def main(argv: list[str] | None = None) -> int:
     waited = time.monotonic() - started
     if announced:
         warn(f"heavy-slot: got {path.name if not args.exclusive else 'every slot'} after {waited:.0f} s")
-    note(directory, "start", slot=path.name, waited_s=round(waited, 1), label=label,
-         cmd=shown_command(command), exclusive=args.exclusive)
+    note(directory, "start", slot=path.name, waited_s=round(waited, 1), waited_by=rounded(waited_by),
+         label=label, cmd=shown_command(command), exclusive=args.exclusive)
     try:
         # One slot is SLOT_WIDTH CPUs wide; an exclusive run holds all of them.
         return become(command, path.name, pool, fd, extra=[f for f, _ in parked if f != fd],

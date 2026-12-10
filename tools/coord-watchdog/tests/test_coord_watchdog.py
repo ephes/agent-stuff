@@ -876,6 +876,44 @@ class WorkAppMode(unittest.TestCase):
         note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
         self.assertEqual(note, "findings 0 load1=3.50 cores=16 slots=2 held=2 held_above=0 waiting=0 max_load=16")
 
+    def test_stopped_waiter_is_counted_apart_and_a_finding_after_an_hour(self):
+        # Scout J 1210, bundle 6: a stopped waiter (PID 79201 on 2026-12-09) no longer counts as waiting.
+        def status(stopped):
+            snap = {"load1": 3.5, "cores": 16, "slots": 3, "held": 3, "held_above": 0, "waiting": 0,
+                    "stopped": len(stopped), "stopped_waiters": stopped, "max_load": 16}
+            write_exe(self.bin / "heavy-slot", f"print({json.dumps(json.dumps(snap))})\n")
+
+        def note():
+            text = self.calls.read_text().split("--note ")[-1].splitlines()[0]
+            self.calls.write_text("")
+            return text
+
+        line = "pid 79201 since 03:00:00: pytest"
+        status([line])
+        rc, out = self.run_check()
+        self.assertEqual((rc, self.keys(out)), (0, []))
+        self.assertEqual(note(), "findings 0 load1=3.50 cores=16 slots=3 held=3 held_above=0 waiting=0 stopped=1"
+                                 " max_load=16")
+        # still stopped 59 minutes later: no finding yet; at 60 minutes one
+        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 59 * MIN)
+        self.assertEqual(self.keys(self.run_check(now=T0 + 59 * MIN)[1]), [])
+        note()
+        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 60 * MIN)
+        rc, out = self.run_check(now=T0 + 60 * MIN)
+        self.assertEqual((rc, self.keys(out)), (1, ["stopped-waiter:79201"]))
+        self.assertIn("waiter-stopped", out)
+        self.assertIn("stopped (ps state T) for 60 min: pid 79201 since 03:00:00: pytest", out)
+        self.assertTrue(note().startswith("findings 1 "))
+        # an unreadable status keeps the finding open; a resumed waiter closes it
+        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 61 * MIN)
+        self.assertEqual(self.keys(self.run_check(now=T0 + 61 * MIN)[1]), ["stopped-waiter:79201"])
+        status([])
+        self.assertEqual(self.keys(self.run_check(now=T0 + 61 * MIN)[1]), [])
+        status([line])  # stopped again: the hour starts anew
+        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 90 * MIN)
+        self.assertEqual(self.keys(self.run_check(now=T0 + 90 * MIN)[1]), [])
+
     def test_heartbeat_falls_back_to_load_and_cores_without_heavy_slot(self):
         write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         self.run_check()
