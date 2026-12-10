@@ -1243,6 +1243,19 @@ class DailyTest(unittest.TestCase):
         return {"lockfile": lockfile, "ecosystem": "PyPI", "package": pkg, "version": version, "id": fid,
                 "aliases": [], "severity": sev, "fixed": fixed, "group": "main", "summary": "", "allowed": ""}
 
+    def test_go_public_only_for_the_owner_repos(self):
+        real = {k: v for k, v in self.env.items() if k != "CW_LOCK_AUDIT_PATHS"}
+        (self.tmp / "projects" / "podcast").mkdir(parents=True)
+        with mock.patch.object(cw, "HOME", self.tmp), mock.patch.dict(cw.DEFAULTS, {"LOCK_AUDIT_PATHS": (
+                f"{self.tmp}/projects/podcast", "str")}):
+            for extra, want in (({}, True), ({"CW_LOCK_AUDIT_GO_PUBLIC": "0"}, False),
+                                ({"CW_LOCK_AUDIT_PATHS": f"{self.tmp}/projects/podcast {self.tmp}/other"}, False),
+                                ({"CW_LOCK_AUDIT_PATHS": f"{self.tmp}/projects/podcast {self.tmp}/other",
+                                  "CW_LOCK_AUDIT_GO_PUBLIC": "1"}, True)):
+                cmd = cw.lock_audit_cmd(cw.Config.load(None, dict(real, **extra)))
+                self.assertEqual(want, "--go-public" in cmd, extra)
+                self.assertEqual(["--", f"{self.tmp}/projects/podcast"], cmd[-2:])
+
     def test_lock_audit_reports_each_new_finding_once(self):
         extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}
         self.audit([self.finding("filelock", "GHSA-b", sev="LOW", fixed="4.2.12"),
@@ -1250,7 +1263,7 @@ class DailyTest(unittest.TestCase):
                     self.finding("nbconvert", "GHSA-c", fixed="7.17.2")])
         self.run_check(extra=extra)
         args = (self.tmp / "audit.args").read_text()
-        self.assertIn(f"--json --go-public --exclude */vault-migration/* {self.tmp}/repo-a", args)
+        self.assertIn(f"--json --exclude */vault-migration/* -- {self.tmp}/repo-a", args)  # custom paths: no Go
         self.assertNotIn("missing", args)
         self.assertNotIn("--allowlist", args)  # no allowlist file there
         body = self.calls.read_text()

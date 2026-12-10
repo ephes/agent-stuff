@@ -5,8 +5,10 @@
 - `LOCK_AUDIT_PATHS` includes `~/projects/podcast` (scout L 1210, bundle 10): the daily lock audit
   also checks its Go modules (lock-audit reads `go.mod` now), crates and npm packages. The digest's
   "höchster Fix" of a Go module is ranked by SemVer precedence (lock-audit's `fix_key`). New
-  setting `LOCK_AUDIT_GO_PUBLIC` (1): lock-audit runs with `--go-public`, since the configured repos
-  are the owner's and their Go modules are public; 0 keeps Go modules from OSV.
+  setting `LOCK_AUDIT_GO_PUBLIC` (`auto`): lock-audit runs with `--go-public` only while
+  `LOCK_AUDIT_PATHS` is the built-in list of the owner's repos (their Go modules are public), `1`
+  always, `0` never; an overridden path list does not opt in on its own. The paths follow `--`, so
+  a file name is never read as an option.
 - Stopped heavy-slot waiters (scout J 1210, bundle 6): the work-app heartbeat sends `stopped=<n>`
   beside `waiting=<n>`, which no longer counts them (heavy-slot's `--status --json`), so a stopped
   waiter adds nothing to the work app's placement pressure. A waiter stopped for
