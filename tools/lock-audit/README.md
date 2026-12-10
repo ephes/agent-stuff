@@ -35,23 +35,18 @@ vendored tree does not); other directories are searched recursively, skipping `n
   replacement under its own path and version (a replace naming another version of `old` has no
   effect); a replacement by a local directory (`=> ../lib`, Go's directory rule for every
   system's path syntax) is local code and never sent.
-- Which Go modules may be sent, Go itself says: lock-audit runs `go env -json -changed=false
-  GOPRIVATE GONOPROXY GONOSUMDB GOPROXY GOWORK GOFLAGS` (Go 1.23+, local toolchain, no
-  download), so the module directory sees exactly what a build there sees (environment, `go env -w`
-  file, `$GOROOT/go.env`, an enclosing `go.work`). A module whose path one of the three pattern
-  lists matches (a port of Go's `path.Match` prefix rule), or that Go could never download
-  (`module.CheckPath`: e.g. no dot in the first element), is counted as not checked and never
-  sent. Every requirement of the go.mod is withheld that way when there is no `go` on `PATH`, when
-  `GOPROXY` is not Go's default `https://proxy.golang.org,direct` (or `https://proxy.golang.org`),
-  when a workspace is active (`GOWORK`: its replacements are not read), or when `GOFLAGS` names
-  `-modfile` or `-overlay` (Go would read another manifest), or when `vendor/modules.txt` exists
-  (Go may build from `vendor/`). Go is started in the module directory, once by the path as given
-  (from the caller's logical directory) and once by its resolved path (a symlinked directory may
-  sit in another workspace). The boundary is Go's
-  own: with the default proxy Go asks `proxy.golang.org` for every such module, so its path is
-  public already. This is Go's own privacy contract: a private module must be named in
-  `GOPRIVATE` (or `GONOPROXY`/`GONOSUMDB`), else Go itself asks the public proxy and checksum
-  database about it. A failing `go env` or a missing variable is an error (exit 2).
+- Go modules are sent only when Go's effective configuration for the module's directory is Go's
+  default: lock-audit asks Go (`go env -json -changed=false`, Go 1.23+, local toolchain, no
+  download, started in the module directory once with the caller's logical path and once with the
+  resolved one), and every one of `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOFLAGS` must be empty,
+  `GOWORK` empty or `off`, `GO111MODULE` empty, `on` or `auto`, `GOPROXY`
+  `https://proxy.golang.org,direct`, `GOMOD` this very go.mod, and there must be no `vendor/`.
+  Then Go fetches every requirement (a local replacement aside) from `proxy.golang.org`, so its
+  path is public already. Otherwise, and without a `go` on `PATH`, every requirement of the go.mod
+  is counted as not checked and never sent (all or nothing; a private-module setup just loses the
+  Go part of the audit). A path Go could never download (`module.CheckPath`: e.g. no dot in the
+  first element) is withheld the same way. A failing `go env` or a missing variable is an error
+  (exit 2).
   Versions are canonicalized as Go does (`v1.2` is `v1.2.0`, build metadata dropped except
   `+incompatible`) and go to OSV in that form (`v1.2.3`, `v8.1.3+incompatible`, pseudo-versions;
   OSV answers them like the bare form). The Go standard library and the `toolchain` line are not
@@ -59,7 +54,7 @@ vendored tree does not); other directories are searched recursively, skipping `n
   malformed `require` or `replace` (an invalid version or one whose major does not fit the module
   path), an unclosed block or a bad quoted string is an error (exit 2), as
   in Go; the arguments of the other directives (`go`, `toolchain`, `exclude`, `retract`, …) decide
-  nothing that is sent and are not checked. The `GOPRIVATE` matching is a port of Go's `path.Match`.
+  nothing that is sent and are not checked.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
@@ -130,4 +125,5 @@ cd tools/lock-audit && python3.14 -m unittest discover -s tests -t .
 
 Hermetic: small lockfile fixtures and a fake OSV transport (more than one block, page tokens,
 withdrawn advisories, aliases, network errors, dev groups, the allowlist, a go.mod with direct,
-indirect, replaced, locally replaced and `GOPRIVATE` modules, Go syntax and version forms).
+indirect, replaced, locally replaced and undownloadable modules, Go's configuration through a fake
+and, when installed, the real `go`, Go syntax and version forms).
