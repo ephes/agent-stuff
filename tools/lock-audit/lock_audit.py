@@ -402,15 +402,61 @@ GO_DEFAULT_ENV = {"GOPRIVATE": ("",), "GONOPROXY": ("",), "GONOSUMDB": ("",), "G
                   "GOPROXY": ("https://proxy.golang.org,direct",)}
 
 
+GO_TOOLCHAIN_OK = ("auto", "local", "local+auto")  # GOTOOLCHAIN values that never pick another Go
+
+
+def go_release(v: str) -> tuple | None:
+    """A Go version (``1.26``, ``1.26.0``, ``go1.27.4``, ``1.27rc1``) as a sortable tuple, Go's
+    order (``1.21`` < ``1.21rc1`` < ``1.21.0``); None for anything else."""
+    m = re.fullmatch(r"(?:go)?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:(rc|beta)([0-9]+))?", v)
+    if not m:
+        return None
+    major, minor, patch, kind, n = m.groups()
+    if patch is None and kind is None:
+        return (int(major), int(minor), -1, 0, 0)
+    return (int(major), int(minor), int(patch or 0), {"beta": 0, "rc": 1}.get(kind or "", 2), int(n or 0))
+
+
+def go_toolchain_fixed(gomod_text: str, local: str, settings: list[str]) -> bool:
+    """Whether a build of this go.mod runs the local Go and no other: the ``go`` and ``toolchain``
+    lines need no newer Go than the local one, and every GOTOOLCHAIN setting found (environment,
+    ``go env -w`` file, ``$GOROOT/go.env``) is ``auto``, ``local`` or ``local+auto``. Another
+    toolchain could bring its own go.env (another proxy, private patterns)."""
+    have = go_release(local)
+    if have is None or any(v.strip() not in GO_TOOLCHAIN_OK for v in settings):
+        return False
+    for m in re.finditer(r"(?m)^[ \t]*(go|toolchain)[ \t]+(\S+)", gomod_text):
+        need = go_release(m.group(2))
+        if need is None or need > have:
+            return False
+    return True
+
+
+def go_setting(path: str, key: str) -> list[str]:
+    """The values of ``key`` in a Go env file (``KEY=VALUE`` lines); [] when the file is missing.
+    A file that is not regular yields a value that fails every check."""
+    if not path or path == "off":
+        return []
+    try:
+        if not os.path.isfile(path):
+            return [] if not os.path.lexists(path) else ["(not a regular file)"]
+        text = Path(path).read_bytes().decode(errors="replace")
+    except OSError as exc:
+        raise AuditError(f"go env file {path}: {exc}") from None
+    return [v for k, sep, v in (line.partition("=") for line in text.split("\n")) if sep and k.strip() == key]
+
+
 def go_sendable(gomod: Path, go_bin: str | None = None) -> bool:
     """Whether the requirements of this go.mod may go to OSV: only when Go's effective
     configuration for its directory is Go's default in every key of GO_DEFAULT_ENV, Go uses this
     very file (GOMOD), and there is no ``vendor/`` directory. Go itself answers (``go env -json
     -changed=false``, Go 1.23+, local toolchain), started in the module directory once with the
     caller's logical path and once with the resolved one in PWD (a symlinked directory can sit in
-    another workspace). No ``go`` on PATH: False. A failing ``go env`` is an error."""
+    another workspace), and only when that local Go is the toolchain a build uses
+    (``go_toolchain_fixed``). No ``go`` on PATH, or Windows (Go ignores PWD there): False. A failing
+    ``go env`` is an error."""
     go_bin = go_bin if go_bin is not None else shutil.which("go")
-    if not go_bin:
+    if not go_bin or os.name == "nt":
         return False
     if not os.path.isabs(go_bin):
         go_bin = os.path.join(os.getcwd(), go_bin)  # anchored, not normalized: the file which() found
@@ -423,7 +469,7 @@ def go_sendable(gomod: Path, go_bin: str | None = None) -> bool:
         base = base if os.path.isabs(base) and os.path.samefile(base, ".") else os.getcwd()
     except OSError:
         base = os.getcwd()
-    keys = (*GO_DEFAULT_ENV, "GOMOD")
+    keys = (*GO_DEFAULT_ENV, "GOMOD", "GOVERSION", "GOENV", "GOROOT")
     for pwd in dict.fromkeys((os.path.join(base, moddir), real)):
         try:
             r = subprocess.run([go_bin, "env", "-json", "-changed=false", *keys], capture_output=True, timeout=60,
@@ -438,7 +484,13 @@ def go_sendable(gomod: Path, go_bin: str | None = None) -> bool:
         try:
             if not os.path.samefile(data["GOMOD"], gomod):
                 return False
+            text = Path(gomod).read_bytes().decode(errors="replace")
         except OSError:
+            return False
+        settings = ([os.environ["GOTOOLCHAIN"]] if os.environ.get("GOTOOLCHAIN") else []) \
+            + go_setting(data["GOENV"], "GOTOOLCHAIN") \
+            + go_setting(os.path.join(data["GOROOT"], "go.env") if data["GOROOT"] else "", "GOTOOLCHAIN")
+        if not go_toolchain_fixed(text, data["GOVERSION"], settings):
             return False
     return True
 
@@ -453,6 +505,7 @@ def parse_gomod(text: str, label: str, send: bool = True) -> list[Package]:
     is not read. Versions are canonicalized as Go does (``v1.2`` is ``v1.2.0``)."""
     requires: list[tuple[str, str, str]] = []
     replaces: dict[tuple[str, str | None], tuple[str, str | None]] = {}
+    excludes: set[tuple[str, str]] = set()
     block: str | None = None
     for n, raw in enumerate(text.split("\n"), 1):
         where = f"line {n}"
@@ -486,6 +539,10 @@ def parse_gomod(text: str, label: str, send: bool = True) -> list[Package]:
             path, version = go_module(args[0], where), go_version(args[1], where)
             go_check_major(path, version, where)
             requires.append((path, version, "indirect" if indirect else "main"))
+        elif verb == "exclude":
+            if len(args) != 2:
+                raise AuditError(f"{where}: exclude needs a module path and a version: {raw.strip()!r}")
+            excludes.add((go_module(args[0], where), go_version(args[1], where)))
         elif verb == "replace":
             if "=>" not in args:
                 raise AuditError(f"{where}: replace without `=>`: {raw.strip()!r}")
@@ -511,6 +568,9 @@ def parse_gomod(text: str, label: str, send: bool = True) -> list[Package]:
         return [Package(label, "Go", module, version, PRIVATE) for module, version, _ in requires]
     out = []
     for module, version, group in requires:
+        if (module, version) in excludes:  # Go builds another version, which this file does not name
+            out.append(Package(label, "Go", module, version, PRIVATE))
+            continue
         target = replaces.get((module, version)) or replaces.get((module, None))
         if target is not None:
             module, version = target
