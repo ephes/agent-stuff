@@ -913,6 +913,29 @@ class WorkAppMode(unittest.TestCase):
         status([line])  # stopped again: the hour starts anew
         self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 90 * MIN)
         self.assertEqual(self.keys(self.run_check(now=T0 + 90 * MIN)[1]), [])
+        # a failed read never opens a finding, even past the hour of the last good reading;
+        # ps without an answer (stopped_waiters null) counts as a failed read
+        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 151 * MIN)
+        self.assertEqual(self.keys(self.run_check(now=T0 + 151 * MIN)[1]), [])
+        write_exe(self.bin / "heavy-slot", 'print(\'{"load1": 1.0, "cores": 16, "waiting": 1, "stopped": null,'
+                                           ' "stopped_waiters": null}\')\n')
+        self.assertEqual(self.keys(self.run_check(now=T0 + 151 * MIN)[1]), [])
+        self.assertEqual(note(), "findings 0 load1=1.00 cores=16 waiting=1")
+        status([line])  # read again: still stopped since T0 + 90 min
+        self.assertEqual(self.keys(self.run_check(now=T0 + 151 * MIN)[1]), ["stopped-waiter:79201"])
+
+    def test_the_secondary_reports_its_own_stopped_waiters(self):
+        snap = {"load1": 1.0, "cores": 18, "waiting": 0, "stopped": 1,
+                "stopped_waiters": ["pid 4242 since 01:00:00: cargo test"]}
+        write_exe(self.bin / "heavy-slot", f"print({json.dumps(json.dumps(snap))})\n")
+        self.flags([{"name": "watchdog_primary", "value": "atlas"}])
+        self.beats({"coordinator": 120, "watchdog-atlas": 1})
+        self.assertEqual(self.keys(self.run_check()[1]), [])
+        self.beats({"coordinator": 120, "watchdog-atlas": 1}, now=T0 + 60 * MIN)
+        rc, out = self.run_check(now=T0 + 60 * MIN)
+        # the shared findings (the coordinator heartbeat) stay the primary's; the local one is reported
+        self.assertEqual((rc, self.keys(out)), (1, ["stopped-waiter:4242"]))
 
     def test_heartbeat_falls_back_to_load_and_cores_without_heavy_slot(self):
         write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")

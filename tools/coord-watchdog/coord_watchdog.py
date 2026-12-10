@@ -772,27 +772,32 @@ STOPPED_PID = re.compile(r"pid (\d+) ")
 
 def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
     """``waiter-stopped`` for each heavy-slot waiter that has been stopped (``stopped_waiters`` of the
-    status, ps state T) for STOPPED_WAITER_MIN. A stopped waiter takes nothing, but its run makes no
-    progress either. Since when it is stopped is this watchdog's own observation (state
-    ``stopped_waiters``: waiter line -> first cycle that saw it stopped); an unreadable status keeps
-    what is known, like a failed swap read."""
+    status, ps state T) for STOPPED_WAITER_MIN: its run makes no progress, and an ``--exclusive``
+    waiter keeps the locks it already took. Since when it is stopped is this watchdog's own
+    observation (state ``stopped_waiters``: waiter line -> first cycle that saw it stopped). A status
+    without the list (unreadable, ``ps`` gave no answer, or from before the field) changes nothing
+    that is known and opens no finding; one that is open stays open, like after a failed swap read."""
     known = state.get("stopped_waiters")
     known = known if isinstance(known, dict) else {}
     lines = res.slots.get("stopped_waiters")
-    if isinstance(lines, list):
-        seen = {line: known.get(line, now) for line in lines if isinstance(line, str)}
-        state["stopped_waiters"] = seen
-    else:  # no status (or one from before the field): a failed read is no recovery
-        seen = known
-    if seen:
-        res.info.append(f"heavy-slot waiters stopped {len(seen)}")
-    for line, since in seen.items():
+    fresh = isinstance(lines, list)
+    if fresh:
+        known = {line: known.get(line, now) for line in lines if isinstance(line, str)}
+        state["stopped_waiters"] = known
+    if known:
+        res.info.append(f"heavy-slot waiters stopped {len(known)}" + ("" if fresh else " (last known)"))
+    open_findings = state.get("findings") if isinstance(state.get("findings"), dict) else {}
+    for line, since in known.items():
         if not isinstance(since, (int, float)) or now - since < cfg.f("STOPPED_WAITER_MIN") * 60:
             continue
         match = STOPPED_PID.match(line)
-        res.add(f"stopped-waiter:{match.group(1) if match else line[:40]}", "waiter-stopped",
-                f"heavy-slot waiter stopped (ps state T) for {minutes(now - since)}: {line}; it holds"
-                " no slot but its run cannot go on: `kill -CONT` or end it")
+        key = f"stopped-waiter:{match.group(1) if match else line[:40]}"
+        if not fresh and key not in open_findings:
+            continue
+        res.add(key, "waiter-stopped",
+                f"heavy-slot waiter stopped (ps state T) for {minutes(now - since)}"
+                f"{'' if fresh else ' (current reading failed)'}: {line}; its run cannot go on, and an"
+                " --exclusive waiter keeps the locks it already took: `kill -CONT` or end it")
 
 
 def capacity_note(cfg: Config, snap: dict | None = None) -> str:
@@ -835,10 +840,12 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         check_usage(cfg, res)
         check_load(cfg, now, state, res)
         check_swap(cfg, now, state, res)
-        res.slots = heavy_slot_status(cfg)
-        check_stopped_waiters(cfg, now, state, res)
         if not report:
             res.findings = []
+        # After the primary rule: a stopped waiter is local to this host, and only this host's
+        # watchdog can see it, so the secondary reports it too.
+        res.slots = heavy_slot_status(cfg)
+        check_stopped_waiters(cfg, now, state, res)
         return res
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)

@@ -427,17 +427,17 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def process_states(pids: list[int]) -> dict[int, str]:
+def process_states(pids: list[int]) -> dict[int, str] | None:
     """The ``ps`` state of each pid in ``pids`` that ``ps`` lists, as its first letter only (the rest of the
     field differs between platforms): ``Z`` exited but not reaped yet, ``T`` stopped (``kill -STOP``,
-    Ctrl-Z). Empty when ``ps`` cannot tell."""
+    Ctrl-Z). None when ``ps`` cannot be asked."""
     if not pids:
         return {}
     try:
         out = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(map(str, pids))],
                              capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
-        return {}
+        return None
     found = {}
     for line in out.splitlines():
         fields = line.split()
@@ -451,13 +451,14 @@ def waiters(directory: Path, check_states: bool = True) -> list[str]:
     return queue(directory, check_states)[0]
 
 
-def queue(directory: Path, check_states: bool = True) -> tuple[list[str], list[str]]:
+def queue(directory: Path, check_states: bool = True) -> tuple[list[str], list[str] | None]:
     """Holder lines of live waiters (entry ``<pid>-<ns>.wait``), as (waiting, stopped); entries whose
     process is gone are removed. A stopped waiter (``ps`` state ``T``) is listed apart: it keeps its
-    entry but takes no slot while it is stopped, so counting it as waiting would overstate the demand.
-    A waiter holds no descriptor for its entry, so the registry can never cost a caller its admission.
-    ``check_states=False`` leaves out the ``ps`` probe (the waiting message: nothing slow belongs on the
-    retry path): waiters that exited but are not reaped yet then count as waiting, stopped ones too."""
+    entry but asks for no slot while it is stopped, so counting it as waiting would overstate the
+    demand. A waiter holds no descriptor for its entry, so the registry can never cost a caller its
+    admission. ``stopped`` is None when the ``ps`` probe was left out or failed: every live waiter then
+    counts as waiting, one that exited but is not reaped yet too (``check_states=False``: the waiting
+    message, nothing slow belongs on the retry path)."""
     waiting: list[str] = []
     stopped: list[str] = []
     try:
@@ -477,7 +478,9 @@ def queue(directory: Path, check_states: bool = True) -> tuple[list[str], list[s
                 path.unlink()
             except OSError:
                 pass
-    states = process_states([pid for pid, _ in live]) if check_states else {}
+    states = process_states([pid for pid, _ in live]) if check_states else None
+    known = states is not None
+    states = states or {}
     for pid, path in live:
         try:
             if states.get(pid) == "Z":  # exited, not reaped yet: no longer waiting
@@ -493,7 +496,7 @@ def queue(directory: Path, check_states: bool = True) -> tuple[list[str], list[s
             pass
         finally:
             os.close(fd)
-    return waiting, stopped
+    return waiting, stopped if known else None
 
 
 def register_waiter(directory: Path, label: str) -> Path | None:
@@ -561,8 +564,9 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
         # Of ``held``: slots above the count (left from a larger one) that a command or an exclusive run holds.
         "held_above": sum(s["state"] == "held" and s.get("above", False) for s in slots),
         "waiting": len(waiting),
-        # Waiters stopped by a signal (``ps`` state T): not part of ``waiting``, they take nothing until resumed.
-        "stopped": len(stopped),
+        # Waiters stopped by a signal (``ps`` state T): not part of ``waiting``, they ask for no slot until
+        # continued. None (and ``stopped_waiters`` None) when ``ps`` gave no answer.
+        "stopped": None if stopped is None else len(stopped),
         "exclusive": exclusive[1] if exclusive[0] else None,
         "slot_states": slots,
         "waiters": waiting,
@@ -586,7 +590,9 @@ def status(directory: Path, paths: list[Path], max_load: float, as_json: bool = 
         print(f"exclusive\theld\t{snap['exclusive']}")
     for line in snap["waiters"]:
         print(f"waiting\t{line}")
-    for line in snap["stopped_waiters"]:
+    if snap["stopped_waiters"] is None:
+        print("stopped\tunknown\tps gave no answer: stopped waiters count as waiting")
+    for line in snap["stopped_waiters"] or []:
         print(f"stopped\t{line}")
     return 0
 
@@ -1088,7 +1094,8 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
         if draining(directory):
             return "exclusive"  # an exclusive run drains or holds the pool: freed slots are its
         candidates = paths
-        if gate_state(max_load)[0] == "closed":
+        gated = gate_state(max_load)[0] == "closed"
+        if gated:
             if any_held(paths + above(directory, len(paths))):
                 return "load"  # above max_load only an idle pool admits (else the queue could starve)
             # One admission at a time while the gate is closed: everyone competes for the same slot,
@@ -1106,7 +1113,8 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
             os.close(got[0])  # an exclusive run began draining meanwhile: the slot is its
             return "exclusive"
         if not got:
-            return "slots"
+            # Behind a closed gate only one slot is eligible: losing it to another caller is the gate's.
+            return "load" if gated and candidates else "slots"
         mine.append(got)
         return None
     if not mine:

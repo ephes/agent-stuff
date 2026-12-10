@@ -1071,8 +1071,7 @@ class CapacityTest(Fixture):
         waiter = self.start("--label", "suite of x", "--max-wait", "30", "--", "true")
         self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
         self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir)) == 1))
-        os.kill(waiter.pid, signal.SIGSTOP)
-        self.addCleanup(self.kill_quietly, waiter.pid)
+        os.kill(waiter.pid, signal.SIGSTOP)  # tearDown kills and reaps it through its Popen
         self.assertTrue(self.wait_for(lambda: hs.queue(self.dir)[1] != []))
         snap = json.loads(self.finish(self.start("--status", "--json"))[1])
         self.assertEqual((snap["waiting"], snap["stopped"], snap["waiters"]), (0, 1, []))
@@ -1097,7 +1096,7 @@ class CapacityTest(Fixture):
                     self.assertEqual(hs.queue(self.dir), expected)
         # the waiting message leaves the ps probe out
         with mock.patch.object(hs.subprocess, "run") as run:
-            self.assertEqual(hs.waiters(self.dir, check_states=False), ["pid x since 00:00:00: me"])
+            self.assertEqual(hs.queue(self.dir, check_states=False), (["pid x since 00:00:00: me"], None))
         run.assert_not_called()
 
     def test_take_says_what_holds_the_caller_back(self):
@@ -1117,6 +1116,11 @@ class CapacityTest(Fixture):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.addCleanup(os.close, fd)
             self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 10, []), "load")
+            # pool idle behind a closed gate, but the one eligible slot goes to another caller first
+            with mock.patch.object(hs, "any_held", return_value=False), \
+                    mock.patch.object(hs, "try_acquire", return_value=None) as attempt:
+                self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 10, []), "load")
+            attempt.assert_called_once_with([fresh / "slot-0.lock"])
             mine = []
             self.assertIsNone(hs.take(hs.slot_paths(fresh, 2), fresh, False, 100, mine))
             self.assertEqual(len(mine), 1)
@@ -1133,6 +1137,16 @@ class CapacityTest(Fixture):
         entry.write_text("pid x since 00:00:00: live\n")
         with mock.patch.object(hs.subprocess, "run", side_effect=OSError(1, "Operation not permitted")):
             self.assertEqual(hs.waiters(self.dir), ["pid x since 00:00:00: live"])
+            # no answer is no "nobody stopped": the status says it does not know
+            self.assertEqual(hs.queue(self.dir), (["pid x since 00:00:00: live"], None))
+            snap = hs.snapshot(self.dir, hs.slot_paths(self.dir, 1), 0)
+            self.assertEqual((snap["waiting"], snap["stopped"], snap["stopped_waiters"]), (1, None, None))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                hs.status(self.dir, hs.slot_paths(self.dir, 1), 0)
+            self.assertIn("\nstopped\tunknown\tps gave no answer", out.getvalue())
+        # without live waiters nothing needs asking: known to be none
+        entry.unlink()
+        self.assertEqual(hs.queue(self.dir), ([], []))
 
     def test_exclusive_with_an_unusable_slot_runs_unguarded(self):
         self.env["HEAVY_SLOTS"] = "2"
