@@ -273,6 +273,10 @@ or a temporary bare clone) and maps the fixed paths:
 | no intent / not pushed | `failed`; handoff stays with the clerk (coordinator: restart or release) |
 | pushed, deploy missing (also `--deploy none` for a declared target) / `failed` / `unclear`, or a deploy reported for an intent without target | `failed`, intent open → repository stays locked, coordinator decides |
 
+Concurrent journal writers take turns. If a crash leaves an unfinished line, the next writer
+starts a fresh line. Recovery skips malformed lines and reads the complete receipts in order.
+State files such as `result.json` are replaced only after all bytes have been written and synced.
+
 A restarted clerk sees `open_intents` (plus the branch from local journals): an intent already on
 the remote without a deploy target is only booked (`finish` without starting a model); otherwise
 the brief tells the clerk what is already pushed.
