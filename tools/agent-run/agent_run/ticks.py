@@ -8,6 +8,8 @@ import sys
 
 from . import api, problems, proc, relay, runner, store
 
+SPAWN_MAX = int(os.environ.get("AGENT_RUN_SPAWN_MAX", "3"))
+COOLDOWN_S = 600
 STARTING_GRACE_S = 600   # attempts younger than this in "starting" are left alone
 
 
@@ -47,6 +49,10 @@ def lock_busy(name):
         return True
     fh.close()
     return False
+
+
+def can_start(name):
+    return not lock_busy(name) and not runner.recently_blocked(name, COOLDOWN_S)
 
 
 def deliver(client, start_assigned=True):
@@ -89,10 +95,14 @@ def deliver(client, start_assigned=True):
         except (api.Unreachable, api.ApiError) as exc:
             runner.log(f"deliver: cannot list runs assigned to {host} ({exc})")
             queued = []
+        spawned = 0
         for run in queued:
-            if run.get("assigned_host") == host and not lock_busy(run["name"]):
+            if spawned >= SPAWN_MAX:
+                break
+            if run.get("assigned_host") == host and can_start(run["name"]):
                 runner.log(f"deliver: starting {run['name']} (assigned to {host})")
                 spawn(run["name"])
+                spawned += 1
     return pending
 
 

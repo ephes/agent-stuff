@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- After delivering results, the host now limits assigned starts per tick and waits ten minutes
+  before retrying a locally refused run, using the same settings as the scheduler.
+
 - Plan named daily scout rounds from their workspace reports or rank tables. Each scout and
   repository pair gets a distinct run, and repeating a finished round skips existing work.
 
