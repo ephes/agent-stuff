@@ -437,6 +437,16 @@ class AuditTest(Base):
         self.assertIn("1 queries, no results", error)
         self.assertIn("crates.io serde_json 1.0.154", error)
 
+    def test_malformed_response_with_non_string_package_name_is_an_error(self):
+        lock = {"lockfileVersion": 3, "packages": {"node_modules/odd": {
+            "name": 5, "version": "1.0.0", "resolved": "https://registry.npmjs.org/odd/-/odd-1.0.0.tgz"}}}
+        (self.tmp / "odd").mkdir()
+        (self.tmp / "odd" / "package-lock.json").write_text(json.dumps(lock))
+        with patch.object(self.osv, "post", return_value={"results": []}):
+            rc, out, _ = self.run_cli(self.tmp / "odd", "--json")
+        self.assertEqual(2, rc)
+        self.assertIn("npm 5 1.0.0", json.loads(out)["errors"][0])
+
     def test_invalid_result_identifies_the_package(self):
         for row in (None, [], {"vulns": None}, {"vulns": {}}, {"vulns": "x"},
                     {"vulns": [None]}, {"vulns": [{}]}, {"vulns": [{"id": 7}]},
