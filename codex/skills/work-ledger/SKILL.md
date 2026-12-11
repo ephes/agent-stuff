@@ -103,7 +103,7 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
 ## Items
 
 Slug: lowercase words with hyphens. Fields: `title`, `summary`, `decision`,
-`decision_options`, `project`, `stage`, `owner`, `next_action`, `checked_at` (required on every
+`decision_options`, `decisions`, `project`, `stage`, `owner`, `next_action`, `checked_at` (required on every
 update), optional `repo_url` (network URL, never a local path), `branch`,
 `commit`, `worktree`, `blocked_reason` (required for `blocked`), `notes`,
 `evidence` (http(s) links; `--evidence` replaces the list). Omitted fields stay
@@ -120,18 +120,58 @@ Transkripte überschreiben. Es kommt eine Prüfung dazu, die das verhindert.
 Nutzen: keine stillen Datenverluste."` `--decision "<one plain German
 question>"` (at most 300 characters) only while the owner really has something
 to decide ("Soll m4a in Delve unterstützt werden, oder reicht mp3?"). Since
-2026-12-11 the decision is itself the owner question: the app opens a question
-request for it (counts as *needs you*, listed on Home), and the owner answers by
-clicking the highlighted "Zu entscheiden" field on the tile, the list or the
-item page. Add one-click answers with `--decision-option "<answer>"`
-(repeatable, at most 10; free text always works); `--decision-option ''`
-removes them, and a new decision text sent without options drops the old
-ones. Do not also `work ask` the
-same question. The answer arrives in `work responses` marked `decision:`
-(JSON `"decision": true`): act on it, record the outcome, `work consume` it,
-then clear the decision (`--decision ""`) or set the next one. Re-sending the
-same decision changes nothing; a new text or new options withdraw the open
-question and ask again; `--decision ""` withdraws an unanswered one.
+2026-12-11 every decision is itself an owner question (counts as *needs you*,
+listed on Home): the tile, the list and the item page link each question to
+its **decision page**, where the owner reads the brief and answers with an
+option button or free text. Do not also `work ask` the same question.
+
+**Give the owner a brief, not just a question** (owner 2026-12-11: "was sind
+C, D, E und F? das weiss ich natürlich alles nicht"). The owner decides on the
+phone without your context; he must be able to answer without asking back:
+
+- One question per decision; several questions are several decisions (at most
+  5 per item), answered one by one. Never bundle "A? B? C?" into one text.
+- `context`: 2-6 short lines on what it is about, what is settled, what the
+  choice changes; name every abbreviation the options use. `-` lines become a
+  list.
+- `options`: a short `label` (the button) plus `detail`, `pros`, `cons`, a
+  `url` to look at (draft, artifact, PR) and `recommended: true` on yours.
+- `recommendation`: what you would do and why, one or two sentences.
+- `links`: drafts side by side, artifacts, screenshots (`image: true`).
+- `key`: a stable name, so you can rephrase and the answer names it.
+
+For one question: `--decision "…" --decision-option "…" (repeatable)
+--decision-context "…" --decision-recommendation "…" --decision-link
+"label=URL"`. For several, or options with explanations: `--decisions-file
+decisions.yaml` (YAML/JSON list, `-` for stdin; replaces all of the item's
+decisions; work-ledger README, *Writing a decision brief*, has the format and
+an example):
+
+```yaml
+- key: landing-entwurf
+  question: Welcher Entwurf aus Runde 2 wird die Startseite?
+  context: |
+    Runde 2 hat vier Entwürfe für die Startseite ergeben (C, D, E, F).
+    - Muss auf dem Handy zuerst funktionieren
+  options:
+    - {label: C – ruhig, detail: "Ein Satz, drei Schritte", pros: [lesbar], cons: [nüchtern], url: "https://…", recommended: true}
+    - {label: D – verspielt, detail: Illustrationen oben, cons: [langsam auf dem Handy], url: "https://…"}
+  recommendation: C, weil er auf dem Handy am klarsten ist.
+- key: verkaeufer
+  question: Verkauft die UG oder Jochen privat?
+  options: [Die UG, Jochen privat]
+```
+
+The answer arrives in `work responses` marked `decision:` or `decision
+[key]:` (JSON `"decision": true`, `decision_key`): act on it, record the
+outcome, `work consume` it, then clear or replace that decision (send the
+remaining ones with `--decisions-file`, or `--decision ""` for none). `work show
+<slug>` lists each decision with its state and answer; `work show --json`
+returns `decisions` in the shape `--decisions-file` takes. Re-sending the same
+decisions changes nothing; a changed one (by `key`, else by question) asks
+again, a left-out one is withdrawn, the others keep their answers.
+`--decision-option` alone changes the options of the item's one decision;
+`--decision ""` withdraws every unanswered one.
 
 `owner` is who acts next: `claude`, `codex`, `herdr:<workspace label>`,
 `jochen`.

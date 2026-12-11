@@ -5,6 +5,13 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Decisions carry a brief (owner 2026-12-11: "was sind C, D, E und F?"): an item can have up to five
+  decisions, each with context, options with explanation, pros and cons, a recommendation and links,
+  answered one by one on its own decision page in the work app. `work-ledger` (**Items**) says how to
+  write a good brief and how to send it (`work upsert --decisions-file`, or `--decision-context`,
+  `--decision-recommendation`, `--decision-link` for one question), and that answers arrive as
+  `decision [key]:`; `multi-agent-coordination` asks for a brief on new items and for one question per
+  decision. Needs the work-ledger change deployed (`work_app`) and its CLI checkout.
 - An item's `--decision` is answerable in the work app (owner 2026-12-11): the app opens a question
   for it, the owner answers by clicking the "Zu entscheiden" field, and the answer arrives in
   `work responses` marked `decision:`. `work-ledger` (**Items**) now says to add one-click answers with
