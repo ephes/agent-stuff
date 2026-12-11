@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -125,6 +126,73 @@ class SecretScanTests(unittest.TestCase):
             self.assertEqual(0, secretscan.main([d]))
             Path(d, "bad.md").write_text("x = 'sk-ant-abcdefghijklmnopqrstuvwxyz'\n")
             self.assertEqual(1, secretscan.main([d]))
+
+
+class StoreWriteTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name)
+
+    def test_short_state_writes(self):
+        path = self.directory / "result.json"
+        write = os.write
+        with mock.patch.object(os, "write", lambda fd, data: write(fd, data[:3])):
+            store.write_json(path, {"state": "finished"})
+        self.assertEqual({"state": "finished"}, store.read_json(path))
+
+    def test_stalled_state_write_keeps_previous_result_and_other_temp(self):
+        path = self.directory / "result.json"
+        store.write_json(path, {"state": "old"})
+        other = self.directory / f".result.json.{os.getpid()}.tmp"
+        other.write_bytes(b"other writer")
+        write = os.write
+        calls = iter((3, 0))
+
+        def stall(fd, data):
+            return write(fd, data[:next(calls)])
+
+        with mock.patch.object(os, "write", stall), self.assertRaises(OSError):
+            store.write_json(path, {"state": "new"})
+        self.assertEqual({"state": "old"}, store.read_json(path))
+        self.assertEqual(b"other writer", other.read_bytes())
+        self.assertEqual({path, other}, set(self.directory.iterdir()))
+
+    def test_clerk_receipt_after_torn_line(self):
+        path = self.directory / "journal.jsonl"
+        for sha in ("first", "next"):
+            store.journal_append(path, {"type": "intent", "sha": sha})
+        before = path.read_bytes()
+        with path.open("ab") as fh:
+            fh.write(b'{"type":"unfinished\xc3')
+        with mock.patch.object(os, "write", side_effect=[0]), self.assertRaises(OSError):
+            store.journal_append(path, {"type": "intent_accepted", "sha": "first"})
+        store.journal_append(path, {"type": "intent_accepted", "sha": "next"})
+        self.assertTrue(path.read_bytes().startswith(before))
+        journal = store.read_journal(path)
+        self.assertEqual(["first", "next", "next"], [r["sha"] for r in journal])
+        self.assertEqual(["next"], [r["sha"] for r in runner.accepted_intents(journal)])
+
+    def test_concurrent_short_journal_writes(self):
+        path = self.directory / "journal.jsonl"
+        write = os.write
+        start = threading.Barrier(4)
+
+        def short_write(fd, data):
+            count = write(fd, data[:5])
+            time.sleep(0.001)
+            return count
+
+        def append(worker):
+            start.wait(timeout=5)
+            for seq in range(2):
+                store.journal_append(path, {"worker": worker, "seq": seq})
+
+        with mock.patch.object(os, "write", short_write), ThreadPoolExecutor(4) as pool:
+            list(pool.map(append, range(4)))
+        records = store.read_journal(path)
+        for worker in range(4):
+            self.assertEqual([0, 1], [r["seq"] for r in records if r["worker"] == worker])
 
 
 class StoreAndProcTests(Base):

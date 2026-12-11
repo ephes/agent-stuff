@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve the previous result when a state write stalls or fails before replacement. Concurrent
+  clerk receipts stay on separate lines, including the first receipt after a torn journal entry.
+
 - Ignore expired work-app flags when selecting the scheduler host or reading the cutover time.
 
 - The clerk's per-attempt override states the review rule of 2026-12-10 (owner: "nur bis
