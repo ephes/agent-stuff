@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Audit and preview now report an incomplete scan (exit 2) when Git cannot list a checkout or
+  a selected tracked lockfile is missing. Other inputs still produce results.
+
 - A malformed OSV result, vulnerability list or advisory ID on any page now gives exit 2
   and identifies the affected package version in text and JSON output.
 

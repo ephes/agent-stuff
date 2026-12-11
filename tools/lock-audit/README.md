@@ -19,6 +19,10 @@ vendored tree does not); other directories are searched recursively, skipping `n
 below a `vendor/` directory is skipped, tracked or not (a vendored dependency's own manifest); a
 lockfile or directory given explicitly is always read. `--exclude GLOB` (repeatable) leaves out matching paths.
 
+If Git cannot list a checkout’s tracked files, the audit and preview skip that checkout, report its
+path and exit 2. A missing or unreadable tracked lockfile also gives exit 2 unless excluded. Both
+modes continue with the remaining inputs, including readable lockfiles in the same checkout.
+
 ## Offline preview
 
 ```sh
