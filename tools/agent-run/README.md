@@ -317,9 +317,19 @@ for at most 3 queued runs per tick that fit here, skipping runs whose start was 
 the last 10 minutes (blocked runs must not starve the others). Admission, limits (6 implement, 4 clerks, one
 integration per repo) and the quota decision are the server's, in `start`.
 
-`plan-round <scout>` reads the bundle list of a finished scout run (a ```` ```bundles ```` block in
-its report, else `bundles-round<N>.tsv`/`scout-round<N>.md` in its workspace) and creates
-`impl-r<N>-<repo>` runs (`coordination/templates/implement.md`), skipping `coordination/skip.txt`
+`plan-round <scout>` creates one implement run per repo of a finished scout. Use
+`--dry-run` to see which runs it would create. A fenced `bundles` block in the run report
+takes precedence. Each line contains a repo name, a tab and its bundles in implementation order.
+In `ws-<scout>` or `ws-cx-<scout>`, the planner reads `bundles-<scout>.tsv` before
+`<scout>.md`. For numbered runs such as `scout250`, the workspace filenames remain
+`bundles-round250.tsv` and `scout-round250.md`. Without a workspace file it reads the run
+report itself. Markdown accepts the same fenced block, the daily table headed
+`Rang | Repo und Ziel` with rows such as `AK1 | podcast · Aufnahme retten`, and the older
+bundle table formats. An empty bundle list, duplicate ranks or competing rank tables fail planning.
+
+Numbered rounds retain `impl-r250-<repo>`. Named rounds include the scout name, repo and a
+stable digest of both, with room in the 150-character limit for the clerk. Repeating a plan
+skips existing names even after completion. The planner also skips `coordination/skip.txt`
 and repos with an open implement run or handoff. Native repos (fitness20, podcast, emerge*,
 djdesk) get `host_requirement=studio`.
 
