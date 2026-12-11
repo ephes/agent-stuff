@@ -1,7 +1,7 @@
 You are implementation run __N__. Implement the __SCOUT__ bundles for the repo **__R__** (github.com/ephes/__R__): __BL__
 
 ## Source
-The report of __SCOUT__ (`work run show __SCOUT__`, workspace file __STEM__.md, or the archived reviews/__STEM__.md) — read the full slice scopes for these bundles (problem with file:line evidence, fix, test idea, risk), the entry for __R__ in "Pinned sources and future local gates" (the repo's check commands; step 3 says which of them you run) and the sequencing paragraph after the Bundles table. Run the bundles in the listed order.
+The report of __SCOUT__ (`work run show __SCOUT__`, else __STEM__.md in ~/workspaces/ws-__SCOUT__ or ~/workspaces/ws-cx-__SCOUT__, else reviews/__STEM__.md in ops-meta or ~/workspaces/ws-work-planning) — read the full slice scopes for these bundles (problem with file:line evidence, fix, test idea, risk), the entry for __R__ in "Pinned sources and future local gates" (the repo's check commands; step 3 says which of them you run) and the sequencing paragraph after the Bundles or rank table. Run the bundles in the listed order.
 
 ## Steps
 1. Fresh clone from the integration branch (read AGENTS.md; django-cast and django-indieweb integrate on develop). Freshness: skip any slice already fixed or no longer applicable; say why.
