@@ -163,11 +163,13 @@ campaign's values, because workers see nothing else.
   test or build log (e.g. `grep -E 'SKIP|FAIL|ERROR'`) before closing an item;
   a summary or a log tail is not evidence.
 - Owner decisions arrive in chat or as work-app responses (answers to an
-  item's `--decision` come there too, marked `decision:`): act through a
-  worker, record the outcome, then consume the response. A `decision:`
-  response answers the item's decision: clear or replace it. Any other
-  response leaves that decision question open. A decision the owner settled in
-  chat, or one made moot, is withdrawn with `--decision ""` so it leaves Home.
+  item's decisions come there too, marked `decision:` or `decision [key]:`):
+  act through a worker, record the outcome, then consume the response. A
+  `decision:` response answers that one decision: clear or replace it (the
+  item's other decisions stay). Any other response leaves the decision
+  questions open. A decision the owner settled in chat, or one made moot, is
+  withdrawn (resend the rest with `--decisions-file`, or `--decision ""` for
+  none) so it leaves Home.
 - **Internal fixes close without the owner** (owner 2026-12-01): once rolled
   out and verified, `installed` (or `merged` for merge-only work) is the end
   state; watch one quiet day, on trouble move the item back and fix it. Briefs
@@ -247,9 +249,11 @@ Owner decision 2026-11-16: the owner steers in the coordinator chat.
   marked *Not wanted* unless something materially changed, and then say what
   (`work-ledger`, **Planning**).
 - New work goes to the end of Next or Later with a plain German `--summary`
-  and, while the owner has something to decide, a `--decision` question,
-  with `--decision-option` answers where they are clear (the owner answers it
-  on the tile; `work-ledger`, **Items**); campaign items get `--campaign <slug>` (never
+  and, while the owner has something to decide, its decisions, each with a
+  brief: context, explained options with pros and cons, recommendation, links
+  (the owner answers on the decision page without asking back; one question
+  per decision; `work-ledger`, **Items**). Worker briefs that end in an owner
+  decision ask the worker to return such a brief; campaign items get `--campaign <slug>` (never
   `codex-burn`, a finished campaign). Agents do not reorder `/plan/` or change
   horizons on their own; when the owner asks for it in chat, apply it and note
   the instruction. Claiming changes stage and owner only, after a re-read with
