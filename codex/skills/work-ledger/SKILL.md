@@ -158,18 +158,30 @@ an example):
     Runde 2 hat vier Entwürfe für die Startseite ergeben (C, D, E, F).
     - Muss auf dem Handy zuerst funktionieren
   options:
-    - {label: C – ruhig, detail: "Ein Satz, drei Schritte", pros: [lesbar], cons: [nüchtern], url: "https://…", recommended: true}
-    - {label: D – verspielt, detail: Illustrationen oben, cons: [langsam auf dem Handy], url: "https://…"}
+    - {label: C – ruhig, detail: "Ein Satz, drei Schritte", pros: [lesbar], cons: [nüchtern], url: "https://example.org/runde-2/c", recommended: true}
+    - {label: D – verspielt, detail: Illustrationen oben, cons: [langsam auf dem Handy], url: "https://example.org/runde-2/d"}
+    - {label: E – dunkel, detail: "Dunkler Hintergrund, große Schrift", cons: [schwer lesbar in der Sonne], url: "https://example.org/runde-2/e"}
+    - {label: F – Liste, detail: Nur eine Liste der Folgen, pros: [schnell], cons: [kein Einstieg für Neue], url: "https://example.org/runde-2/f"}
   recommendation: C, weil er auf dem Handy am klarsten ist.
 - key: verkaeufer
   question: Verkauft die UG oder Jochen privat?
-  options: [Die UG, Jochen privat]
+  context: |
+    Der Verkäufer steht im Impressum und auf jeder Rechnung.
+    - Die UG hat schon ein Geschäftskonto, privat bräuchte eine Gewerbeanmeldung
+  options:
+    - {label: Die UG, pros: [Konto und Steuer schon da], recommended: true}
+    - {label: Jochen privat, cons: [Gewerbeanmeldung nötig]}
+  recommendation: Die UG, weil Konto und Buchhaltung schon laufen.
 ```
 
 The answer arrives in `work responses` marked `decision:` or `decision
 [key]:` (JSON `"decision": true`, `decision_key`): act on it, record the
-outcome, `work consume` it, then clear or replace that decision (send the
-remaining ones with `--decisions-file`, or `--decision ""` for none). `work show
+outcome, `work consume` it, then clear or replace that decision (identified by its key,
+else its question): read `work show <slug> --json`, send the remaining
+`decisions` with `--decisions-file` and `--expect-updated-at` from the same
+read (the file replaces the whole list, so a decision added meanwhile would
+otherwise be withdrawn; on a conflict read again), or `--decision ""` for
+none. `work show
 <slug>` lists each decision with its state and answer; `work show --json`
 returns `decisions` in the shape `--decisions-file` takes. Re-sending the same
 decisions changes nothing; a changed one (by `key`, else by question) asks

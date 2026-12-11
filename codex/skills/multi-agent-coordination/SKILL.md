@@ -165,8 +165,9 @@ campaign's values, because workers see nothing else.
 - Owner decisions arrive in chat or as work-app responses (answers to an
   item's decisions come there too, marked `decision:` or `decision [key]:`):
   act through a worker, record the outcome, then consume the response. A
-  `decision:` response answers that one decision: clear or replace it (the
-  item's other decisions stay). Any other response leaves the decision
+  `decision:` or `decision [key]:` response answers that one decision (by its
+  key, else its question): clear or replace it (the item's other decisions
+  stay; resend them as work-ledger describes, with `--expect-updated-at`). Any other response leaves the decision
   questions open. A decision the owner settled in chat, or one made moot, is
   withdrawn (resend the rest with `--decisions-file`, or `--decision ""` for
   none) so it leaves Home.
