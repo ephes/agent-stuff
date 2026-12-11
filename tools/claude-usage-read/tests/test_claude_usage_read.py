@@ -78,6 +78,49 @@ class ParseOutputTest(unittest.TestCase):
         self.assertEqual(weekly.used_percent, 97.5)
         self.assertEqual(cur._iso(weekly.resets_at), "2027-01-02T07:00:00Z")
 
+    def test_day_of_week_segment(self):
+        # Claude Code 2.1.345 put "day N of 7" between "used" and "resets".
+        now = datetime(2026, 12, 11, 15, 0, tzinfo=timezone.utc)
+        windows = cur.parse_claude_output(fixture("usage-day-of-week.json"), now)
+        self.assertEqual([(w.label, w.used_percent, cur._iso(w.resets_at)) for w in windows], [
+            ("session", 4.0, "2026-12-11T20:00:00Z"),
+            ("week (all models)", 17.0, "2026-12-17T19:00:00Z"),
+            ("week (Fable)", 5.0, "2026-12-17T19:00:00Z"),
+        ])
+        self.assertEqual(cur.weekly_all_models(windows).used_percent, 17.0)
+
+    def test_old_and_new_line_formats_parse_alike(self):
+        expected = [("week (all models)", 17.0, "2026-12-17T19:00:00Z")]
+        for line in ("Current week (all models): 17% used · resets Dec 17 at 8pm (Europe/Berlin)",
+                     "Current week (all models): 17% used · day 1 of 7 · resets Dec 17 at 8pm (Europe/Berlin)",
+                     "Current week (all models): 17% used·day 1 of 7·resets Dec 17 at 8pm (Europe/Berlin)",
+                     "Current week (all models): 17% used · resets Dec 17 at 8pm (Europe/Berlin) · day 1 of 7",
+                     "Current week (all models): 17% used · day 1 of 7 · 3 sessions · resets Dec 17 at 8pm"
+                     " (Europe/Berlin)"):
+            with self.subTest(line=line):
+                windows = cur.parse_usage_text(line, NOW)
+                self.assertEqual([(w.label, w.used_percent, cur._iso(w.resets_at)) for w in windows], expected)
+
+    def test_extra_segment_without_reset(self):
+        windows = cur.parse_usage_text("Current week (Fable): 0% used · day 1 of 7", NOW)
+        self.assertEqual([(w.label, w.used_percent, w.resets_at) for w in windows], [("week (Fable)", 0.0, None)])
+
+    def test_two_reset_segments_are_rejected(self):
+        for tail in (" · resets Dec 18 at 8pm (UTC)", " · resets", " · resets  "):
+            with self.subTest(tail=tail), self.assertRaisesRegex(cur.UsageError, "more than one reset time"):
+                cur.parse_usage_text("Current week (all models): 1% used · resets Dec 17 at 8pm (UTC)" + tail, NOW)
+
+    def test_empty_reset_segment_is_rejected(self):
+        # A malformed reset must not fall back to the all-models reset in weekly_windows().
+        for line in ("Current week (Fable): 1% used · resets", "Current week (Fable): 1% used · day 1 of 7 · resets "):
+            with self.subTest(line=line), self.assertRaises(cur.UsageError):
+                cur.parse_usage_text(line, NOW)
+
+    def test_trailing_whitespace_without_segments(self):
+        windows = cur.parse_usage_text("Current week (Fable): 0% used   \nCurrent week (Opus 5): 2% used\t", NOW)
+        self.assertEqual([(w.label, w.used_percent, w.resets_at) for w in windows],
+                         [("week (Fable)", 0.0, None), ("week (Opus 5)", 2.0, None)])
+
     def test_no_usage_lines(self):
         with self.assertRaisesRegex(cur.UsageError, "no 'Current"):
             cur.parse_claude_output(fixture("usage-api-key.json"), NOW)
@@ -376,6 +419,14 @@ class CliTest(unittest.TestCase):
         self.assertFalse(Path(call["argv"][6]).exists())
         self.assertEqual(call["config"], str(self.dir / "cfg"))
         self.assertNotIn("credential", out + err)
+
+    def test_day_of_week_format_end_to_end(self):
+        # The 2.1.345 format that broke the collector: the all-models window must be found.
+        env = {"CLAUDE_USAGE_READ_CLAUDE": self.fake_claude("usage-day-of-week.json"),
+               "CLAUDE_CONFIG_DIR": str(self.dir / "cfg")}
+        code, out, err = self.run_main([], env)
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"^used=17 resets_at=20\d\d-12-17T19:00:00Z observed_at=\S+Z config_dir=\S+cfg\n$")
 
     def test_positional_config_dir_wins(self):
         env = {"CLAUDE_USAGE_READ_CLAUDE": self.fake_claude("usage-subscription.json"),

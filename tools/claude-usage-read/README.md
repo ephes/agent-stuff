@@ -23,6 +23,9 @@ Current week (all models): 3% used · resets Nov 12 at 7:59pm (Europe/Berlin)
 Current week (Fable): 0% used · resets Nov 12 at 8pm (Europe/Berlin)
 ```
 
+Since Claude Code 2.1.345 the all-models line carries one more segment:
+`Current week (all models): 17% used · day 1 of 7 · resets Dec 17 at 8pm (Europe/Berlin)`.
+
 The default dir `~/.claude` (recognized after a lexical `..` join, as Claude
 Code joins paths, including a differently cased spelling on a case-insensitive
 volume) is read with `CLAUDE_CONFIG_DIR` **unset**; any
@@ -36,9 +39,11 @@ also drops inherited `ANTHROPIC_*`, `CLAUDE_CODE_*`, `CLAUDECODE` and `HERDR_*`
 variables: an API key or OAuth token would replace the config dir's login,
 and a herdr pane id would tie the read to the caller's pane.
 
-The tool parses the `Current …: N% used · resets …` lines (the year is
-inferred, the reset time is converted to UTC) and prints one line for the
-weekly all-models window:
+The tool parses the `Current …: N% used` lines and their `·`-separated
+segments: the `resets …` segment gives the reset time (the year is inferred,
+the time is converted to UTC), any other segment (such as `day 1 of 7`) is
+skipped wherever it stands, and a line with two `resets` segments or an empty
+one is an error. It prints one line for the weekly all-models window:
 
 ```sh
 tools/claude-usage-read/bin/claude-usage-read                      # $CLAUDE_CONFIG_DIR, else ~/.claude
@@ -133,9 +138,10 @@ itself; `claude` uses its own login.
 | `CLAUDE_USAGE_READ_STATE` | dir for the last-reported record (default `~/.local/state/claude-usage-read`) |
 
 Limits: the text format is Claude Code's, not a documented API (verified with
-Claude Code 2.1.318, 2.1.326 and 2.1.328; the debug-log lines and the
-`cachedUsageUtilization` shape with 2.1.328). A format change makes the tool exit 1 with
-"no 'Current ...: N% used' line" instead of reporting a wrong number. The
+Claude Code 2.1.318, 2.1.326, 2.1.328 and 2.1.345; the debug-log lines and the
+`cachedUsageUtilization` shape with 2.1.328). A format change the parser does
+not cover makes the tool exit 1 with an error naming what is missing (for
+example "no 'Current ...: N% used' line") instead of reporting a wrong number. The
 reading is the server's value for that account, so it covers all machines.
 
 Tests (fixtures with the real output shape; fake `claude` and `work`):
