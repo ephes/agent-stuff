@@ -166,6 +166,7 @@ an example):
 - key: verkaeufer
   question: Verkauft die UG oder Jochen privat?
   context: |
+    UG = die Unternehmergesellschaft (haftungsbeschränkt) des Projekts.
     Der Verkäufer steht im Impressum und auf jeder Rechnung.
     - Die UG hat schon ein Geschäftskonto, privat bräuchte eine Gewerbeanmeldung
   options:
@@ -176,12 +177,13 @@ an example):
 
 The answer arrives in `work responses` marked `decision:` or `decision
 [key]:` (JSON `"decision": true`, `decision_key`): act on it, record the
-outcome, `work consume` it, then clear or replace that decision (identified by its key,
-else its question): read `work show <slug> --json`, send the remaining
-`decisions` with `--decisions-file` and `--expect-updated-at` from the same
-read (the file replaces the whole list, so a decision added meanwhile would
-otherwise be withdrawn; on a conflict read again), or `--decision ""` for
-none. `work show
+outcome, `work consume` it, then clear or replace that decision: read `work
+show <slug> --json`; the decision whose `request` is the response's `request`
+is the one answered (none matches: it was re-asked meanwhile, leave it). Send
+the remaining `decisions` with `--decisions-file`, or `--decision ""` when
+none remain, always with `--expect-updated-at` from that same read (both
+replace the whole list, so a decision added or changed meanwhile would
+otherwise be withdrawn; on a conflict read again and check again). `work show
 <slug>` lists each decision with its state and answer; `work show --json`
 returns `decisions` in the shape `--decisions-file` takes. Re-sending the same
 decisions changes nothing; a changed one (by `key`, else by question) asks
