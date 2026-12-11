@@ -197,13 +197,20 @@ def _receipt_expired(adir, limit):
 
 
 def _remove_tomb(path):
-    """Delete an attempt GC moved out of the spool; report what could not be deleted."""
-    try:
-        shutil.rmtree(path)
-    except FileNotFoundError:
-        pass  # another GC already removed it
-    except OSError as exc:
-        runner.log(f"gc {path.parent.name}/{path.name}: could not delete: {exc}")
+    """Delete an attempt GC moved out of the spool; report what could not be deleted. Entries
+    another GC removed meanwhile (the tombstone itself or a child) do not stop the deletion."""
+    failures = []
+
+    def note(_func, failed, exc):
+        if not isinstance(exc, FileNotFoundError):
+            failures.append(f"{failed}: {exc}")
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=note)
+    else:  # Python 3.9 on atlas
+        shutil.rmtree(path, onerror=lambda func, failed, info: note(func, failed, info[1]))
+    if failures:
+        runner.log(f"gc {path.parent.name}/{path.name}: could not delete: {'; '.join(failures)}")
 
 
 def gc(days=store.RETENTION_DAYS):

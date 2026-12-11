@@ -14,7 +14,8 @@
 - GC verifies the delivery timestamp under the attempt's delivery lock before removing its
   spool. It reports invalid or future timestamps and continues checking the remaining attempts.
   Under the lock it first moves the attempt out of the spool, so a concurrent resync cannot
-  recreate its lock file and redeliver it while the directory is being deleted.
+  recreate its lock file and redeliver it while the directory is being deleted. A deletion that
+  fails is logged to stderr, and a later GC removes the leftover.
 
 - Ignore expired work-app flags when selecting the scheduler host or reading the cutover time.
 
