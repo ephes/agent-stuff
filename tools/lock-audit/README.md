@@ -22,6 +22,8 @@ lockfile or directory given explicitly is always read. `--exclude GLOB` (repeata
 If Git cannot list a checkout’s tracked files, the audit and preview skip that checkout, report its
 path and exit 2. A missing or unreadable tracked lockfile also gives exit 2 unless excluded. Both
 modes continue with the remaining inputs, including readable lockfiles in the same checkout.
+In a sparse checkout, use `--exclude` for intentionally omitted lockfiles. An invalid input
+path also gives exit 2 while valid inputs are still processed.
 
 ## Offline preview
 
