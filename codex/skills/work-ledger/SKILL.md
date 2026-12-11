@@ -127,7 +127,8 @@ option button or free text. Do not also `work ask` the same question.
 
 **Give the owner a brief, not just a question** (owner 2026-12-11: "was sind
 C, D, E und F? das weiss ich natürlich alles nicht"). The owner decides on the
-phone without your context; he must be able to answer without asking back:
+phone without your context; the brief must let the owner answer without asking
+back:
 
 - One question per decision; several questions are several decisions (at most
   5 per item), answered one by one. Never bundle "A? B? C?" into one text.
@@ -138,6 +139,9 @@ phone without your context; he must be able to answer without asking back:
   `url` to look at (draft, artifact, PR) and `recommended: true` on yours.
 - `recommendation`: what you would do and why, one or two sentences.
 - `links`: drafts side by side, artifacts, screenshots (`image: true`).
+- Keep it to about two phone screens: at most 6000 characters per brief
+  (context 3000, recommendation 1000, option detail 500, 4 pros and 4 cons
+  of 200 each, 6 links); the API refuses more.
 - `key`: a stable name, so you can rephrase and the answer names it.
 
 For one question: `--decision "…" --decision-option "…" (repeatable)
