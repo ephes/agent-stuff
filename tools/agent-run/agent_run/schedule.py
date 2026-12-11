@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import re
 
@@ -79,51 +80,103 @@ def schedule(client, host=None):
 
 
 # plan-round ----------------------------------------------------------------------------------
-TSV_BLOCK = re.compile(r"```bundles\n(.*?)```", re.S)
 ROW_A = re.compile(r"\|\s*(B\d+)\s*[—-]\s*([^|]+)\|\s*([^:|]+):\s*([^|]+)\|")
 ROW_B = re.compile(r"\|\s*(\d+)\s*\|\s*([^|/]+?)\s*/\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|")
+RANK_HEADER = re.compile(r"^\|\s*Rang\s*\|\s*Repo und Ziel\s*\|")
 
 
 def parse_bundles(tsv_text=None, md_text=None):
-    """{repo: [bundle text, ...]} from the TSV (repo<TAB>bundles) or the Markdown Bundles table
-    (both formats autoround-gen.py read)."""
+    """Read the explicit TSV, a named scout's rank table, or the old bundle rows."""
     by = {}
-    for line in (tsv_text or "").splitlines():
-        parts = line.rstrip("\n").split("\t")
-        if len(parts) >= 2 and parts[0].strip() and parts[1].strip():
-            by.setdefault(parts[0].strip(), []).append(parts[1].strip())
-    if by:
-        return by
-    for line in (md_text or "").splitlines():
-        m = ROW_A.match(line)
-        if m:
-            b, title, repo, slugs = (g.strip() for g in m.groups())
-        else:
-            m = ROW_B.match(line)
-            if not m:
+    if tsv_text is not None:
+        for line in tsv_text.splitlines():
+            if not line.strip():
                 continue
-            num, repo, title, slugs = (g.strip() for g in m.groups())
-            b = f"B{int(num):02d}"
-        repo = repo.split("/")[0].strip().strip("`")
-        by.setdefault(repo, []).append(f"{b} ({title}: {slugs})")
+            fields = [part.strip() for part in line.split("\t")]
+            if len(fields) != 2 or not all(fields):
+                raise ValueError("expected repo<TAB>bundles in bundle list")
+            repo, bundles = fields
+            by.setdefault(repo, []).append(bundles)
+    else:
+        lines = (md_text or "").splitlines()
+        headers = [i for i, line in enumerate(lines) if RANK_HEADER.match(line)]
+        if len(headers) > 1:
+            raise ValueError("multiple scout rank tables")
+        if headers:
+            start = headers[0] + 1
+            if start >= len(lines) or not re.fullmatch(r"\|(?:\s*:?-+:?\s*\|)+\s*", lines[start]):
+                raise ValueError("invalid rank table separator")
+            ranks = set()
+            for line in lines[start + 1:]:
+                if not line.startswith("|"):
+                    break
+                _, rank, target, *_ = (line + "|").split("|")
+                rank = rank.strip()
+                repo, sep, title = target.strip().partition(" · ")
+                if not re.fullmatch(r"[A-Z]+[0-9]+", rank) or not sep or not title.strip():
+                    raise ValueError(f"invalid rank table row: {line!r}")
+                if rank in ranks:
+                    raise ValueError(f"duplicate scout rank {rank}")
+                ranks.add(rank)
+                by.setdefault(repo, []).append(f"{rank} ({title})")
+        else:
+            for line in lines:
+                m = ROW_A.match(line)
+                if m:
+                    b, title, repo, slugs = (g.strip() for g in m.groups())
+                else:
+                    m = ROW_B.match(line)
+                    if not m:
+                        continue
+                    num, repo, title, slugs = (g.strip() for g in m.groups())
+                    b = f"B{int(num):02d}"
+                repo = repo.split("/")[0].strip().strip("`")
+                by.setdefault(repo, []).append(f"{b} ({title}: {slugs})")
+    if not by:
+        raise ValueError("no scout bundles found")
+    if len({repo.lower() for repo in by}) != len(by):
+        raise ValueError("ambiguous repository spelling in scout bundles")
+    for repo in by:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", repo) or ".." in repo:
+            raise ValueError(f"invalid scout repository {repo!r}")
     return by
 
 
-def scout_sources(scout):
-    """(tsv, markdown) of a scout run: a ```bundles block in its report, else the files in its
-    workspace (ws-<name> or the old ws-cx-<name>)."""
+def bundles_block(report):
+    blocks = re.findall(r"^```bundles[ \t]*\r?$(.*?)^```[ \t]*\r?$", report, re.M | re.S)
+    count = len(re.findall(r"^```bundles[ \t]*\r?$", report, re.M))
+    if count > 1 or count != len(blocks):
+        raise ValueError("expected one complete bundles block")
+    return blocks[0] if blocks else None
+
+
+def scout_sources(scout, stem, tsv):
     report = scout.get("report") or ""
-    m = TSV_BLOCK.search(report)
-    if m:
-        return m.group(1), report
-    nr = re.sub(r"\D", "", scout["name"])
-    for ws in (f"ws-{scout['name']}", f"ws-cx-{scout['name']}"):
-        base = store.workspaces() / ws
-        tsv, md = base / f"bundles-round{nr}.tsv", base / f"scout-round{nr}.md"
-        if tsv.exists() or md.exists():
-            return (tsv.read_text() if tsv.exists() else None,
-                    md.read_text() if md.exists() else None)
+    block = bundles_block(report)
+    if block is not None:
+        return block, report
+    name = scout["name"]
+    roots = [store.workspaces() / f"ws-{prefix}{name}" for prefix in ("", "cx-")]
+    for filename in (tsv, f"{stem}.md"):
+        paths = [root / filename for root in roots if (root / filename).is_file()]
+        if len(paths) > 1:
+            raise ValueError(f"multiple workspace sources for {filename}")
+        if paths:
+            text = paths[0].read_text()
+            return (text, None) if filename == tsv else (bundles_block(text), text)
     return None, report
+
+
+def implement_name(scout, number, repo):
+    if number is not None:
+        name = f"impl-r{number}-{repo.lower()}"
+    else:
+        # Keep the scout/repo boundary distinct even when both contain hyphens.
+        digest = hashlib.sha256(f"{scout}/{repo.lower()}".encode()).hexdigest()[:16]
+        prefix = f"impl-{scout}-{repo.lower()}"
+        name = f"{prefix[:127]}-{digest}"  # leave room for the clerk's "merge-"
+    store.check_name(f"merge-{name}")
+    return name
 
 
 def plan_round(client, scout_name, dry_run=False):
@@ -131,8 +184,15 @@ def plan_round(client, scout_name, dry_run=False):
     scout = client.get_run(scout_name)
     if scout.get("state") != "finished":
         raise ValueError(f"scout run {scout_name} is {scout.get('state')}, not finished")
-    nr = re.sub(r"\D", "", scout_name) or "0"
-    by = parse_bundles(*scout_sources(scout))
+    store.check_name(scout_name)
+    if scout.get("kind") != "scout":
+        raise ValueError(f"{scout_name} is not a scout run")
+    numbered = re.fullmatch(r"scout([0-9]+)", scout_name)
+    nr = numbered[1] if numbered else None
+    stem = f"scout-round{nr}" if numbered else scout_name
+    tsv = f"bundles-round{nr}.tsv" if numbered else f"bundles-{scout_name}.tsv"
+    by = parse_bundles(*scout_sources(scout, stem, tsv))
+    names = {repo: implement_name(scout_name, nr, repo) for repo in by}
     skip = rules.skip_list()
     busy = set()
     open_runs = client.list_runs(kind="implement", state="queued") + \
@@ -143,21 +203,27 @@ def plan_round(client, scout_name, dry_run=False):
         busy.add((run.get("repo") or "").split("/")[-1].lower())
     created, skipped = [], []
     for repo, bundles in by.items():
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", repo):
-            skipped.append(f"{repo!r} (unparsable)")
-            continue
         if repo.lower() in skip:
             skipped.append(f"{repo} (skip list)")
             continue
         if repo.lower() in busy:
             skipped.append(f"{repo} (open implement run or handoff)")
             continue
-        name = f"impl-r{nr}-{repo.lower()}"
+        name = names[repo]
+        try:
+            client.get_run(name)
+        except api.ApiError as exc:
+            if exc.status != 404:
+                raise
+        else:
+            skipped.append(f"{repo} ({name} already exists)")
+            continue
         payload = {
             "name": name, "kind": "implement", "repo": f"ephes/{repo}", "integrates": False,
             "campaign": scout.get("campaign"), "item": scout.get("item"),
             "host_requirement": "studio" if STUDIO_ONLY.match(repo) else "any",
-            "brief": rules.render("implement.md", N=name, NR=nr, R=repo, BL="; ".join(bundles)),
+            "brief": rules.render("implement.md", N=name, SCOUT=scout_name, STEM=stem,
+                                  R=repo, BL="; ".join(bundles)),
             "rules_ref": rules.rules_ref(),
         }
         if not dry_run:

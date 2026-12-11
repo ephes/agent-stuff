@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Plan named daily scout rounds from their workspace reports or rank tables. Each scout and
+  repository pair gets a distinct run, and repeating a finished round skips existing work.
+
 - Preserve the previous result when a state write stalls or fails before replacement. Concurrent
   clerk receipts stay on separate lines, including the first receipt after a torn journal entry.
 
