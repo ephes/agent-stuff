@@ -203,11 +203,19 @@ def gc(days=store.RETENTION_DAYS):
     for _, _, adir in store.attempts():
         if _receipt_expired(adir, limit):
             held = runner.delivery_lock(adir)
-            if held is not None:
-                with held:
-                    if _receipt_expired(adir, limit):
-                        shutil.rmtree(adir)
-                        removed.append(str(adir))
+            if held is None:
+                continue
+            tomb = None
+            with held:
+                if _receipt_expired(adir, limit):
+                    # Leave the spool atomically under the lock: once the path is gone,
+                    # no resync or delivery can open a fresh lock file in it.
+                    tomb = adir.with_name(".gc-" + adir.name)
+                    shutil.rmtree(tomb, ignore_errors=True)  # an earlier, interrupted removal
+                    os.rename(adir, tomb)
+                    removed.append(str(adir))
+            if tomb is not None:
+                shutil.rmtree(tomb, ignore_errors=True)
     base = store.state_dir()
     for rd in (base.iterdir() if base.is_dir() else []):
         if rd.is_dir() and store.NAME_RE.match(rd.name):
@@ -215,6 +223,9 @@ def gc(days=store.RETENTION_DAYS):
             if held is None:
                 continue
             try:
+                for p in rd.iterdir():
+                    if p.name.startswith(".gc-"):
+                        shutil.rmtree(p, ignore_errors=True)  # an interrupted attempt removal
                 rest = [p for p in rd.iterdir()
                         if p.name not in (".lock", "spawn.log", "blocked.json")]
                 if not rest:

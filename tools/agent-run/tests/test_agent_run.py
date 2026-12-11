@@ -1121,6 +1121,25 @@ class DeliverTests(Base):
             self.assertEqual([], ticks.gc())
         self.assertTrue((adir / "attempt.json").exists())
 
+    def test_gc_takes_the_attempt_out_of_the_spool_before_deleting_it(self):
+        adir = self._fake_attempt("moved", "ended")
+        store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - dt.timedelta(days=15))})
+        rmtree = shutil.rmtree
+
+        def delete_lock_first(path, *args, **kwargs):
+            lock = Path(path) / ".deliver.lock"
+            if lock.exists():
+                lock.unlink()  # rmtree may remove the lock file first
+                # a resync arriving now must not find the attempt again
+                self.assertIsNone(runner.delivery_lock(adir))
+                self.assertNotIn(adir, [a for _, _, a in store.attempts()])
+            rmtree(path, *args, **kwargs)
+
+        with mock.patch.object(ticks.shutil, "rmtree", side_effect=delete_lock_first):
+            self.assertEqual([str(adir)], ticks.gc())
+        self.assertFalse(adir.exists())
+        self.assertEqual([], list(adir.parent.glob(".gc-*")))
+
     def test_gc_skips_attempt_with_delivery_in_progress(self):
         import fcntl
         adir = self._fake_attempt("busy", "ended")

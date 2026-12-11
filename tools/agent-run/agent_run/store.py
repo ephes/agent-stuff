@@ -167,7 +167,8 @@ def attempts():
         if not rd.is_dir() or not NAME_RE.match(rd.name):
             continue
         for ad in sorted(rd.iterdir()):
-            if ad.is_dir() and (ad / "attempt.json").exists():
+            # ".gc-*": an attempt GC already took out of the spool.
+            if ad.is_dir() and not ad.name.startswith(".") and (ad / "attempt.json").exists():
                 out.append((rd.name, ad.name, ad))
     return out
 
