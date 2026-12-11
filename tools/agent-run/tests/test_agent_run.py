@@ -1132,13 +1132,31 @@ class DeliverTests(Base):
                 lock.unlink()  # rmtree may remove the lock file first
                 # a resync arriving now must not find the attempt again
                 self.assertIsNone(runner.delivery_lock(adir))
-                self.assertNotIn(adir, [a for _, _, a in store.attempts()])
+                self.assertEqual([], [a for _, _, a in store.attempts() if a.parent == adir.parent])
             rmtree(path, *args, **kwargs)
 
         with mock.patch.object(ticks.shutil, "rmtree", side_effect=delete_lock_first):
             self.assertEqual([str(adir)], ticks.gc())
         self.assertFalse(adir.exists())
         self.assertEqual([], list(adir.parent.glob(".gc-*")))
+
+    def test_prior_intents_ignore_attempts_gc_took_out_of_the_spool(self):
+        rdir = store.state_dir() / "clerk-run"
+        for aid, branch in ((".gc-00000000000000000000000000000001", "staging"),
+                            ("00000000000000000000000000000002", "main")):
+            (rdir / aid).mkdir(parents=True)
+            store.journal_append(rdir / aid / "journal.jsonl",
+                                 {"type": "intent", "sha": "abc", "branch": branch})
+        prior = runner._prior_intents("clerk-run", "current", [{"sha": "abc"}])
+        self.assertEqual([{"sha": "abc", "branch": "main"}], prior)
+
+    def test_gc_reports_an_attempt_it_could_not_delete(self):
+        adir = self._fake_attempt("stuck", "ended")
+        store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - dt.timedelta(days=15))})
+        with mock.patch.object(ticks.shutil, "rmtree", side_effect=PermissionError("read-only")), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual([str(adir)], ticks.gc())
+        self.assertIn(f"{adir.parent.name}/.gc-{adir.name}: could not delete", err.getvalue())
 
     def test_gc_skips_attempt_with_delivery_in_progress(self):
         import fcntl
