@@ -546,6 +546,12 @@ def _utf8_encodable(text: str) -> bool:
     return True
 
 
+def _package_label(key: tuple[str, str, str]) -> str:
+    """``ecosystem name version`` for diagnostics; tolerates non-string fields from a malformed lockfile."""
+    eco, name, version = key
+    return f"{eco} {name} {version}"
+
+
 def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, list[str]]:
     """Collect advisory ids from querybatch, following new page tokens per package version.
     Raise AuditError for malformed results, vulnerability lists, advisory ids or page tokens
@@ -565,11 +571,11 @@ def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, 
         response = transport.post("/v1/querybatch", {"queries": queries})
         results = response.get("results") if isinstance(response, dict) else None
         if not isinstance(results, list) or len(results) != len(block):
-            scope = f" for {' '.join(block[0][0])}" if len(block) == 1 else ""
+            scope = f" for {_package_label(block[0][0])}" if len(block) == 1 else ""
             raise AuditError(f"OSV querybatch: {len(block)} queries, "
                              f"{len(results) if isinstance(results, list) else 'no'} results{scope}")
         for (key, _), res in zip(block, results):
-            package = " ".join(key)
+            package = _package_label(key)
             if not isinstance(res, dict):
                 raise AuditError(f"OSV querybatch: expected result object for {package}")
             vulns = res.get("vulns", [])
