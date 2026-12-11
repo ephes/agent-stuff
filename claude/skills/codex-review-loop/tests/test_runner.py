@@ -62,7 +62,8 @@ class TestRunnerSessionLiveness(unittest.TestCase):
                                   runner._SessionWatch.poll if watch
                                   else (lambda self, now: None)):
             return runner.run_review(
-                cmd=[sys.executable, FAKE, "-o", last, "-"], run_dir=self.run_dir,
+                cmd=[sys.executable, FAKE, "-c", 'approval_policy="never"',
+                     "-o", last, "-"], run_dir=self.run_dir,
                 prompt_path=self.prompt, last_message_path=last,
                 model="gpt-6.2-sol", effort="high", stall_timeout=1.0,
                 global_deadline=60, env=env, extra_env=controls,

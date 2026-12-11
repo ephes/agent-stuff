@@ -140,6 +140,20 @@ class TestCliFailsClosed(unittest.TestCase):
                                       "--effort", "high")
         self.assertIn("not high", result["error"])
 
+    def test_production_argv_runs_under_approval_policy_never(self):
+        # The fake plays Codex 0.176.0: only an `approval_policy` override
+        # inside `exec` reaches the session; the old global `-a never` left
+        # it `untrusted`.
+        proc, result, _ = self.fx.run("clean")
+        self.assertEqual(result["state"], "CLEAN", result.get("error"))
+        self.assertEqual(result["observed_approval_policies"], ["never"])
+
+    def test_another_approval_policy_is_invalid_not_issues(self):
+        result, _ = self.assertFailed("approval_prompt", "INVALID",
+                                      "approval_policy")
+        self.assertIn("approval policy on-request, not never", result["error"])
+        self.assertEqual(result["observed_approval_policies"], ["on-request"])
+
     def test_a_model_reroute_is_invalid(self):
         self.assertFailed("reroute", "INVALID", "model_mismatch")
 

@@ -28,6 +28,13 @@ the installed Codex (0.158.0) rather than assumed:
 - The reviewer's commands see `HOME` and `TMPDIR` pointed into that scratch
   space: the real home is unreadable, and git refuses to run when it cannot
   read `~/.gitconfig`.
+- `approval_policy="never"` is a `-c` override of the `exec` invocation.
+  The global `codex -a never exec` stopped reaching `exec` with Codex
+  0.176.0 (checked 2026-12-11 against a dummy-key session record): the
+  session ran `on-request`, or `untrusted` together with the untrusted
+  project below, `codex exec` rejected every approval request ("approval
+  request failed") and the reviewer could not run a single command. The
+  override gives `never` on 0.172.0 and 0.176.0 alike.
 - `--ignore-user-config` drops the user's MCP servers, hooks, plugins and
   approval settings. It does not drop account-bound app tools, subagents or
   image generation, so those are disabled one by one below; the canary in
@@ -70,6 +77,13 @@ REVIEW_EFFORT = "high"
 #: for, so a run at medium is proven medium exactly as the default is proven high.
 REVIEW_EFFORTS = ("medium", "high")
 PROFILE_NAME = "codex_review_loop"
+#: The only approval policy a review runs under: a command the sandbox
+#: refuses fails back to the model instead of asking a human who is not
+#: there. `codex exec` rejects every approval request outright, so under any
+#: other policy each command the reviewer runs is refused and the "verdict"
+#: says only that it could not look. The audit (`audit.judge`) requires every
+#: turn of the session record to show this policy.
+APPROVAL_POLICY = "never"
 
 #: The values of `codex exec --cyber-access-program`. Without the flag the
 #: server applies its default, which the session record reports as "standard".
@@ -339,11 +353,13 @@ def codex_cmd(*, codex_bin, review_root, copy, schema_path, last_message_path,
         source_objects=copy.source_objects, codex_bin=codex_bin,
         toolchain=toolchain, platform=platform, user_temp=user_temp)
     cmd = [
-        codex_bin, "-a", "never", "exec",
+        codex_bin, "exec",
         "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
         "--json",
         "-C", os.path.realpath(copy.path),
         "-m", model,
+        # Inside `exec`, not the global `-a never` (see the module docstring).
+        "-c", f"approval_policy={toml_string(APPROVAL_POLICY)}",
         "-c", f"model_reasoning_effort={toml_string(effort)}",
         "-c", f"default_permissions={toml_string(PROFILE_NAME)}",
         "-c", f"permissions.{PROFILE_NAME}.filesystem=" + profile,

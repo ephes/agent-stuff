@@ -225,7 +225,8 @@ class TestLiveSignalAttribution(unittest.TestCase):
             env = runner.codex_env()
             env.update(launch_env)
             proc = subprocess.Popen(
-                [codex, "-a", "never", "exec", "--ignore-user-config",
+                [codex, "exec", "-c", 'approval_policy="never"',
+                 "--ignore-user-config",
                  "--skip-git-repo-check", "--ephemeral", "-C", root,
                  "-m", command.REVIEW_MODEL, "--json", "-"],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

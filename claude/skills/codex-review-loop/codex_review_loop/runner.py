@@ -16,7 +16,8 @@ from .env import codex_env, codex_home
 from .monitor import Monitor
 from .result import ReviewResult
 from .states import (CLEAN, CRASHED, FAILED, INVALID, ISSUES, PROVIDER_ERROR,
-                     KIND_CRASH, KIND_CYBER_POLICY, KIND_FORBIDDEN_TOOL,
+                     KIND_APPROVAL_POLICY, KIND_CRASH, KIND_CYBER_POLICY,
+                     KIND_FORBIDDEN_TOOL,
                      KIND_INTERRUPTED,
                      KIND_MODEL_MISMATCH, KIND_MODEL_UNPROVEN, KIND_PROVIDER,
                      KIND_VERDICT)
@@ -363,8 +364,12 @@ def run_review(*, cmd, run_dir, prompt_path, last_message_path, model, effort,
                                  access_program=access_program)
         if reason is not None:
             state = INVALID
-            kind = KIND_MODEL_UNPROVEN if (audit.error or not audit.models) \
-                else KIND_MODEL_MISMATCH
+            if audit.error or not audit.models:
+                kind = KIND_MODEL_UNPROVEN
+            elif reason == audit_mod.judge_approval(audit):
+                kind = KIND_APPROVAL_POLICY
+            else:
+                kind = KIND_MODEL_MISMATCH
             error = reason
             items = []
     elif audit.error is None:
@@ -380,6 +385,7 @@ def run_review(*, cmd, run_dir, prompt_path, last_message_path, model, effort,
         thread_id=monitor.thread_id, session_record=record,
         observed_models=audit.models, observed_efforts=audit.efforts,
         observed_access_programs=audit.access_programs,
+        observed_approval_policies=audit.approval_policies,
         tool_uses=audit.tool_uses, forbidden_tool_uses=sorted(set(forbidden)),
         structured_output=structured, error=error, raw_verdict_line=raw_text,
     )
@@ -394,7 +400,8 @@ def run_review(*, cmd, run_dir, prompt_path, last_message_path, model, effort,
         result.error = (result.error + "; " if result.error else "") + "result serialization failed"
         # Preserve provenance and security evidence; non-finite observations
         # cannot prove a model and are represented as missing in this failure.
-        for field in ("observed_models", "observed_efforts", "observed_access_programs"):
+        for field in ("observed_models", "observed_efforts",
+                      "observed_access_programs", "observed_approval_policies"):
             setattr(result, field, json.loads(json.dumps(getattr(result, field)),
                                              parse_constant=lambda _: None))
         try:

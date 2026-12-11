@@ -13,6 +13,10 @@ way Codex does. The mode comes from FAKE_CODEX_MODE:
   subagent_meta            CLEAN, but the record is a subagent thread
   wrong_program            CLEAN, but the record shows the "standard" access
                            program whatever was requested
+  approval_prompt          the record shows approval policy "on-request"
+                           whatever was requested; every command is rejected
+                           and the final message is an ISSUES verdict saying
+                           so (sr-integrate49 on Codex 0.176.0)
   capacity                 error events, then turn.failed, exit 1
   cyber_policy             the provider's cyber filter refuses the turn: the
                            record tags it, turn.failed, exit 1
@@ -108,6 +112,22 @@ def main():
     # program asked for, or the server default "standard" without the flag.
     model = arg_after("-m") or MODEL
     program = arg_after("--cyber-access-program") or "standard"
+    # Like Codex 0.176.0: only an `approval_policy` override reaches `exec`;
+    # a global `-a never` before `exec` does not. Without one the session runs
+    # `on-request`, or `untrusted` for a project declared untrusted.
+    approval = None
+    for i, arg in enumerate(sys.argv[:-1]):
+        if arg == "-c" and sys.argv[i + 1].startswith("approval_policy="):
+            approval = json.loads(sys.argv[i + 1].split("=", 1)[1])
+    if approval is None:
+        approval = ("untrusted" if any('trust_level="untrusted"' in a
+                                       for a in sys.argv) else "on-request")
+    if mode == "approval_prompt":
+        approval = "on-request"
+    if approval != "never":
+        print("WARNING: This thread is configured to ask a human for approval. "
+              "`codex exec` runs non-interactively and immediately rejects "
+              "approval requests it receives.", file=sys.stderr)
 
     if mode == "crash":
         sys.exit(3)
@@ -133,7 +153,8 @@ def main():
                                                          "source": "exec"}},
                     {"type": "turn_context", "payload": {
                         "model": model, "effort": effort,
-                        "cyber_access_program": program}},
+                        "cyber_access_program": program,
+                        "approval_policy": approval}},
                     {"type": "event_msg", "payload": {
                         "type": "task_complete", "last_agent_message": None,
                         "error": {"message": CYBER_REFUSAL,
@@ -159,7 +180,8 @@ def main():
             "model": "gpt-6.2-astra" if mode == "wrong_model" else model,
             "effort": "low" if mode == "wrong_effort" else effort,
             "cyber_access_program":
-                "standard" if mode == "wrong_program" else program}})
+                "standard" if mode == "wrong_program" else program,
+            "approval_policy": approval}})
     records.append({"type": "response_item", "payload": {
         "type": "custom_tool_call", "name": "exec",
         "input": "text('reroute is just a word in reviewed code')"}})
@@ -203,6 +225,11 @@ def main():
     if mode == "issues":
         final = {"verdict": "ISSUES", "findings": [
             {"severity": "Warning", "path": "a.py", "message": "tidy this"}]}
+    if approval != "never":
+        final = {"verdict": "ISSUES", "findings": [
+            {"severity": "Warning", "path": "review-bundle.md", "message":
+             "The command runner returned \u201capproval request failed\u201d "
+             "for every attempt to read the bundle."}]}
     text = json.dumps(final)
     if mode in ("nonfinite_verdict", "nonfinite_forbidden"):
         text = '{"verdict":"X","findings":NaN}'

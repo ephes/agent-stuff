@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Codex 0.176.0 (atlas, sr-integrate49, 2026-12-11): every command the reviewer ran was
+  rejected with "approval request failed", and three rounds ended as ISSUES "review blocked"
+  instead of a review. From 0.176.0 the global `codex -a never exec` no longer reaches `exec`,
+  whose default became `on-request` (`untrusted` with the harness's untrusted-project override),
+  and `codex exec` rejects every approval request. The harness now passes
+  `-c approval_policy="never"` inside `exec` (0.172.0 and 0.176.0 both record `never`), and the
+  session audit fails closed: a turn under another approval policy, or without one, makes the
+  result `INVALID` with the new `failure_kind` `approval_policy` instead of a verdict.
+  `result.json` gains `observed_approval_policies`. The fake reviewer plays 0.176.0's resolution
+  (only the override inside `exec` counts), so the old argv fails the suite. The manual tmux
+  fallback in `cross-agent-review-cycle` uses the same override.
 - Review only until returns diminish (owner 2026-12-10): `SKILL.md` refers to
   `cross-agent-review-cycle`, **Review Until Diminishing Returns**. Exit `1` says that another
   round follows only after a behaviour finding; exit `4` no longer says that it never ends the
