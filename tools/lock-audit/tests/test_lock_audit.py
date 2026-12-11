@@ -429,6 +429,60 @@ class AuditTest(Base):
                 self.assertIn("serde_json", data["errors"][0])
                 self.assertIn("repeated page token", data["errors"][0])
 
+    def test_querybatch_response_must_be_an_object(self):
+        with patch.object(self.osv, "post", return_value=None):
+            rc, out, _ = self.run_cli(self.tmp / "rs", "--json")
+        self.assertEqual(2, rc)
+        error = json.loads(out)["errors"][0]
+        self.assertIn("1 queries, no results", error)
+        self.assertIn("crates.io serde_json 1.0.154", error)
+
+    def test_malformed_response_with_non_string_package_name_is_an_error(self):
+        lock = {"lockfileVersion": 3, "packages": {"node_modules/odd": {
+            "name": 5, "version": "1.0.0", "resolved": "https://registry.npmjs.org/odd/-/odd-1.0.0.tgz"}}}
+        (self.tmp / "odd").mkdir()
+        (self.tmp / "odd" / "package-lock.json").write_text(json.dumps(lock))
+        with patch.object(self.osv, "post", return_value={"results": []}):
+            rc, out, _ = self.run_cli(self.tmp / "odd", "--json")
+        self.assertEqual(2, rc)
+        self.assertIn("npm 5 1.0.0", json.loads(out)["errors"][0])
+
+    def test_invalid_result_identifies_the_package(self):
+        for row in (None, [], {"vulns": None}, {"vulns": {}}, {"vulns": "x"},
+                    {"vulns": [None]}, {"vulns": [{}]}, {"vulns": [{"id": 7}]},
+                    {"vulns": [{"id": ""}]}, {"vulns": [{"id": "  "}]},
+                    {"vulns": [{"id": "GHSA-\ud800"}]}):
+            with self.subTest(row=row), patch.object(self.osv, "post", return_value={"results": [row]}):
+                rc, out, _ = self.run_cli(self.tmp / "rs", "--json")
+                self.assertEqual(2, rc)
+                report = json.loads(out)
+                self.assertIn("crates.io serde_json 1.0.154", report["errors"][0])
+                self.assertEqual([], report["findings"])
+
+    def test_empty_result_forms_are_clean(self):
+        for row in ({}, {"vulns": []}):
+            with self.subTest(row=row), patch.object(self.osv, "post", return_value={"results": [row]}):
+                rc, out, _ = self.run_cli(self.tmp / "rs", "--json")
+                self.assertEqual(0, rc)
+                self.assertEqual([], json.loads(out)["errors"])
+
+    def test_mixed_batch_reports_invalid_package_on_stderr(self):
+        rows = [{"vulns": [{"id": "GHSA-tool"}]}, None]
+        with patch.object(self.osv, "post", return_value={"results": rows}):
+            rc, out, err = self.run_cli(self.tmp / "js")
+        self.assertEqual((2, ""), (rc, out))
+        self.assertIn("npm ws 8.0.0", err)
+
+    def test_invalid_later_page_discards_earlier_hit(self):
+        replies = [{"results": [{"vulns": [{"id": "RUSTSEC-2026-0001"}], "next_page_token": "next"}]},
+                   {"results": [{"vulns": [{}]}]}]
+        with patch.object(self.osv, "post", side_effect=replies):
+            rc, out, _ = self.run_cli(self.tmp / "rs", "--json")
+        self.assertEqual(2, rc)
+        report = json.loads(out)
+        self.assertEqual([], report["findings"])
+        self.assertIn("crates.io serde_json 1.0.154", report["errors"][0])
+
     def test_invalid_page_token_is_an_api_error(self):
         reply = {"results": [{"next_page_token": ["invalid"]}]}
         with patch.object(self.osv, "post", side_effect=[reply]):

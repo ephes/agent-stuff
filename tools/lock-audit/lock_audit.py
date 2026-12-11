@@ -537,10 +537,25 @@ class UrllibTransport:
         return self._call(urllib.request.Request(self.base + path, headers={"User-Agent": "lock-audit"}))
 
 
+def _utf8_encodable(text: str) -> bool:
+    """False for strings with lone surrogates, which JSON allows but URLs and UTF-8 output cannot carry."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _package_label(key: tuple[str, str, str]) -> str:
+    """``ecosystem name version`` for diagnostics; tolerates non-string fields from a malformed lockfile."""
+    eco, name, version = key
+    return f"{eco} {name} {version}"
+
+
 def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, list[str]]:
-    """Advisory ids per package from ``/v1/querybatch``, in blocks of ``batch_size``; a result with a
-    ``next_page_token`` is followed only if the nonempty token is a new string for that package version;
-    otherwise raise AuditError."""
+    """Collect advisory ids from querybatch, following new page tokens per package version.
+    Raise AuditError for malformed results, vulnerability lists, advisory ids or page tokens
+    and for repeated page tokens."""
     keys = sorted({(p.ecosystem, p.name, p.version) for p in pkgs})
     hits: dict[tuple[str, str, str], list[str]] = {}
     pending: list[tuple[tuple[str, str, str], str | None]] = [(k, None) for k in keys]
@@ -553,22 +568,32 @@ def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, 
             if token:
                 q["page_token"] = token
             queries.append(q)
-        results = transport.post("/v1/querybatch", {"queries": queries}).get("results")
+        response = transport.post("/v1/querybatch", {"queries": queries})
+        results = response.get("results") if isinstance(response, dict) else None
         if not isinstance(results, list) or len(results) != len(block):
+            scope = f" for {_package_label(block[0][0])}" if len(block) == 1 else ""
             raise AuditError(f"OSV querybatch: {len(block)} queries, "
-                             f"{len(results) if isinstance(results, list) else 'no'} results")
+                             f"{len(results) if isinstance(results, list) else 'no'} results{scope}")
         for (key, _), res in zip(block, results):
-            for v in (res or {}).get("vulns") or []:
-                if v.get("id") and v["id"] not in hits.setdefault(key, []):
-                    hits[key].append(v["id"])
-            token = (res or {}).get("next_page_token")
+            package = _package_label(key)
+            if not isinstance(res, dict):
+                raise AuditError(f"OSV querybatch: expected result object for {package}")
+            vulns = res.get("vulns", [])
+            if not isinstance(vulns, list):
+                raise AuditError(f"OSV querybatch: expected vulns list for {package}")
+            for vuln in vulns:
+                vid = vuln.get("id") if isinstance(vuln, dict) else None
+                if not isinstance(vid, str) or not vid.strip() or not _utf8_encodable(vid):
+                    raise AuditError(f"OSV querybatch: invalid advisory id for {package}")
+                if vid not in hits.setdefault(key, []):
+                    hits[key].append(vid)
+            token = res.get("next_page_token")
             if token:
-                eco, name, version = key
                 if not isinstance(token, str):
-                    raise AuditError(f"OSV querybatch: invalid page token for {eco} {name} {version}")
+                    raise AuditError(f"OSV querybatch: invalid page token for {package}")
                 page = (key, token)
                 if page in seen_tokens:
-                    raise AuditError(f"OSV querybatch: repeated page token for {eco} {name} {version}")
+                    raise AuditError(f"OSV querybatch: repeated page token for {package}")
                 seen_tokens.add(page)
                 pending.append(page)
     return {p: hits[(p.ecosystem, p.name, p.version)] for p in pkgs if (p.ecosystem, p.name, p.version) in hits}
