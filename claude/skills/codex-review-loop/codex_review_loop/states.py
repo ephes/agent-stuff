@@ -20,6 +20,7 @@ ALL = frozenset({CLEAN, ISSUES} | FAILED)
 # failure_kind values. They refine a FAILED state; they never make one usable.
 KIND_MODEL_MISMATCH = "model_mismatch"      # a turn ran on another model/effort
 KIND_MODEL_UNPROVEN = "model_unproven"      # no session record proves the model
+KIND_APPROVAL_POLICY = "approval_policy"    # a turn ran under another approval policy
 KIND_FORBIDDEN_TOOL = "forbidden_tool"      # delegation or an unlisted tool
 KIND_PROVIDER = "provider"                  # capacity, rate limit, turn failed
 KIND_CYBER_POLICY = "cyber_policy"          # the provider's cyber filter refused

@@ -76,7 +76,7 @@ if not string match -q -r '^gpt-(6\.([2-9]|[1-9][0-9])|([7-9]|[1-9][0-9]+)(\.[0-
     exit 2
 end
 set reasoning_effort high
-codex -a never exec --sandbox read-only -m "$reviewer_model" \
+codex exec -c 'approval_policy="never"' --sandbox read-only -m "$reviewer_model" \
   -c "model_reasoning_effort=\"$reasoning_effort\"" - < "$prompt_file" 2>&1 | tee "$log_file"
 set statuses $pipestatus
 printf "\n[review pipeline statuses: %s]\n" "$statuses" | tee -a "$log_file"

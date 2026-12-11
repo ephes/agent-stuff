@@ -106,6 +106,11 @@ round (below).
   - `provider`, `stall`: retried in a fresh `--run-dir` after 5, 15 and 45
     minutes while the clock allows, then the documented fallback
     (`cross-agent-review-cycle`, "Provider and stall failures").
+  - `approval_policy`: a turn ran under an approval policy other than
+    `never`, so `codex exec` rejected the reviewer's commands ("approval
+    request failed") and its verdict rests on nothing it read. A retry does
+    not help; the gate is blocked until the harness matches the installed
+    Codex (`codex --version`, reference.md).
   - `model_mismatch`, `model_unproven`, `forbidden_tool`, `provider`, `stall`,
     `deadline`, `crash`, `verdict`, `preflight`, `interrupted`: see
     reference.md.
@@ -150,15 +155,18 @@ threshold.
 - A verdict counts only when the process succeeded, the final message is
   exactly the `{"verdict", "findings"}` schema (CLEAN ⇔ no findings;
   Critical/Warning/Suggestion), Codex's own session record proves every turn
-  ran the pinned model at the requested effort (and program) with no reroute,
-  and only the allowed tools appear (`exec`, `wait`, `exec_command`,
+  ran the pinned model at the requested effort (and program) with no reroute
+  and under approval policy `never`, and only the allowed tools appear (`exec`, `wait`, `exec_command`,
   `write_stdin`, `shell`, `update_plan`). Otherwise the result is `INVALID`.
 - `CODEX_HOME` is pinned for the subprocess (`CODEX_REVIEW_HOME` overrides it
   deliberately; an inherited `CODEX_HOME` is ignored), so the account that
   reviews is the one audited. The launcher runs the native binary behind the
   `codex` on `PATH`, and no variable replaces it.
-- Do not add `--dangerously-bypass-approvals-and-sandbox`, `--sandbox` or a
-  wider permission profile to get a review through, and do not point the
+- The approval policy is set inside `exec` (`-c approval_policy="never"`):
+  since Codex 0.176.0 the global `codex -a never exec` no longer reaches
+  `exec`.
+- Do not add `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`,
+  `--approve-for-me` or a wider permission profile to get a review through, and do not point the
   reviewer at the real worktree instead of its copy.
 
 ## Boundary in short
@@ -235,7 +243,8 @@ and confirm the dialog, or `xattr -d com.apple.quarantine <binary>`.
 `baseline_commit`, `slice_id`, `round`, `convergence`, `error`,
 `scoped_clean`, plus `failure_kind`, `access_program` (requested; `null`
 without the flag), `thread_id`, `session_record`, `observed_models`,
-`observed_efforts`, `observed_access_programs`, `tool_uses`,
+`observed_efforts`, `observed_access_programs`, `observed_approval_policies`,
+`tool_uses`,
 `forbidden_tool_uses`, `evidence_files`, `review_copy` (`head`, `tree`,
 `excluded`, `notes`, `removed`), `structured_output`), `review-root/` (bundle
 and evidence), `review-prompt.txt` (stdin), `output-schema.json`,

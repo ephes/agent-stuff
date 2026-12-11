@@ -12,7 +12,8 @@ def record(path, *entries):
             fh.write(json.dumps(entry) + "\n")
 
 
-TURN = {"type": "turn_context", "payload": {"model": "gpt-6.2-sol", "effort": "high"}}
+TURN = {"type": "turn_context", "payload": {"model": "gpt-6.2-sol", "effort": "high",
+                                            "approval_policy": "never"}}
 
 
 def call(name, namespace=None, kind="function_call"):
@@ -61,10 +62,30 @@ class TestAudit(unittest.TestCase):
         other = {"type": "turn_context", "payload": {"model": "gpt-6.2-sol", "effort": "low"}}
         self.assertIn("effort", self.judged(TURN, other)[1])
 
+    def test_any_turn_under_another_approval_policy_fails(self):
+        # sr-integrate49 on Codex 0.176.0: the session ran `untrusted`, every
+        # command was rejected, and the reviewer still wrote a verdict.
+        for policy in ("untrusted", "on-request", "on-failure", None):
+            with self.subTest(policy=policy):
+                payload = dict(TURN["payload"], approval_policy=policy)
+                if policy is None:
+                    del payload["approval_policy"]
+                other = {"type": "turn_context", "payload": payload}
+                result, reason = self.judged(TURN, other)
+                self.assertIn(f"approval policy {policy}, not never", reason)
+                self.assertEqual(reason, audit.judge_approval(result))
+
+    def test_a_model_mismatch_is_reported_before_the_approval_policy(self):
+        other = {"type": "turn_context", "payload": {
+            "model": "gpt-6.2-astra", "effort": "high", "approval_policy": "untrusted"}}
+        result, reason = self.judged(other)
+        self.assertIn("gpt-6.2-astra", reason)
+        self.assertNotEqual(reason, audit.judge_approval(result))
+
     def test_access_program_is_judged_only_when_asked_for(self):
         blue = {"type": "turn_context", "payload": {
             "model": "gpt-daybreak-blue-latest", "effort": "high",
-            "cyber_access_program": "daybreak_blue"}}
+            "cyber_access_program": "daybreak_blue", "approval_policy": "never"}}
         record(self.path, blue, blue)
         result = audit.audit_session(self.path)
         self.assertEqual(result.access_programs, ["daybreak_blue"] * 2)

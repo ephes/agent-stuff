@@ -26,6 +26,18 @@ ledger, slot pool and receipts are the shared implementation described in
   requested effort and, when requested, under that `cyber_access_program`, with
   no model-reroute entry (`model_mismatch`). A missing record is
   `model_unproven`, not a pass.
+- **The reviewer could run its commands.** Every turn must record
+  `approval_policy` `never` (`approval_policy` otherwise; a missing field
+  fails too). `codex exec` answers every approval request with a rejection,
+  so under `untrusted` or `on-request` each command comes back "approval
+  request failed" while the model still writes a schema-valid verdict about
+  a change it never read (sr-integrate49 on atlas, Codex 0.176.0, three
+  rounds of ISSUES "review blocked"). The policy is passed as
+  `-c approval_policy="never"` inside `exec`: from 0.176.0 the global
+  `codex -a never exec` no longer reaches `exec`, whose default became
+  `on-request` (`untrusted` with the untrusted-project override below);
+  0.172.0 defaulted to `never` and honoured both forms. A model mismatch is
+  reported first when both are wrong.
 - **One direct context.** Allowed tools: `exec` (the code-mode host through
   which the model runs sandboxed shell commands), `wait`, `exec_command`,
   `write_stdin`, `shell`, `update_plan`. A `collaboration.*` call, a subagent

@@ -9,6 +9,9 @@ So the verdict is only accepted after that record has been read and it shows:
 
 - at least one turn, and every turn on the pinned model and effort - and,
   when the caller asked for a cyber access program, under that program;
+- every turn under the approval policy `never`: under any other policy
+  `codex exec` rejects each command the reviewer runs ("approval request
+  failed"), and a verdict written without reading the change is no review;
 - no model reroute, which Codex records when the server answers with a model
   other than the one requested;
 - only allowlisted tools, and no delegation of any kind.
@@ -21,7 +24,7 @@ import json
 import os
 from dataclasses import dataclass, field
 
-from .command import below_floor
+from .command import APPROVAL_POLICY, below_floor
 
 #: Tools the reviewer may call. `exec` is the code-mode host through which
 #: gpt-6.2-sol runs sandboxed shell commands; the others are the plain shell tool
@@ -75,6 +78,7 @@ class Audit:
     models: list = field(default_factory=list)
     efforts: list = field(default_factory=list)
     access_programs: list = field(default_factory=list)
+    approval_policies: list = field(default_factory=list)
     #: `codex_error_info` tags of failed turns, e.g. "cyber_policy".
     error_infos: list = field(default_factory=list)
     reroutes: list = field(default_factory=list)
@@ -170,6 +174,7 @@ def _audit_session(path, audit):
                 _remember(audit, "models", payload.get("model"))
                 _remember(audit, "efforts", payload.get("effort"))
                 _remember(audit, "access_programs", payload.get("cyber_access_program"))
+                _remember(audit, "approval_policies", payload.get("approval_policy"))
             elif kind in DELEGATION_RECORDS:
                 _remember(audit, "forbidden", kind)
             elif kind == "response_item" and payload.get("type") in (
@@ -228,4 +233,16 @@ def judge(audit, *, model, effort, access_program=None):
                     f"{', '.join(wrong_programs)}, not {access_program}")
     if audit.reroutes:
         return "session record shows a model reroute: " + "; ".join(audit.reroutes)
+    return judge_approval(audit)
+
+
+def judge_approval(audit):
+    """None when every turn ran under `APPROVAL_POLICY`, else the reason. A
+    turn without the field proves nothing and fails as well."""
+    wrong = sorted({str(p) for p in audit.approval_policies
+                    if p != APPROVAL_POLICY})
+    if wrong:
+        return (f"turn ran under approval policy {', '.join(wrong)}, not "
+                f"{APPROVAL_POLICY}: codex exec rejects every approval request, "
+                f"so the reviewer could not run its commands")
     return None

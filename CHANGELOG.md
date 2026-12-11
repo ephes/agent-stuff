@@ -5,6 +5,11 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `codex-review-loop` works with Codex 0.176.0 again (atlas, 2026-12-11: every reviewer command
+  was rejected with "approval request failed"). The approval policy `never` is passed inside
+  `exec`, and a session that ran under another policy is a failed review (`failure_kind`
+  `approval_policy`), never a verdict. The manual tmux fallback in `cross-agent-review-cycle`
+  passes the policy the same way. Details in the harness changelog.
 - Side sessions of the Claude app (owner 2026-12-10): a side session is finished only when its
   results (reports, decisions, plans) are committed and pushed to ops-meta `reviews/`. The app's notes folder `~/Library/Application Support/Claude/side-session-notes/`
   is a pass-through that workspace-gc now empties of files older than 14 days (its changelog).

@@ -39,6 +39,7 @@ class ReviewResult:
     observed_models: list = field(default_factory=list)
     observed_efforts: list = field(default_factory=list)
     observed_access_programs: list = field(default_factory=list)
+    observed_approval_policies: list = field(default_factory=list)
     tool_uses: list = field(default_factory=list)
     forbidden_tool_uses: list = field(default_factory=list)
     structured_output: dict | None = None

@@ -15,6 +15,7 @@ class TestResultContract(unittest.TestCase):
             failure_kind='model_unproven', thread_id='invented-thread',
             session_record='/synthetic/rollout.jsonl', observed_models=['synthetic-model'],
             observed_efforts=['high'], observed_access_programs=['synthetic-program'],
+            observed_approval_policies=['never'],
             tool_uses=['exec'], forbidden_tool_uses=['synthetic.tool'],
             evidence_files=[{'file': 'evidence/01-test', 'redacted': True}],
             review_copy={'head': 'invented-head', 'removed': True},
@@ -38,6 +39,7 @@ class TestResultContract(unittest.TestCase):
         first, second = self.make(), self.make()
         for field in ('items','skipped_files','truncations','redactions','evidence_files',
                       'observed_models','observed_efforts','observed_access_programs',
+                      'observed_approval_policies',
                       'tool_uses','forbidden_tool_uses'):
             getattr(first, field).append('one')
             self.assertEqual(getattr(second, field), [])

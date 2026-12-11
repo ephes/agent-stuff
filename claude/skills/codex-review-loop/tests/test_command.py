@@ -156,7 +156,7 @@ class TestCommand(unittest.TestCase):
 
     def test_pins_model_effort_profile_and_stdin(self):
         c = self.cmd
-        self.assertEqual(c[:4], ["codex", "-a", "never", "exec"])
+        self.assertEqual(c[:2], ["codex", "exec"])
         self.assertEqual(c[c.index("-m") + 1], "gpt-6.2-sol")
         self.assertEqual(c[-1], "-")
         self.assertIn('model_reasoning_effort="high"', self.overrides())
@@ -169,6 +169,19 @@ class TestCommand(unittest.TestCase):
             self.assertIn(flag, c)
         self.assertNotIn("--sandbox", c)
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", c)
+
+    def test_approval_policy_never_reaches_exec(self):
+        # Codex 0.176.0 ignores a global `-a never` before `exec` and ran the
+        # review `untrusted`, rejecting every command; only the override
+        # inside `exec` holds. Nothing else may set the policy.
+        self.assertIn('approval_policy="never"', self.overrides())
+        self.assertGreater(self.cmd.index('approval_policy="never"'),
+                           self.cmd.index("exec"))
+        for flag in ("-a", "--ask-for-approval", "--approve-for-me"):
+            self.assertNotIn(flag, self.cmd)
+        self.assertEqual([o for o in self.overrides()
+                          if o.startswith("approval")],
+                         ['approval_policy="never"'])
 
     def test_effort_is_selectable_but_only_from_the_list(self):
         kw = dict(codex_bin="codex", review_root=self.root, copy=self.copy,
