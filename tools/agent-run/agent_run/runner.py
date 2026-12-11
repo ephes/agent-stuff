@@ -121,6 +121,23 @@ def finish_payload(att, res):
     return body
 
 
+def delivery_lock(adir, *, wait=False):
+    """Lock this attempt against delivery, resync and GC. The caller closes the handle."""
+    try:
+        fh = open(adir / ".deliver.lock", "a")
+    except FileNotFoundError:
+        return None  # GC already removed the attempt
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fh.close()
+        return None
+    except OSError:
+        fh.close()
+        raise
+    return fh
+
+
 def deliver_attempt(client, adir, deadline=None):
     """Upload a pending bundle, prove it from the work app in a fresh clone, then ``finish``.
     Idempotent and resumable (progress in result.json), one deliverer per attempt at a time
@@ -128,15 +145,15 @@ def deliver_attempt(client, adir, deadline=None):
     again later (another deliverer busy, proof could not run).
     Raises api.Unreachable while the app is away (the spool stays)."""
     adir = Path(adir)
-    with open(adir / ".deliver.lock", "a") as lockf:
-        try:
-            fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return False
-        return _deliver_locked(client, adir, deadline)
+    held = delivery_lock(adir)
+    if held is None:
+        return False
+    with held:
+        return deliver_locked(client, adir, deadline)
 
 
-def _deliver_locked(client, adir, deadline):
+def deliver_locked(client, adir, deadline=None):
+    """Deliver while the caller owns the attempt's delivery lock."""
     deadline = DELIVER_DEADLINE_S if deadline is None else deadline
     if (adir / "delivered.json").exists():
         return True
@@ -243,7 +260,8 @@ def _prior_intents(name, current_aid, open_intents):
     out = {i["sha"]: dict(i) for i in open_intents or [] if i.get("sha")}
     rdir = store.state_dir() / name
     for ad in sorted(rdir.iterdir()) if rdir.is_dir() else []:
-        if ad.name == current_aid or not ad.is_dir():
+        # ".gc-*": an attempt GC already took out of the spool.
+        if ad.name == current_aid or ad.name.startswith(".") or not ad.is_dir():
             continue
         for rec in store.read_journal(ad / "journal.jsonl"):
             if rec.get("type") == "intent" and rec.get("sha") in out and rec.get("branch"):

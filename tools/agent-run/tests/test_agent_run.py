@@ -1081,6 +1081,122 @@ class DeliverTests(Base):
         self.assertTrue(b.exists() and c.exists())
 
 
+    def test_gc_mixed_receipts_and_expiry_boundary(self):
+        now = dt.datetime(2026, 12, 11, 12, tzinfo=dt.timezone.utc)
+        cutoff = now - dt.timedelta(days=14)
+        invalid = [b'{', b'\xff', b'null', b'[]', b'{}', b'{"at": 1}', b'{"at": "bad"}',
+                   json.dumps({"at": cutoff.replace(tzinfo=None).isoformat()}).encode(),
+                   json.dumps({"at": store.iso(now + dt.timedelta(seconds=1))}).encode()]
+        kept = []
+        for i, raw in enumerate(invalid):
+            adir = self._fake_attempt(f"bad-{i}", "ended")
+            (adir / "delivered.json").write_bytes(raw)
+            kept.append(adir)
+        boundary = self._fake_attempt("boundary", "ended")
+        offset = dt.timezone(dt.timedelta(hours=2))
+        store.write_json(boundary / "delivered.json", {"at": store.iso(cutoff.astimezone(offset))})
+        expired = self._fake_attempt("expired", "ended")
+        store.write_json(expired / "delivered.json", {"at": store.iso(cutoff - dt.timedelta(seconds=1))})
+        with mock.patch.object(store, "now", return_value=now), redirect_stderr(io.StringIO()) as err:
+            self.assertEqual([str(expired)], ticks.gc())
+        self.assertFalse(expired.exists())
+        self.assertTrue(boundary.exists())
+        for adir in kept:
+            self.assertTrue(adir.exists())
+            self.assertIn(f"{adir.parent.name}/{adir.name}", err.getvalue())
+
+    def test_gc_rechecks_withdrawn_receipt(self):
+        adir = self._fake_attempt("withdrawn", "ended")
+        receipt = adir / "delivered.json"
+        store.write_json(receipt, {"at": store.iso(store.now() - dt.timedelta(days=15))})
+        read_json = store.read_json
+
+        def withdraw_after_read(path, *args):
+            value = read_json(path, *args)
+            if path == receipt:
+                receipt.unlink(missing_ok=True)
+            return value
+
+        with mock.patch.object(store, "read_json", side_effect=withdraw_after_read):
+            self.assertEqual([], ticks.gc())
+        self.assertTrue((adir / "attempt.json").exists())
+
+    def test_gc_takes_the_attempt_out_of_the_spool_before_deleting_it(self):
+        adir = self._fake_attempt("moved", "ended")
+        store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - dt.timedelta(days=15))})
+        rmtree = shutil.rmtree
+
+        def delete_lock_first(path, *args, **kwargs):
+            lock = Path(path) / ".deliver.lock"
+            if lock.exists():
+                lock.unlink()  # rmtree may remove the lock file first
+                # a resync arriving now must not find the attempt again
+                self.assertIsNone(runner.delivery_lock(adir))
+                self.assertEqual([], [a for _, _, a in store.attempts() if a.parent == adir.parent])
+            rmtree(path, *args, **kwargs)
+
+        with mock.patch.object(ticks.shutil, "rmtree", side_effect=delete_lock_first):
+            self.assertEqual([str(adir)], ticks.gc())
+        self.assertFalse(adir.exists())
+        self.assertEqual([], list(adir.parent.glob(".gc-*")))
+
+    def test_prior_intents_ignore_attempts_gc_took_out_of_the_spool(self):
+        rdir = store.state_dir() / "clerk-run"
+        for aid, branch in ((".gc-00000000000000000000000000000001", "staging"),
+                            ("00000000000000000000000000000002", "main")):
+            (rdir / aid).mkdir(parents=True)
+            store.journal_append(rdir / aid / "journal.jsonl",
+                                 {"type": "intent", "sha": "abc", "branch": branch})
+        prior = runner._prior_intents("clerk-run", "current", [{"sha": "abc"}])
+        self.assertEqual([{"sha": "abc", "branch": "main"}], prior)
+
+    def test_gc_reports_an_attempt_it_could_not_delete(self):
+        adir = self._fake_attempt("stuck", "ended")
+        store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - dt.timedelta(days=15))})
+        unlink = os.unlink
+
+        def read_only(path, *args, **kwargs):
+            if os.fspath(path).endswith("attempt.json"):
+                raise PermissionError("read-only")
+            return unlink(path, *args, **kwargs)
+
+        with mock.patch.object(os, "unlink", side_effect=read_only), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual([str(adir)], ticks.gc())
+        self.assertIn(f"{adir.parent.name}/.gc-{adir.name}: could not delete", err.getvalue())
+
+    def test_gc_finishes_a_deletion_another_gc_overlaps(self):
+        # Before Python 3.13 rmtree stops at a child another process removed meanwhile.
+        tomb = store.state_dir() / "overlap" / ".gc-00000000000000000000000000000003"
+        (tomb / "sub").mkdir(parents=True)
+        for name in ("attempt.json", "result.json", "sub/journal.jsonl"):
+            (tomb / name).write_text("{}")
+        unlink = os.unlink
+        raced = []
+
+        def removed_meanwhile(path, *args, **kwargs):
+            if os.fspath(path).endswith("attempt.json") and not raced:
+                raced.append(path)
+                unlink(path, *args, **kwargs)  # the other GC was faster
+                raise FileNotFoundError(path)
+            return unlink(path, *args, **kwargs)
+
+        with mock.patch.object(os, "unlink", side_effect=removed_meanwhile), \
+                redirect_stderr(io.StringIO()) as err:
+            ticks._remove_tomb(tomb)
+        self.assertTrue(raced)
+        self.assertFalse(tomb.exists())
+        self.assertEqual("", err.getvalue())
+
+    def test_gc_skips_attempt_with_delivery_in_progress(self):
+        import fcntl
+        adir = self._fake_attempt("busy", "ended")
+        store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - dt.timedelta(days=15))})
+        with open(adir / ".deliver.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual([], ticks.gc())
+        self.assertEqual([str(adir)], ticks.gc())
+
     def test_one_deliverer_per_attempt(self):
         import fcntl
         adir = self._fake_attempt("d8", "ended")
@@ -1208,7 +1324,14 @@ class HandoffTests(Base):
         self.st.add_run(name="r2", brief="FAKE: true\n", item="it")
         self.assertEqual(0, self.agent_run("r2").returncode)
         n = len(self.st.finish_bodies)
-        with mock.patch.object(self.client, "resync", return_value={"run": {}}):
+        adir = self.only_attempt("r2")
+        store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - dt.timedelta(days=15))})
+
+        def resync_during_gc(record):
+            self.assertEqual([], ticks.gc())  # restore owns the delivery lock until finish
+            return {"run": {}}
+
+        with mock.patch.object(self.client, "resync", side_effect=resync_during_gc):
             self.assertEqual(1, ticks.resync(self.client))
         self.assertEqual(n + 1, len(self.st.finish_bodies))   # sent again: a replay
         self.assertEqual(self.st.finish_bodies[-1], self.st.finish_bodies[n - 1])
