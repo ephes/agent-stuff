@@ -1153,10 +1153,40 @@ class DeliverTests(Base):
     def test_gc_reports_an_attempt_it_could_not_delete(self):
         adir = self._fake_attempt("stuck", "ended")
         store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - dt.timedelta(days=15))})
-        with mock.patch.object(ticks.shutil, "rmtree", side_effect=PermissionError("read-only")), \
+        unlink = os.unlink
+
+        def read_only(path, *args, **kwargs):
+            if os.fspath(path).endswith("attempt.json"):
+                raise PermissionError("read-only")
+            return unlink(path, *args, **kwargs)
+
+        with mock.patch.object(os, "unlink", side_effect=read_only), \
                 redirect_stderr(io.StringIO()) as err:
             self.assertEqual([str(adir)], ticks.gc())
         self.assertIn(f"{adir.parent.name}/.gc-{adir.name}: could not delete", err.getvalue())
+
+    def test_gc_finishes_a_deletion_another_gc_overlaps(self):
+        # Before Python 3.13 rmtree stops at a child another process removed meanwhile.
+        tomb = store.state_dir() / "overlap" / ".gc-00000000000000000000000000000003"
+        (tomb / "sub").mkdir(parents=True)
+        for name in ("attempt.json", "result.json", "sub/journal.jsonl"):
+            (tomb / name).write_text("{}")
+        unlink = os.unlink
+        raced = []
+
+        def removed_meanwhile(path, *args, **kwargs):
+            if os.fspath(path).endswith("attempt.json") and not raced:
+                raced.append(path)
+                unlink(path, *args, **kwargs)  # the other GC was faster
+                raise FileNotFoundError(path)
+            return unlink(path, *args, **kwargs)
+
+        with mock.patch.object(os, "unlink", side_effect=removed_meanwhile), \
+                redirect_stderr(io.StringIO()) as err:
+            ticks._remove_tomb(tomb)
+        self.assertTrue(raced)
+        self.assertFalse(tomb.exists())
+        self.assertEqual("", err.getvalue())
 
     def test_gc_skips_attempt_with_delivery_in_progress(self):
         import fcntl
