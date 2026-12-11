@@ -13,6 +13,10 @@
   `result.json` gains `observed_approval_policies`. The fake reviewer plays 0.176.0's resolution
   (only the override inside `exec` counts), so the old argv fails the suite. The manual tmux
   fallback in `cross-agent-review-cycle` uses the same override.
+- Canary on Codex 0.176.0 with `gpt-6.2-sol` (atlas, 2026-12-11): the boundary test passed. The
+  signal check failed: 0.176.0 exits `1` on SIGTERM instead of dying of it, so a reviewer killed
+  after a completed turn now ends `CRASHED` instead of being judged. Kept fail-closed; documented
+  in `reference.md` (**Lifecycle**, **Canary**) and `SKILL.md`.
 - Review only until returns diminish (owner 2026-12-10): `SKILL.md` refers to
   `cross-agent-review-cycle`, **Review Until Diminishing Returns**. Exit `1` says that another
   round follows only after a behaviour finding; exit `4` no longer says that it never ends the

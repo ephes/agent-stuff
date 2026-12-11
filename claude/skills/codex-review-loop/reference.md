@@ -149,7 +149,9 @@ holds every command's output) and the filesystem. It also plants a marker in
 the caller's environment and one in Codex's own, has the model run `env` and
 `printenv`, and requires both absent. Demonstrated against Codex 0.159.1 (last
 re-run 0.163.0, 2026-10-22) on macOS and 0.162.1 on Linux (bubblewrap,
-2026-11-04) with the Sol model pinned then; not yet re-run on `gpt-6.2-sol`.
+2026-11-04) with the Sol model pinned then; re-run on macOS with
+`gpt-6.2-sol` and Codex 0.176.0 (atlas, 2026-12-11, after the approval-policy
+fix): the boundary test passed.
 The boundary is Codex's enforcement; the harness cannot re-prove it per run.
 
 ## Lifecycle
@@ -167,7 +169,12 @@ The boundary is Codex's enforcement; the harness cannot re-prove it per run.
   ends such a launch.
 - The native binary is started, not the npm `codex` launcher, whose own SIGTERM
   handler exits 0 after its child is killed; the native status is the OS's
-  (`-15`, `-9`; live `TestLiveSignalAttribution`). A `codex` script whose
+  (`-15`, `-9`; live `TestLiveSignalAttribution`). Codex 0.176.0 breaks
+  this: the native binary catches SIGTERM and exits `1` (atlas, 2026-12-11,
+  with the old and the new argv alike), and `TestLiveSignalAttribution`
+  fails. The harness still accepts only a negative status, so a reviewer
+  killed after `turn.completed` is `CRASHED`, not judged: fail-closed, but a
+  post-turn hang now costs the round. A `codex` script whose
   native binary cannot be found is a `preflight` failure, never run through
   the launcher.
 - The harness kills the whole process group and checks that the group is gone,

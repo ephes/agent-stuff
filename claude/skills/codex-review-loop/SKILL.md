@@ -191,9 +191,10 @@ CODEX_REVIEW_RUN_CANARY=1 python3 -m unittest tests.test_canary -v
 CODEX_REVIEW_RUN_SANDBOX=1 python3.14 -m unittest tests.test_sandbox_powsybl -v
 ```
 
-The canary has not been re-run against `gpt-6.2-sol` yet (the 2026-11-18 switch
-changed only the pinned id); re-run it before relying on the boundary claim
-for the new model.
+The boundary canary passed against `gpt-6.2-sol` on Codex 0.176.0 (atlas,
+2026-12-11). Its signal check fails there: 0.176.0 exits `1` on SIGTERM, so a
+reviewer the harness kills after a completed turn ends `CRASHED` instead of
+being judged (fail-closed; reference.md, **Lifecycle**).
 
 ## Security reviews (Daybreak)
 
