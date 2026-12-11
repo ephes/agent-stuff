@@ -82,6 +82,7 @@ def git_tracked(top: Path) -> list[Path] | None:
     """The tracked lockfiles of a git checkout's top directory (untracked copies, build output and
     vendored trees left out), or None for an ordinary directory."""
     try:
+        # Even a broken .git link marks a checkout whose inventory must come from Git.
         (top / ".git").lstat()
     except FileNotFoundError:
         return None
