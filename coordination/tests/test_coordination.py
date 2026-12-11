@@ -67,7 +67,7 @@ class CoordinationTests(unittest.TestCase):
         clerk = rules.render("clerk.md", NAME="merge-x", JOB="x", REPO="ephes/demo",
                              RULES="rules/common.md")
         self.assertIn("merge-x", clerk)
-        impl = rules.render("implement.md", N="x", NR="1", R="demo", BL="B01 (t: a)")
+        impl = rules.render("implement.md", N="x", SCOUT="scout1", STEM="scout-round1", R="demo", BL="B01 (t: a)")
         self.assertIn("demo", impl)
 
 

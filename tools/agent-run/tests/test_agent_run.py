@@ -1494,6 +1494,67 @@ class ScheduleTests(Base):
         self.assertEqual([], again)
         self.assertEqual(4, len(skipped2))
 
+    def test_named_rounds_share_a_repo(self):
+        names = ["scout-ak-1211-day", "scout-al-1211-day"]
+        for scout, rank in zip(names, ["AK1", "AL1"]):
+            self.st.add_run(name=scout, kind="scout", state="finished", report="See workspace")
+            base = store.workspaces() / f"ws-{scout}"
+            base.mkdir(parents=True)
+            (base / "scout-round1211.md").write_text("wrong round")
+            (base / f"{scout}.md").write_text(
+                f"| Rang | Repo und Ziel | Aufwand |\n|---|---|---|\n"
+                f"| {rank} | demo · Fix | 3 h |\n\n| 2 | other / Noise | ignored |")
+        planned, skipped = schedule.plan_round(self.client, names[0], dry_run=True)
+        self.assertEqual(1, len(planned))
+        self.assertEqual([], skipped)
+        self.assertNotIn(planned[0], self.st.runs)
+        self.assertEqual((planned, []), schedule.plan_round(self.client, names[0]))
+        first = self.st.runs[planned[0]]
+        self.assertIn("AK1 (Fix)", first["brief"])
+        self.assertIn(f"{names[0]}.md", first["brief"])
+        self.assertEqual([], schedule.plan_round(self.client, names[1])[0])
+        first.update(state="finished", handoff_state="stored")
+        self.assertEqual([], schedule.plan_round(self.client, names[1])[0])
+        first["handoff_state"] = "integrated"
+        with mock.patch.object(self.client, "create_run", wraps=self.client.create_run) as create:
+            self.assertEqual([], schedule.plan_round(self.client, names[0])[0])
+            create.assert_not_called()
+        second, skipped = schedule.plan_round(self.client, names[1])
+        self.assertEqual(1, len(second))
+        self.assertNotEqual(planned, second)
+        self.assertIn("AL1 (Fix)", self.st.runs[second[0]]["brief"])
+
+    def test_named_run_length_keeps_clerk_and_long_scouts_distinct(self):
+        scout = "scout-" + "x" * 143
+        first = schedule.implement_name(scout + "a", None, "demo")
+        second = schedule.implement_name(scout + "b", None, "demo")
+        self.assertNotEqual(first, second)
+        self.assertEqual(150, len("merge-" + first))
+
+    def test_invalid_or_ambiguous_round_reports(self):
+        header = "| Rang | Repo und Ziel |\n|---|---|\n"
+        row = "| AK1 | demo · First |\n"
+        for report in ("no bundle list", header, header + row * 2, (header + row) * 2,
+                       header + row + "| AK2 | other |", "```bundles\ndemo\tA\nbad\n```",
+                       "```bundles\n\n```", "```bundles\ndemo\tA\n",
+                       "```bundles\ndemo\tA\n```\n" * 2):
+            with self.subTest(report=report):
+                self.st.add_run(name="scout-ak", kind="scout", state="finished", report=report)
+                with self.assertRaises(ValueError):
+                    schedule.plan_round(self.client, "scout-ak")
+        self.assertEqual(["scout-ak"], list(self.st.runs))
+
+    def test_workspace_bundles_block_precedes_table(self):
+        scout = "scout-ak"
+        self.st.add_run(name=scout, kind="scout", state="finished")
+        base = store.workspaces() / f"ws-cx-{scout}"
+        base.mkdir(parents=True)
+        (base / f"{scout}.md").write_text(
+            "| Rang | Repo und Ziel |\n|---|---|\n| AK1 | other · Fix |\n"
+            "```bundles\ndemo\tAK2 Fix\n```\n")
+        created, _ = schedule.plan_round(self.client, scout)
+        self.assertEqual(["ephes/demo"], [self.st.runs[name]["repo"] for name in created])
+
     def test_parse_markdown_table(self):
         md = "| B01 — Title one | demo: slug-a → slug-b | 1 h |\n| 7 | other / Upload | s-c | 5 h |\n"
         self.assertEqual({"demo": ["B01 (Title one: slug-a → slug-b)"],
