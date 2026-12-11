@@ -433,12 +433,15 @@ class AuditTest(Base):
         with patch.object(self.osv, "post", return_value=None):
             rc, out, _ = self.run_cli(self.tmp / "rs", "--json")
         self.assertEqual(2, rc)
-        self.assertIn("1 queries, no results", json.loads(out)["errors"][0])
+        error = json.loads(out)["errors"][0]
+        self.assertIn("1 queries, no results", error)
+        self.assertIn("crates.io serde_json 1.0.154", error)
 
     def test_invalid_result_identifies_the_package(self):
         for row in (None, [], {"vulns": None}, {"vulns": {}}, {"vulns": "x"},
                     {"vulns": [None]}, {"vulns": [{}]}, {"vulns": [{"id": 7}]},
-                    {"vulns": [{"id": ""}]}, {"vulns": [{"id": "  "}]}):
+                    {"vulns": [{"id": ""}]}, {"vulns": [{"id": "  "}]},
+                    {"vulns": [{"id": "GHSA-\ud800"}]}):
             with self.subTest(row=row), patch.object(self.osv, "post", return_value={"results": [row]}):
                 rc, out, _ = self.run_cli(self.tmp / "rs", "--json")
                 self.assertEqual(2, rc)

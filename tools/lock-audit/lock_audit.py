@@ -537,6 +537,15 @@ class UrllibTransport:
         return self._call(urllib.request.Request(self.base + path, headers={"User-Agent": "lock-audit"}))
 
 
+def _utf8_encodable(text: str) -> bool:
+    """False for strings with lone surrogates, which JSON allows but URLs and UTF-8 output cannot carry."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, list[str]]:
     """Collect advisory ids from querybatch, following new page tokens per package version.
     Raise AuditError for malformed results, vulnerability lists, advisory ids or page tokens
@@ -556,8 +565,9 @@ def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, 
         response = transport.post("/v1/querybatch", {"queries": queries})
         results = response.get("results") if isinstance(response, dict) else None
         if not isinstance(results, list) or len(results) != len(block):
+            scope = f" for {' '.join(block[0][0])}" if len(block) == 1 else ""
             raise AuditError(f"OSV querybatch: {len(block)} queries, "
-                             f"{len(results) if isinstance(results, list) else 'no'} results")
+                             f"{len(results) if isinstance(results, list) else 'no'} results{scope}")
         for (key, _), res in zip(block, results):
             package = " ".join(key)
             if not isinstance(res, dict):
@@ -567,7 +577,7 @@ def query_ids(transport, pkgs: list[Package], batch_size: int) -> dict[Package, 
                 raise AuditError(f"OSV querybatch: expected vulns list for {package}")
             for vuln in vulns:
                 vid = vuln.get("id") if isinstance(vuln, dict) else None
-                if not isinstance(vid, str) or not vid.strip():
+                if not isinstance(vid, str) or not vid.strip() or not _utf8_encodable(vid):
                     raise AuditError(f"OSV querybatch: invalid advisory id for {package}")
                 if vid not in hits.setdefault(key, []):
                     hits[key].append(vid)

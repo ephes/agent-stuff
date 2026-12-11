@@ -109,7 +109,7 @@ token for the same ecosystem, package and version, or supplies a nonempty token 
 type, the audit stops with exit 2. In JSON output,
 `errors` names the affected package version and `findings` is empty. The same applies
 when a result on any page is not an object, its `vulns` field is present but is not a list,
-or a list entry lacks a nonblank string `id`. Both `{}` and `{"vulns": []}` are valid empty results.
+or a list entry lacks a nonblank string `id` that is valid Unicode. Both `{}` and `{"vulns": []}` are valid empty results.
 
 ## Allowlist
 
