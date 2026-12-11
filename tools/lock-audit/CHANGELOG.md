@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A malformed OSV result, vulnerability list or advisory ID on any page now gives exit 2
+  and identifies the affected package version in text and JSON output.
+
 - Added an offline `--preview` in text and JSON showing queryable and withheld package records per lockfile.
 - An allowlist with unknown top-level keys (for example a misspelled `[[allows]]`) or an unresolvable
   `~user` path is now an error (exit 2). The tracked-file scan runs `git ls-files` with
