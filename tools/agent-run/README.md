@@ -305,8 +305,11 @@ the brief tells the clerk what is already pushed.
   restored app has already ended keeps its delivery as it is. Live attempts are re-reported as
   `running`. A 409 (other kind/item, another active attempt) is logged
   and that attempt is left for the coordinator.
-- `gc`: removes attempt directories 14 days after the confirmed finish (never before; never one
-  without `delivered.json`), and run directories without attempts while holding their lock.
+- `gc` removes an attempt only when the timezone-aware `at` in `delivered.json` is more than
+  14 days old. Pending attempts stay in the spool. An unreadable receipt, missing or invalid
+  timestamp, or future date keeps the attempt and logs its run name and attempt ID to stderr.
+  GC skips busy deliveries and rechecks the receipt under the same lock used by delivery and
+  resync. It also removes empty run directories under their run lock.
 
 ## schedule and plan-round
 

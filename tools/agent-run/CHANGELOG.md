@@ -11,6 +11,9 @@
 - Preserve the previous result when a state write stalls or fails before replacement. Concurrent
   clerk receipts stay on separate lines, including the first receipt after a torn journal entry.
 
+- GC verifies the delivery timestamp under the attempt's delivery lock before removing its
+  spool. It reports invalid or future timestamps and continues checking the remaining attempts.
+
 - Ignore expired work-app flags when selecting the scheduler host or reading the cutover time.
 
 - The clerk's per-attempt override states the review rule of 2026-12-10 (owner: "nur bis
