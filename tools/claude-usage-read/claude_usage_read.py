@@ -6,6 +6,9 @@ no model call, no cost, no interactive dialog in a working pane. Its JSON
 
     Current week (all models): 3% used · resets Nov 12 at 7:59pm (Europe/Berlin)
 
+(Claude Code 2.1.345 and later add segments such as ``· day 3 of 7`` before
+``resets``; segments other than ``resets ...`` are skipped.)
+
 This module runs that command for one Claude config dir, parses the
 windows and prints one parseable line. ``--report`` hands the weekly windows
 (all models, plus per-model ones such as Fable) to ``work usage report``.
@@ -69,11 +72,18 @@ CACHE_SOURCE = "claude-usage-read:cache"
 DEFAULT_TIMEOUT = 60.0
 WORK_TIMEOUT = 60.0
 
+# "Current <label>: N% used", then any number of " · "-separated segments.
+# Only a "resets ..." segment is read; others (Claude Code 2.1.345 added
+# "day 3 of 7") are skipped, so a new note between "used" and "resets" does
+# not hide the window.
 _WINDOW_LINE = re.compile(
     r"^\s*Current (?P<label>[^:]+?):\s*(?P<used>\d+(?:\.\d+)?)\s*%\s*used"
-    r"(?:\s*·\s*resets\s+(?P<resets>.+?))?\s*$",
+    r"(?:\s*·(?P<rest>.*?))?\s*$",
     re.IGNORECASE,
 )
+# Any segment whose first word is "resets" counts, even with an empty value,
+# so a malformed or repeated reset fails instead of being skipped.
+_RESETS_SEGMENT = re.compile(r"^resets\b\s*(?P<resets>.*)$", re.IGNORECASE)
 _RESET_TEXT = re.compile(
     r"^(?:(?P<mon>[A-Za-z]{3,9})\.?\s+(?P<day>\d{1,2})(?:,\s*(?P<year>\d{4}))?\s+at\s+)?"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap]\.?m\.?)?"
@@ -236,7 +246,11 @@ def parse_usage_text(text: str, now: datetime) -> list[Window]:
         used = float(match["used"])
         if not 0 <= used <= 100:
             raise UsageError(f"percentage out of range in {line.strip()[:80]!r}")
-        resets = parse_reset(match["resets"], now) if match["resets"] else None
+        resets_texts = [m["resets"] for segment in (match["rest"] or "").split("·")
+                        if (m := _RESETS_SEGMENT.match(segment.strip()))]
+        if len(resets_texts) > 1:
+            raise UsageError(f"more than one reset time in {line.strip()[:80]!r}")
+        resets = parse_reset(resets_texts[0], now) if resets_texts else None
         windows.append(Window(match["label"].strip(), used, resets))
     return windows
 

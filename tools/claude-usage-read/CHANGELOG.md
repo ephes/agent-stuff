@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Claude Code 2.1.345 format: `/usage` now prints
+  `Current week (all models): 17% used · day 1 of 7 · resets Dec 17 at 8pm (Europe/Berlin)`.
+  The extra `day N of 7` segment made the all-models line unmatched, so every
+  read failed with "no 'Current week (all models)' window" (usage-collect for
+  claude-main and claude-katharina from 2026-12-11 15:04Z). The parser now
+  takes the `·`-separated segments after `N% used`, reads the `resets …`
+  segment wherever it stands and skips any other; two `resets` segments on one
+  line, or an empty one, are an error. Regression tests cover the old and the new line.
+
 - Windows missing: when `/usage` prints only "What's contributing to your
   usage?" (its `/api/oauth/usage` fetch failed, e.g. HTTP 429 for a login with
   many parallel sessions), the error now names the reason from claude's
