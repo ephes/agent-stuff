@@ -124,61 +124,115 @@ def resync(client):
     the last 14 days, deliver results, report running attempts as running."""
     done = 0
     for name, aid, adir in store.attempts():
-        att = store.read_json(adir / "attempt.json", {})
-        if store.age_s(att.get("created_at")) > store.RETENTION_DAYS * 86400:
-            continue
-        if "attempt" not in att:
-            continue  # never started on the server
-        res = store.read_json(adir / "result.json")
-        live = res is None and not _runner_dead(att)
-        running = att.get("phase") in ("running", "ended") or bool(att.get("pgid"))
-        record = {"run": create_fields(att.get("run") or {}),
-                  "attempt": {"attempt_id": aid, "host": att.get("host"),
-                              "state": "running" if running else "starting",
-                              "pid": att.get("worker_pid"), "pgid": att.get("pgid"),
-                              "process_start_time": att.get("worker_start"),
-                              "started_at": att.get("started_at")}}
-        try:
-            answer = client.resync(record) or {}
-        except api.ApiError as exc:
-            # 409: the restored run has another kind/item, or another active attempt: the
-            # coordinator decides (its local data stay); nothing is redelivered.
-            runner.log(f"resync {name}/{aid}: {exc}")
-            continue
-        # {"run", "attempt"}: 201 recreated (active), 200 the attempt the app still has. Without
-        # an attempt state, deliver again: a repeated upload/finish is a replay on the server.
-        state = (answer.get("attempt") or {}).get("state")
-        active = state is None or state in ("starting", "running")
-        if res is not None:
-            if active:
-                # the restored app lost the result (and maybe the bundle): upload (a replay if
-                # it is there), prove again and send the finish again
-                ho = res.get("handoff")
-                if ho and ho.get("state") == "bundle":
-                    for key in ("pending_since", "pending_tries", "pending_reason"):
-                        ho.pop(key, None)
-                    ho.update(uploaded=False, proof=None)
-                    runner.write_result(adir, res)
-                (adir / "delivered.json").unlink(missing_ok=True)
-            # an attempt the restored app has already ended keeps its delivery as it is
-            runner.deliver_attempt(client, adir)
-        elif live and att.get("pgid"):
-            client.running(aid, att.get("worker_pid"), att["pgid"], att.get("worker_start"))
-        done += 1
+        held = runner.delivery_lock(adir, wait=True)
+        if held is not None:
+            with held:
+                if _resync_attempt(client, name, aid, adir):
+                    done += 1
     return done
 
 
+def _resync_attempt(client, name, aid, adir):
+    att = store.read_json(adir / "attempt.json", {})
+    if store.age_s(att.get("created_at")) > store.RETENTION_DAYS * 86400:
+        return False
+    if "attempt" not in att:
+        return False  # never started on the server
+    res = store.read_json(adir / "result.json")
+    live = res is None and not _runner_dead(att)
+    running = att.get("phase") in ("running", "ended") or bool(att.get("pgid"))
+    record = {"run": create_fields(att.get("run") or {}),
+              "attempt": {"attempt_id": aid, "host": att.get("host"),
+                          "state": "running" if running else "starting",
+                          "pid": att.get("worker_pid"), "pgid": att.get("pgid"),
+                          "process_start_time": att.get("worker_start"),
+                          "started_at": att.get("started_at")}}
+    try:
+        answer = client.resync(record) or {}
+    except api.ApiError as exc:
+        # 409: the restored run has another kind/item, or another active attempt: the
+        # coordinator decides (its local data stay); nothing is redelivered.
+        runner.log(f"resync {name}/{aid}: {exc}")
+        return False
+    # {"run", "attempt"}: 201 recreated (active), 200 the attempt the app still has. Without
+    # an attempt state, deliver again: a repeated upload/finish is a replay on the server.
+    state = (answer.get("attempt") or {}).get("state")
+    active = state is None or state in ("starting", "running")
+    if res is not None:
+        if active:
+            # the restored app lost the result (and maybe the bundle): upload (a replay if
+            # it is there), prove again and send the finish again
+            ho = res.get("handoff")
+            if ho and ho.get("state") == "bundle":
+                for key in ("pending_since", "pending_tries", "pending_reason"):
+                    ho.pop(key, None)
+                ho.update(uploaded=False, proof=None)
+                runner.write_result(adir, res)
+            (adir / "delivered.json").unlink(missing_ok=True)
+        # an attempt the restored app has already ended keeps its delivery as it is
+        runner.deliver_locked(client, adir)
+    elif live and att.get("pgid"):
+        client.running(aid, att.get("worker_pid"), att["pgid"], att.get("worker_start"))
+    return True
+
+
+def _receipt_expired(adir, limit):
+    missing = object()
+    try:
+        receipt = store.read_json(adir / "delivered.json", missing)
+        if receipt is missing:
+            return False  # a pending attempt
+        at = store.parse_iso(receipt.get("at")) if isinstance(receipt, dict) else None
+        if at is None or at.tzinfo is None:
+            raise ValueError
+        age = (store.now() - at).total_seconds()
+    except (ValueError, TypeError, OSError, RecursionError):
+        reason = "unreadable receipt or missing timezone-aware timestamp"
+    else:
+        if age >= 0:
+            return age > limit
+        reason = "future timestamp"
+    runner.log(f"gc {adir.parent.name}/{adir.name}: retaining attempt: delivered.json: {reason}")
+    return False
+
+
+def _remove_tomb(path):
+    """Delete an attempt GC moved out of the spool; report what could not be deleted. Entries
+    another GC removed meanwhile (the tombstone itself or a child) do not stop the deletion."""
+    failures = []
+
+    def note(_func, failed, exc):
+        if not isinstance(exc, FileNotFoundError):
+            failures.append(f"{failed}: {exc}")
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=note)
+    else:  # Python 3.9 on atlas
+        shutil.rmtree(path, onerror=lambda func, failed, info: note(func, failed, info[1]))
+    if failures:
+        runner.log(f"gc {path.parent.name}/{path.name}: could not delete: {'; '.join(failures)}")
+
+
 def gc(days=store.RETENTION_DAYS):
-    """Remove attempt directories 14 days after the confirmed finish (never before), and those of
-    attempts that never started. Returns the removed paths."""
+    """Remove expired delivered attempts and empty run directories. Return removed attempt paths."""
     removed = []
     limit = days * 86400
-    for name, aid, adir in store.attempts():
-        delivered = store.read_json(adir / "delivered.json")
-        if not (delivered and store.age_s(delivered.get("at")) > limit):
-            continue
-        shutil.rmtree(adir)
-        removed.append(str(adir))
+    for _, _, adir in store.attempts():
+        if _receipt_expired(adir, limit):
+            held = runner.delivery_lock(adir)
+            if held is None:
+                continue
+            tomb = None
+            with held:
+                if _receipt_expired(adir, limit):
+                    # Leave the spool atomically under the lock: once the path is gone,
+                    # no resync or delivery can open a fresh lock file in it.
+                    tomb = adir.with_name(".gc-" + adir.name)
+                    _remove_tomb(tomb)  # an earlier, interrupted removal
+                    os.rename(adir, tomb)
+                    removed.append(str(adir))
+            if tomb is not None:
+                _remove_tomb(tomb)
     base = store.state_dir()
     for rd in (base.iterdir() if base.is_dir() else []):
         if rd.is_dir() and store.NAME_RE.match(rd.name):
@@ -186,6 +240,9 @@ def gc(days=store.RETENTION_DAYS):
             if held is None:
                 continue
             try:
+                for p in rd.iterdir():
+                    if p.name.startswith(".gc-"):
+                        _remove_tomb(p)  # an interrupted attempt removal
                 rest = [p for p in rd.iterdir()
                         if p.name not in (".lock", "spawn.log", "blocked.json")]
                 if not rest:
