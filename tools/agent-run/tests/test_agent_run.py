@@ -1000,6 +1000,38 @@ class DeliverTests(Base):
             ticks.deliver(self.client)
         spawn.assert_called_once_with("d6")
 
+    def test_assigned_starts_respect_cooldown_and_budget_across_ticks(self):
+        names = [f"assigned-{i}" for i in range(8)]
+        for name in names:
+            self.st.add_run(name=name, assigned_host="atlas")
+        self.st.add_run(name="elsewhere", assigned_host="studio")
+        refused = dt.datetime(2026, 12, 11, tzinfo=dt.timezone.utc)
+        for name in names:
+            store.write_json(store.run_dir(name) / "blocked.json", {"at": store.iso(refused)})
+
+        def start(name):
+            self.st.runs[name]["state"] = "running"
+
+        with mock.patch.dict(os.environ, AGENT_RUN_HOST="atlas"), \
+                mock.patch.object(store, "now", return_value=refused) as clock, \
+                mock.patch.object(ticks, "SPAWN_MAX", 3), \
+                mock.patch.object(ticks, "spawn", side_effect=start) as spawn:
+            ticks.deliver(self.client)
+            spawn.assert_not_called()
+            # The first two stay refused for another tick. Fill the budget from later entries.
+            clock.return_value += dt.timedelta(minutes=5)
+            for name in names[:2]:
+                store.write_json(store.run_dir(name) / "blocked.json", {"at": store.iso()})
+            clock.return_value += dt.timedelta(minutes=5)
+            ticks.deliver(self.client)
+            self.assertEqual(spawn.call_args_list, [mock.call(n) for n in names[2:5]])
+            spawn.reset_mock()
+            clock.return_value += dt.timedelta(minutes=5)
+            ticks.deliver(self.client)
+            self.assertEqual(spawn.call_args_list, [mock.call(n) for n in (names[0], names[1], names[5])])
+            self.assertEqual([name for name, run in self.st.runs.items() if run["state"] == "queued"],
+                             [*names[6:], "elsewhere"])
+
     def test_deliver_lists_assigned_runs_once_more_after_an_outage(self):
         self.st.add_run(name="d8", assigned_host="studio")
         real = self.client.list_runs
@@ -1470,7 +1502,7 @@ class ScheduleTests(Base):
         self.st.add_run(name="q-blocked", kind="implement", repo="ephes/a")
         self.st.add_run(name="q-other", kind="implement", repo="ephes/b")
         store.write_json(store.run_dir("q-blocked") / "blocked.json", {"at": store.iso()})
-        with mock.patch.object(ticks, "spawn"), mock.patch.object(schedule, "SPAWN_MAX", 1):
+        with mock.patch.object(ticks, "spawn"), mock.patch.object(ticks, "SPAWN_MAX", 1):
             done = schedule.schedule(self.client, host="studio")
         self.assertEqual(["q-other"], done["spawned"])
 

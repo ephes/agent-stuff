@@ -290,7 +290,9 @@ the brief tells the clerk what is already pushed.
   without result whose runner (pid **and** start time) is gone **and** whose process group is
   empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
-  starts queued runs the scheduler assigned to this host; when listing them finds the work app
+  starts up to `AGENT_RUN_SPAWN_MAX` queued runs assigned to this host per tick (default 3),
+  even on the host without an active scheduler. Locked runs and runs refused locally in the
+  past 10 minutes are skipped without using a slot. When listing assigned runs finds the work app
   unreachable (network, timeout, 5xx) it tries once more at once (atlas, 2026-12-04, 08 and 09: a
   placed run otherwise waited a whole tick).
 - `resync` (only in the restore window: the work app refuses it with 409 unless dispatch is paused,
