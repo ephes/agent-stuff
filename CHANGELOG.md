@@ -5,6 +5,12 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- An item's `--decision` is answerable in the work app (owner 2026-12-11): the app opens a question
+  for it, the owner answers by clicking the "Zu entscheiden" field, and the answer arrives in
+  `work responses` marked `decision:`. `work-ledger` (**Items**) now says to add one-click answers with
+  `--decision-option`, not to `work ask` the same question again, and to consume the answer and then
+  clear or replace the decision; `multi-agent-coordination` points coordinators there. Needs the
+  work-ledger change deployed (`work_app`) and its CLI checkout.
 - `codex-review-loop` works with Codex 0.176.0 again (atlas, 2026-12-11: every reviewer command
   was rejected with "approval request failed"). The approval policy `never` is passed inside
   `exec`, and a session that ran under another policy is a failed review (`failure_kind`
