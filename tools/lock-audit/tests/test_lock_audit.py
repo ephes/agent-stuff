@@ -429,6 +429,12 @@ class AuditTest(Base):
                 self.assertIn("serde_json", data["errors"][0])
                 self.assertIn("repeated page token", data["errors"][0])
 
+    def test_querybatch_response_must_be_an_object(self):
+        with patch.object(self.osv, "post", return_value=None):
+            rc, out, _ = self.run_cli(self.tmp / "rs", "--json")
+        self.assertEqual(2, rc)
+        self.assertIn("1 queries, no results", json.loads(out)["errors"][0])
+
     def test_invalid_result_identifies_the_package(self):
         for row in (None, [], {"vulns": None}, {"vulns": {}}, {"vulns": "x"},
                     {"vulns": [None]}, {"vulns": [{}]}, {"vulns": [{"id": 7}]},
