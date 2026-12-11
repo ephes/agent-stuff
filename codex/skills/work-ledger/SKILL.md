@@ -103,7 +103,7 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
 ## Items
 
 Slug: lowercase words with hyphens. Fields: `title`, `summary`, `decision`,
-`project`, `stage`, `owner`, `next_action`, `checked_at` (required on every
+`decision_options`, `project`, `stage`, `owner`, `next_action`, `checked_at` (required on every
 update), optional `repo_url` (network URL, never a local path), `branch`,
 `commit`, `worktree`, `blocked_reason` (required for `blocked`), `notes`,
 `evidence` (http(s) links; `--evidence` replaces the list). Omitted fields stay
@@ -119,9 +119,19 @@ Example: `--summary "Im Archiv kann ein veralteter Admin-Stand neuere
 Transkripte überschreiben. Es kommt eine Prüfung dazu, die das verhindert.
 Nutzen: keine stillen Datenverluste."` `--decision "<one plain German
 question>"` (at most 300 characters) only while the owner really has something
-to decide ("Soll m4a in Delve unterstützt werden, oder reicht mp3?"); clear it
-with `--decision ""` once answered. It is highlighted on the tile but does not
-replace `work ask` for C-class questions: ask, and mirror the question there.
+to decide ("Soll m4a in Delve unterstützt werden, oder reicht mp3?"). Since
+2026-12-11 the decision is itself the owner question: the app opens a question
+request for it (counts as *needs you*, listed on Home), and the owner answers by
+clicking the highlighted "Zu entscheiden" field on the tile, the list or the
+item page. Add one-click answers with `--decision-option "<answer>"`
+(repeatable, at most 10; free text always works); `--decision-option ''`
+removes them, and a new decision text sent without options drops the old
+ones. Do not also `work ask` the
+same question. The answer arrives in `work responses` marked `decision:`
+(JSON `"decision": true`): act on it, record the outcome, `work consume` it,
+then clear the decision (`--decision ""`) or set the next one. Re-sending the
+same decision changes nothing; a new text or new options withdraw the open
+question and ask again; `--decision ""` withdraws an unanswered one.
 
 `owner` is who acts next: `claude`, `codex`, `herdr:<workspace label>`,
 `jochen`.
