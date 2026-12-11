@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
 import os
 import re
 import socket
+import tempfile
 from pathlib import Path
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,149}$")  # the server's run-name rule
@@ -74,17 +76,29 @@ def _fsync_dir(path):
         os.close(fd)
 
 
+def _write_all(fd, data):
+    remaining = memoryview(data)
+    while remaining:
+        written = os.write(fd, remaining)
+        if written == 0:
+            raise OSError("write made no progress")
+        remaining = remaining[written:]
+
+
 def atomic_write(path, data):
     """Write bytes to a temp file in the same directory, fsync, rename, fsync the directory."""
     path = Path(path)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        try:
+            _write_all(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
     _fsync_dir(path.parent)
 
 
@@ -110,10 +124,18 @@ def update_json(path, **changes):
 def journal_append(path, record):
     """Append one JSON line and fsync before returning (the clerk's integration journal)."""
     line = (json.dumps(dict(record, at=iso()), sort_keys=True) + "\n").encode()
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, line)
-        os.fsync(fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            line = b"\n" + line
+        try:
+            _write_all(fd, line)
+            os.fsync(fd)
+        except OSError:
+            os.ftruncate(fd, size)
+            raise
     finally:
         os.close(fd)
 
@@ -121,12 +143,13 @@ def journal_append(path, record):
 def read_journal(path):
     out = []
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, "rb") as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH)
             for line in fh:
                 line = line.strip()
                 if line:
                     try:
-                        out.append(json.loads(line))
+                        out.append(json.loads(line.decode("utf-8")))
                     except ValueError:
                         continue  # a torn last line after a crash
     except FileNotFoundError:
