@@ -196,6 +196,16 @@ def _receipt_expired(adir, limit):
     return False
 
 
+def _remove_tomb(path):
+    """Delete an attempt GC moved out of the spool; report what could not be deleted."""
+    try:
+        shutil.rmtree(path)
+    except FileNotFoundError:
+        pass  # another GC already removed it
+    except OSError as exc:
+        runner.log(f"gc {path.parent.name}/{path.name}: could not delete: {exc}")
+
+
 def gc(days=store.RETENTION_DAYS):
     """Remove expired delivered attempts and empty run directories. Return removed attempt paths."""
     removed = []
@@ -211,11 +221,11 @@ def gc(days=store.RETENTION_DAYS):
                     # Leave the spool atomically under the lock: once the path is gone,
                     # no resync or delivery can open a fresh lock file in it.
                     tomb = adir.with_name(".gc-" + adir.name)
-                    shutil.rmtree(tomb, ignore_errors=True)  # an earlier, interrupted removal
+                    _remove_tomb(tomb)  # an earlier, interrupted removal
                     os.rename(adir, tomb)
                     removed.append(str(adir))
             if tomb is not None:
-                shutil.rmtree(tomb, ignore_errors=True)
+                _remove_tomb(tomb)
     base = store.state_dir()
     for rd in (base.iterdir() if base.is_dir() else []):
         if rd.is_dir() and store.NAME_RE.match(rd.name):
@@ -225,7 +235,7 @@ def gc(days=store.RETENTION_DAYS):
             try:
                 for p in rd.iterdir():
                     if p.name.startswith(".gc-"):
-                        shutil.rmtree(p, ignore_errors=True)  # an interrupted attempt removal
+                        _remove_tomb(p)  # an interrupted attempt removal
                 rest = [p for p in rd.iterdir()
                         if p.name not in (".lock", "spawn.log", "blocked.json")]
                 if not rest:

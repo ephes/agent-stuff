@@ -260,7 +260,8 @@ def _prior_intents(name, current_aid, open_intents):
     out = {i["sha"]: dict(i) for i in open_intents or [] if i.get("sha")}
     rdir = store.state_dir() / name
     for ad in sorted(rdir.iterdir()) if rdir.is_dir() else []:
-        if ad.name == current_aid or not ad.is_dir():
+        # ".gc-*": an attempt GC already took out of the spool.
+        if ad.name == current_aid or ad.name.startswith(".") or not ad.is_dir():
             continue
         for rec in store.read_journal(ad / "journal.jsonl"):
             if rec.get("type") == "intent" and rec.get("sha") in out and rec.get("branch"):
