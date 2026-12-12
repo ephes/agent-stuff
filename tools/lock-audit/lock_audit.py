@@ -150,11 +150,39 @@ def norm_pypi(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def package_tables(data: dict, key: str) -> list[dict]:
+    records = data.get(key)
+    if not isinstance(records, list) or not all(isinstance(p, dict) for p in records):
+        raise AuditError(f"expected an array of {key} tables")
+    return records
+
+
+def required_string(record: dict, field: str) -> str:
+    value = record.get(field)
+    if not isinstance(value, str) or not value.strip():
+        raise AuditError(f"expected a nonblank string for package field {field}")
+    return value
+
+
 def parse_uv(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
-    pkgs = data.get("package", [])
+    if type(data.get("version")) is not int or data["version"] != 1:
+        raise AuditError("expected uv lockfile version 1")
+    if "package" in data and "distribution" in data:
+        raise AuditError("both package and distribution tables are present")
+    pkgs = package_tables(data, "distribution" if "distribution" in data else "package")
     by_name: dict[str, list[dict]] = {}
     for p in pkgs:
+        required_string(p, "name")
+        source = p.get("source")
+        if not isinstance(source, dict):
+            raise AuditError("expected a uv package source table")
+        kinds = source.keys() & {"registry", "git", "url", "path", "directory", "editable", "virtual"}
+        if len(kinds) != 1:
+            raise AuditError("expected one recognized uv package source")
+        required_string(source, kinds.pop())
+        if "registry" in source or "version" in p:
+            required_string(p, "version")
         by_name.setdefault(norm_pypi(p["name"]), []).append(p)
 
     def targets(dep: dict) -> list[tuple[dict, list[str]]]:
@@ -192,22 +220,42 @@ def parse_uv(text: str, label: str) -> list[Package]:
         if "registry" not in p.get("source", {}):
             continue  # path, git, editable, virtual: no registry package
         if p["source"]["registry"] not in PYPI_INDEXES:
-            out.append(Package(label, "PyPI", p["name"], str(p["version"]), PRIVATE))
+            out.append(Package(label, "PyPI", p["name"], p["version"], PRIVATE))
             continue
         g = groups.get(id(p), set())
         group = "main" if "main" in g or not roots else (",".join(sorted(g)) or "-")
-        out.append(Package(label, "PyPI", p["name"], str(p["version"]), group))
+        out.append(Package(label, "PyPI", p["name"], p["version"], group))
     return out
 
 
 def parse_cargo(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
+    if "version" in data and (type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4)):
+        raise AuditError("unsupported Cargo lockfile version")
+    if "package" in data:
+        pkgs = package_tables(data, "package")
+    elif isinstance(data.get("root"), dict) and not data["root"].get("dependencies") and data.keys() <= {
+        "root", "metadata"
+    }:
+        pkgs = []  # Old Cargo files can consist of the root crate alone.
+    else:
+        raise AuditError("expected an array of package tables")
+    if "root" in data:
+        if not isinstance(data["root"], dict):
+            raise AuditError("expected a Cargo root table")
+        pkgs = [data["root"], *pkgs]
     out = []
-    for p in data.get("package", []):
-        src = str(p.get("source", ""))
-        if src.startswith(("registry+", "sparse+")):
-            out.append(Package(label, "crates.io", p["name"], str(p["version"]),
-                               "-" if src in CRATES_SOURCES else PRIVATE))
+    for p in pkgs:
+        name = required_string(p, "name")
+        version = required_string(p, "version")
+        if "source" not in p:
+            continue  # local crate
+        src = required_string(p, "source")
+        kind, _, location = src.partition("+")
+        if kind not in {"registry", "sparse", "git", "path", "local-registry", "directory"} or not location.strip():
+            raise AuditError("expected a Cargo package source with a kind and location")
+        if kind in {"registry", "sparse"}:
+            out.append(Package(label, "crates.io", name, version, "-" if src in CRATES_SOURCES else PRIVATE))
     return out
 
 

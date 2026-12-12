@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Audit and preview report malformed uv and Cargo package tables as file errors (exit 2)
+  and continue checking valid inputs. Historical uv distribution tables and Cargo root
+  crates are recognized, including projects with only local packages.
+
 - Keep OSV advisories linked by `upstream` separate in audit results. An exception for the
   upstream advisory leaves the downstream advisory reportable. True aliases still fold together.
 
