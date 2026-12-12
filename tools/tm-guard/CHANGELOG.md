@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Reject band timestamps more than five minutes ahead of the probe and repair
-  future maxima from older probes without resetting the stall timer.
+  future maxima from older probes without resetting the stall timer. The first
+  valid timestamp after a rejected one only sets a new baseline.
 
 - Restart stall timing on a confirmed destination change. Compare counters with
   their last observed values so measurement gaps still count toward stall alerts.
