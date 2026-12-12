@@ -300,8 +300,8 @@ launch and leaves the handoff open for reconciliation.
   `delivered.json` whose runner is gone (a live runner delivers itself; one deliverer per
   attempt via `<attempt>/.deliver.lock`; bundle upload and fetch proof first, resumable), exactly once (a repeat
   `finish` is a server replay; a refusal is recorded in `delivered.json` and logged, except for a
-  clerk merge `resync` is restoring: it stays pending until a later `resync` finds the attempt
-  ended in the app). An attempt
+  clerk merge `resync` is restoring: it stays pending until the app accepts a retry or a later
+  `resync` finds the attempt ended in the app). An attempt
   without result whose runner (pid **and** start time) is gone **and** whose process group is
   empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
@@ -321,7 +321,7 @@ launch and leaves the handoff open for reconciliation.
   `running`. For an active clerk with a local merge result, resync replays the original
   acknowledged intent before sending the saved finish. This uses the attempt journal, merge SHA
   and deploy target. A missing acknowledgement, conflicting evidence (an acknowledgement of an older
-  runner names no deploy target, so several proposed targets are ambiguous), a reference to an earlier
+  runner names no deploy target, so several targets proposed before it are ambiguous), a reference to an earlier
   attempt, a refused intent or a refused finish leaves delivery pending and logs the reason. After a lost reply,
   repeat resync during the restore window. Recovery makes no model, Git or deploy calls.
   A 409 (other kind/item, another active attempt) is logged

@@ -89,6 +89,7 @@ class ClerkRestoreTests(unittest.TestCase):
                         (dict(self.proposal, prior=True), self.ack),
                         (dict(self.proposal, sha="c" * 40), self.ack),
                         (self.proposal, dict(self.ack, deploy_target="other")),
+                        (self.proposal, dict(self.ack, deploy_target="other"), self.ack),
                         (dict(self.proposal, deploy_target="other"), self.ack, self.proposal),
                         (dict(self.proposal, deploy_target=["site"]), dict(self.ack, deploy_target=["site"])),
                         (dict(self.proposal, deploy_target="other"), self.proposal, self.old_ack)]:

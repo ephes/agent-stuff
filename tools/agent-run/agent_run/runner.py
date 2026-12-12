@@ -167,8 +167,9 @@ def _restore_clerk_intent(client, adir, att, integration):
     journal = store.read_journal(adir / "journal.jsonl")
     if not all(isinstance(entry, dict) for entry in journal):
         raise ValueError("invalid journal entry")
-    if any(e.get("type") == "intent_accepted" and e.get("sha") != sha for e in journal):
-        raise ValueError("the journal acknowledges another SHA")  # the server keeps one per attempt
+    if any(e.get("type") == "intent_accepted" and (e.get("sha"), e.get("deploy_target", target)) != (sha, target)
+           for e in journal):  # the server keeps one intent per attempt
+        raise ValueError("the journal acknowledges another SHA or deploy target")
     accepted = accepted_intents(journal)
     if any(i.get("prior") for i in accepted):
         raise ValueError("the intent refers to an earlier attempt")
