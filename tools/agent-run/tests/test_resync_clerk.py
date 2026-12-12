@@ -59,6 +59,12 @@ class ClerkRestoreTests(unittest.TestCase):
         self.assertEqual(1, ticks.resync(self.client))
         self.assertEqual(["resync"], [call[0] for call in self.client.method_calls])
 
+    def test_corrected_proposal_before_acknowledgement(self):
+        self.journal(dict(self.proposal, deploy_target="typo"), self.proposal, self.ack)
+        self.assertEqual(1, ticks.resync(self.client))
+        self.client.intent.assert_called_once_with(self.aid, self.sha, "site")
+        self.client.finish.assert_called_once_with(self.aid, runner.finish_payload(self.att, self.result))
+
     def test_unproven_intent_stays_pending_even_on_delivery_tick(self):
         for entries in [(self.proposal,), (self.ack, self.proposal),
                         (dict(self.proposal, prior=True), self.ack),
