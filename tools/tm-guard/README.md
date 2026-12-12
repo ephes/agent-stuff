@@ -78,7 +78,8 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
    `DateOfStateChange` changes, or a band write is newer than the newest one
    seen in the current backup generation. For comparison, the probe keeps the last observed counters, phase,
    state-change date and stopping flag across gaps.
-   The report shows a missing measurement as null. The first observation of a
+   The report shows missing numeric measurements as null. With a readable
+   status, it reports a missing or invalid stopping flag as false. The first observation of a
    counter sets its baseline. The stall timer and all baselines reset when a
    backup starts after confirmed idle or when the `tmutil` destination UUID
    changes. The first band timestamp sets the baseline. Byte and file counts are kept as exact integers from zero up to (but
