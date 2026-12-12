@@ -513,17 +513,16 @@ def _missing(deps: Deps, now: dt.datetime, reason: str, dry_run: bool,
 def run(deps: Deps, dry_run: bool = False) -> int:
     state = deps.state_dir
     state.mkdir(parents=True, exist_ok=True)
+    now = deps.now().astimezone(STUDIO)
+    scheduled = dt.datetime.combine(now.date(), SCHEDULE_UTC, dt.timezone.utc)
+    if now < scheduled:
+        print(f"{now:%FT%T} waiting for today's scheduled pipeline")
+        return 0
+    missing_run = f"Nachtlauf vom {scheduled:%F} ({scheduled:%H:%M} UTC) fehlt"
     try:
-        try:
-            pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
-        finally:
-            # GitLab may have created the expected run while answering this request.
-            now = deps.now().astimezone(STUDIO)
-        scheduled = dt.datetime.combine(now.date(), SCHEDULE_UTC, dt.timezone.utc)
-        if now < scheduled:
-            print(f"{now:%FT%T} waiting for today's scheduled pipeline")
-            return 0
-        missing_run = f"Nachtlauf vom {scheduled:%F} ({scheduled:%H:%M} UTC) fehlt"
+        pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
+        # A late run can be created while GitLab is answering the request.
+        now = deps.now().astimezone(STUDIO)
         if not isinstance(pipelines, list):
             raise ReadError("expected a list of scheduled pipelines")
         if not pipelines:

@@ -167,6 +167,15 @@ class Run(unittest.TestCase):
                 self.assertEqual([arg(up, "--stage") for up in fake.upserts()], ["installed"])
                 self.assertEqual(len(fake.notes()), 1)
 
+    def test_before_the_scheduled_start_waits_without_contacting_gitlab(self):
+        for day, hour in ((dt.date(2026, 12, 15), 4), (dt.date(2026, 6, 15), 5)):
+            with self.subTest(day=day):
+                fake = Fake({})
+                fake.day, fake.hour = day, hour
+                self.assertEqual(w.run(fake.deps(self.state)), 0)
+                self.assertEqual(fake.glab_calls, [])
+                self.assertEqual(fake.work_calls, [])
+
     def test_pipeline_created_while_reading_the_listing(self):
         responses = red_responses("success")
         listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
