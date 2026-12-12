@@ -376,7 +376,7 @@ release, handoff, ack, findings). Dry run by default. Rules (plan § 4 Phase 3 s
   is `implement`, otherwise `scout` (`scout*`) or `worker`;
 - an open Codex handoff (report, parked, neither merged nor dropped) is settled from its clone,
   read-only (`GIT_OPTIONAL_LOCKS=0`): no own commits → handoff `none` (released); a dirty clone, a
-  missing branch with commits, a head other than the HANDOFF line or a missing clone → UNRESOLVED;
+  missing branch with local commits (including detached HEAD), a head other than the HANDOFF line or a missing clone → UNRESOLVED;
   otherwise a bundle after the object-level secret check (`blocked` on a finding), rebuilt with the
   one ref `impl/<job>` (the branch the new clerk brief names) in a scratch repository that borrows
   the clone's objects, so the clone itself is not written to. `--proof` also fetches each bundle
