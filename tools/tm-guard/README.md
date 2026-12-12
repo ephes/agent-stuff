@@ -75,6 +75,7 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
    deletion phase shows no byte counter but writes bands. A timestamp more than
    five minutes ahead of the local probe epoch fails the cross-check and is
    reported as null. The tolerance allows for probe duration and clock skew.
+   The same timestamp does not count as progress once the clock catches up.
 5. **Progress tracking** (`state.json`): a running backup makes progress
    when the phase, a counter, the percent, `Stopping` or
    `DateOfStateChange` changes, or a band write is newer than the newest one

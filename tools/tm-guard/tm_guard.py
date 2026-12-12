@@ -521,7 +521,10 @@ def band_command(bundle: str) -> str:
 
 
 def read_bands(now: int) -> tuple[str, str, int | None]:
-    """(``ok``/``failed``/``skipped``, detail, newest band write as epoch seconds)."""
+    """(``ok``/``failed``/``skipped``, detail, newest band write as epoch seconds).
+
+    A failed read has a time only when that time lies too far in the future.
+    """
 
     host = env("TM_GUARD_BAND_HOST", "root@fractal.tailde2ec.ts.net")
     bundle = env("TM_GUARD_BUNDLE", "/fast/timemachine/studio.sparsebundle")
@@ -539,7 +542,7 @@ def read_bands(now: int) -> tuple[str, str, int | None]:
     if newest is None or not 0 < newest < 10**10:
         return "failed", "band read: no band files" if not text else "band read: unreadable answer", None
     if newest > now + BAND_CLOCK_TOLERANCE:
-        return "failed", "band read: timestamp too far in the future", None
+        return "failed", "band read: timestamp too far in the future", int(newest)
     return "ok", "", int(newest)
 
 
@@ -549,7 +552,9 @@ FINGERPRINT = ("phase", "percent", "bytes", "files", "total_bytes", "total_files
 STATUS_SIGNALS = ("phase", "state_changed", "stopping")
 
 
-def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, now: int) -> tuple[dict[str, Any], int]:
+def track(
+    previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, now: int, future: int | None = None
+) -> tuple[dict[str, Any], int]:
     """The new progress state and ``stalled_seconds``.
 
     Progress is a change between observed field values, the first phase,
@@ -557,7 +562,8 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
     newest seen for this backup generation. A backup that was not running
     last time starts counting now. While ``tmutil`` does not answer, the
     count carries on from the last known progress (the tmutil rule alerts
-    on its own).
+    on its own). ``future`` is a band time rejected in this cycle: the same
+    time is no progress when the clock has caught up with it.
     """
 
     prev = previous if isinstance(previous, dict) and previous.get("format") == STATE_FORMAT else {}
@@ -571,6 +577,8 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
     elif seen is not None and seen > (previous_epoch if type(previous_epoch) is int else now) + BAND_CLOCK_TOLERANCE:
         # The old probe could persist a future maximum. Only discard the band baseline.
         seen = None
+    if future is None:
+        future = prev.get("band_future")
     running = prev.get("running") is True
     fingerprint = prev.get("fingerprint")
     destination_id = _destination_id(prev.get("destination_id"))
@@ -602,7 +610,7 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
                     progress_epoch = now
         running, fingerprint = running_now, new_fingerprint
     if band is not None and (seen is None or band > seen):
-        if running and seen is not None:
+        if running and seen is not None and band != future:
             progress_epoch = now
         seen = band
     stalled = max(0, now - progress_epoch) if running else 0
@@ -611,6 +619,7 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
         "running": running,
         "fingerprint": fingerprint,
         "band_max": seen,
+        "band_future": future,
         "destination_id": destination_id,
         "progress_epoch": progress_epoch,
         "epoch": now,
@@ -629,7 +638,10 @@ def cycle(state: Path, now: int) -> dict[str, Any]:
         band_check, band_detail, band = "skipped", "tmutil confirmed idle", None
     else:
         band_check, band_detail, band = read_bands(now)
-    progress, stalled = track(read_json(state / "state.json"), tmutil, fields, band, now)
+    future = None
+    if band_check == "failed":
+        band, future = None, band
+    progress, stalled = track(read_json(state / "state.json"), tmutil, fields, band, now, future)
     report = {
         "host": os.uname().nodename.split(".")[0],
         "tmutil": tmutil,
