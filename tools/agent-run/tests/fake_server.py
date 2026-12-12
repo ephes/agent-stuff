@@ -204,7 +204,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == "intent":
             if not run.get("integrates"):
                 return self._send(409, {"error": "not integrating"})
-            run["intents"].append({"sha": body["sha"], "deploy_target": body["deploy_target"]})
+            run["intents"].append({"attempt_id": aid, "intent": dict(body)})
             return self._send(200, {})
         if action == "bundle" and method == "PUT":
             data = raw
@@ -246,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif ho:
                     return self._send(400, {"error": "handoff only when finished"})
             if run["kind"] == "clerk" and state == "finished":
-                if body.get("merge_sha") not in [i["sha"] for i in run["intents"]] or "deploy_result" not in body:
+                if body.get("merge_sha") not in [i["intent"]["sha"] for i in run["intents"]] or "deploy_result" not in body:
                     return self._send(400, {"error": "merge_sha must match an intent"})
                 for i in run["intents"]:
                     i["resolved"] = True

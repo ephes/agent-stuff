@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -257,16 +258,29 @@ def _abort_before_model(client, adir, code, reason):
 def _prior_intents(name, current_aid, open_intents):
     """Unresolved intents of earlier attempts: the work app's ``open_intents`` plus the local
     journals of earlier attempts on this host (they also know the branch)."""
-    out = {i["sha"]: dict(i) for i in open_intents or [] if i.get("sha")}
-    rdir = store.state_dir() / name
-    for ad in sorted(rdir.iterdir()) if rdir.is_dir() else []:
-        # ".gc-*": an attempt GC already took out of the spool.
-        if ad.name == current_aid or ad.name.startswith(".") or not ad.is_dir():
-            continue
-        for rec in store.read_journal(ad / "journal.jsonl"):
-            if rec.get("type") == "intent" and rec.get("sha") in out and rec.get("branch"):
-                out[rec["sha"]].setdefault("branch", rec["branch"])
-    return list(out.values())
+    if not isinstance(open_intents, list):
+        raise ValueError("open_intents is not a list")
+    prior = []
+    for attempt in open_intents:
+        aid = attempt.get("attempt_id") if isinstance(attempt, dict) else None
+        if not isinstance(aid, str) or not store.ATTEMPT_RE.fullmatch(aid) or aid == current_aid:
+            raise ValueError("invalid prior attempt id")
+        intent = attempt.get("intent")
+        sha = intent.get("sha") if isinstance(intent, dict) else None
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError(f"invalid intent SHA for attempt {aid}")
+        target = intent.get("deploy_target")
+        if not isinstance(target, str):
+            raise ValueError(f"missing or invalid deploy target for attempt {aid}")
+        item = {"sha": sha, "deploy_target": target}
+        journal = store.state_dir() / name / aid / "journal.jsonl"
+        for rec in store.read_journal(journal):
+            if (isinstance(rec, dict) and rec.get("type") == "intent" and rec.get("sha") == sha
+                    and rec.get("deploy_target") == (target or "none") and rec.get("branch")):
+                item["branch"] = rec["branch"]
+                break
+        prior.append(item)
+    return prior
 
 
 def accepted_intents(journal):
@@ -287,14 +301,18 @@ def _clerk_setup(client, run, aid, adir, open_intents):
     if got != meta.get("sha256"):
         return None, make_result("failed", 4, "handoff bundle hash differs from the stored one",
                                  False)
-    prior = _prior_intents(run["name"], aid, open_intents)
+    try:
+        prior = _prior_intents(run["name"], aid, open_intents)
+    except (ValueError, OSError) as exc:
+        return None, make_result("failed", 4, f"earlier integration unclear: {exc}", False,
+                                 integration={"outcome": "deploy_unclear"})
     for p in prior:
         try:
             p["pushed"] = handoff.integration_on_remote(run["repo"], p["sha"], p.get("branch"))
         except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
             return None, make_result("failed", 4, f"cannot check the earlier intent: {exc}", False)
     done = [p for p in prior if p["pushed"] and not p.get("deploy_target")]
-    if done:
+    if done and len(done) == len(prior):
         # pushed and nothing to deploy: only the completion is left (plan § 3.7 clerk restart)
         p = done[0]
         store.journal_append(adir / "journal.jsonl", {"type": "intent", "sha": p["sha"],
@@ -304,7 +322,7 @@ def _clerk_setup(client, run, aid, adir, open_intents):
         integ = dict(sha=p["sha"], branch=p.get("branch"), pushed=True, deploy="none",
                      outcome="merged", deploy_result="none (integrated by an earlier attempt)")
         return None, make_result("finished", 0, f"integration {p['sha']} was already on the"
-                                 " remote (earlier attempt); completion recorded", False,
+                                 f" remote (branch: {p.get('branch') or 'unknown'}); completion recorded", False,
                                  integration=integ)
     return {"bundle": bundle, "meta": meta, "prior": prior}, None
 

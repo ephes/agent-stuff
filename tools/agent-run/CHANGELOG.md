@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recover prior integrations from the work app on clerk restart, including the deploy target
+  and the branch when its attempt journal is available. Report unreadable intents before launch.
+
 - After delivering results, the host now limits assigned starts per tick and waits ten minutes
   before retrying a locally refused run, using the same settings as the scheduler.
 

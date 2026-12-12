@@ -277,9 +277,13 @@ Concurrent journal writers take turns. If a crash leaves an unfinished line, the
 starts a fresh line. Recovery skips malformed lines and reads the complete receipts in order.
 State files such as `result.json` are replaced only after all bytes have been written and synced.
 
-A restarted clerk sees `open_intents` (plus the branch from local journals): an intent already on
-the remote without a deploy target is only booked (`finish` without starting a model); otherwise
-the brief tells the clerk what is already pushed.
+A restarted clerk reads the commit and deploy target from each open attempt returned by the
+work app. Its matching local journal supplies the integration branch. With no journal (for
+example after switching hosts), the branch is reported as unknown and the runner checks
+reachability on the remote. When all prior intents are pushed and have no deploy target, it
+records completion without starting a model. Otherwise the clerk brief lists each SHA, branch,
+target and push status. An unreadable open intent fails the attempt before model launch and
+leaves the handoff open for reconciliation.
 
 ## deliver, resync, gc
 
