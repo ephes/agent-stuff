@@ -218,9 +218,14 @@ the model's full answer, withheld texts included.
 Reads `launchctl print` for this machine's own jobs (plists in
 `/Library/LaunchDaemons` and `~/Library/LaunchAgents` whose labels start with
 `de.wersdoerfer.`, `local.`, `eu.example.`, `org.ops-library.` or
-`com.ollama.`). A job is in a crash loop when its `runs` rose by 5 or more
-since the previous sample (`launchd-sample.json`) and its last exit code is
-not 0. A plist that launchd has not loaded (`launchctl print` exit 113,
+`com.ollama.`). The first sample of a job establishes its baseline. Later checks
+report a crash loop if the job started at least five times since the last
+accepted sample (`launchd-sample.json`) and its last exit code was nonzero.
+If `runs` drops from 120 to 7 after a reload or reboot, the check counts
+seven starts. Starts before the reset cannot be recovered, and only the
+last exit status is known.
+
+A plist that launchd has not loaded (`launchctl print` exit 113,
 "Could not find service", e.g. a job kept unloaded on purpose) is skipped: it
 cannot loop and does not count as an error. A job whose `launchctl print`
 fails otherwise or times out counts in `errors` and keeps its last good

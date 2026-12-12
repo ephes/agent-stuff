@@ -19,8 +19,8 @@ Python 3 stdlib only. Three subcommands:
     (usage limit, error, timeout) there is no fallback to another model: the
     day is reported as "skipped" in one short message.
 ``launchd-check``
-    Every ten minutes (LaunchAgent): Studio launchd jobs in a crash loop (runs
-    rose by ``LOOP_RUNS`` or more since the last sample and the last exit was
+    Every ten minutes (LaunchAgent): Studio launchd jobs in a crash loop (at least
+    ``LOOP_RUNS`` starts since the last sample and the last exit was
     not 0) go to macmini (``obs_ctl.py launchd``), whose status endpoint
     Nyxmon checks.
 ``weekly``
@@ -309,15 +309,20 @@ def launchd_jobs(errors: list[str] | None = None) -> list[dict[str, Any]]:
     return jobs
 
 
+def launchd_starts(current: int, previous: int) -> int:
+    """A lower counter indicates a reload or reboot. Only starts since the reset are known."""
+    return current - previous if current >= previous else current
+
+
 def launchd_changes(jobs: list[dict[str, Any]], previous: dict[str, int]) -> list[dict[str, Any]]:
-    """Jobs whose runs rose since ``previous`` and whose last exit was not 0."""
+    """Jobs with enough starts since the previous sample and a failing last exit."""
 
     changes = []
     for job in jobs:
         before = previous.get(job["label"])
         if before is None:
             continue
-        delta = job["runs"] - before
+        delta = launchd_starts(job["runs"], before)
         failing = job["last_exit"] not in ("0", "(never exited)")
         if delta >= LOOP_RUNS and failing:
             changes.append({**job, "runs_since_last_sample": delta})
@@ -1024,8 +1029,7 @@ def launchd_window(jobs: list[dict[str, Any]], path: Path, now: float) -> tuple[
             # The absolute count and exit are evidence, but the window delta is unknown.
             window.append({**job, "runs_since_last_day": None})
             continue
-        # A lower counter indicates a reload or reboot. Its new count is a lower bound.
-        delta = job["runs"] - last_runs if job["runs"] >= last_runs else job["runs"]
+        delta = launchd_starts(job["runs"], last_runs)
         if delta > 0 or job["last_exit"] not in ("0", "(never exited)"):
             window.append({**job, "runs_since_last_day": delta})
     # Jobs that could not be sampled keep their last good counter.

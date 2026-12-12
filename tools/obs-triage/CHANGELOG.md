@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The ten-minute `launchd-check` now counts starts since a counter reset
+  toward the five-start crash loop threshold. A first observation or a
+  successful last exit still raises no alarm.
+
 - Enqueue and delivery preserve unreadable outboxes for recovery. In a mixed
   list, malformed entries survive replacement and the 30-result limit while
   valid neighbors can still be delivered and acknowledged. A live run with an

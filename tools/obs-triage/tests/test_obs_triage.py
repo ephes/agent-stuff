@@ -59,7 +59,7 @@ class Stubs:
                 f"  *' deliver') cat > {root}/delivered.json; cat {root}/delivered.json >> {root}/all-delivered.jsonl;"
                 f" echo >> {root}/all-delivered.jsonl; [ \"${{QUEUED:-1}}\" = 1 ] && echo 'obs-ctl: delivered';"
                 " exit ${DELIVER_EXIT:-0} ;;\n"
-                f"  *' launchd') cat > {root}/launchd.json ;;\n"
+                f"  *' launchd') cat > {root}/launchd.json; exit ${{LAUNCHD_EXIT:-0}} ;;\n"
                 f"  *' query') cat > {root}/query-in.json; cat {root}/query-in.json >> {root}/all-queries.jsonl;"
                 f" echo >> {root}/all-queries.jsonl; cat {root}/query-out.json; exit ${{QUERY_EXIT:-0}} ;;\n"
                 "esac\n",
@@ -674,6 +674,39 @@ class UnitTests(unittest.TestCase):
         previous = {"loop": 100, "busy-but-fine": 100, "one-failure": 100}
 
         self.assertEqual([j["label"] for j in ot.launchd_changes(jobs, previous)], ["loop"])
+
+    def test_launchd_reset_needs_five_starts_and_a_failing_exit(self) -> None:
+        for runs, last_exit, expected in [(4, "1", []), (5, "1", [5]), (7, "0", []), (7, "(never exited)", [])]:
+            with self.subTest(runs=runs, last_exit=last_exit):
+                job = {"label": "de.x", "runs": runs, "last_exit": last_exit}
+                loops = ot.launchd_changes([job], {"de.x": 120})
+                self.assertEqual([loop["runs_since_last_sample"] for loop in loops], expected)
+
+    def test_launchd_check_retries_reset_until_delivery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stubs = Stubs(root)
+            sample = root / "state" / "launchd-sample.json"
+            report = root / "launchd.json"
+            job = {"label": "de.x", "runs": 120, "last_exit": "1", "state": "spawn scheduled"}
+            with mock.patch.dict(os.environ, stubs.env), mock.patch.object(ot, "launchd_jobs", return_value=[job]):
+                self.assertEqual(ot.main(["launchd-check"]), 0)
+                self.assertEqual(json.loads(report.read_text())["loops"], [])
+                original = sample.read_bytes()
+
+                job["runs"] = 7
+                expected = [{**job, "runs_since_last_sample": 7}]
+                with mock.patch.dict(os.environ, LAUNCHD_EXIT="1"):
+                    self.assertEqual(ot.main(["launchd-check"]), 1)
+                self.assertEqual(sample.read_bytes(), original)
+                self.assertEqual(json.loads(report.read_text())["loops"], expected)
+
+                report.unlink()
+                self.assertEqual(ot.main(["launchd-check"]), 0)
+                self.assertEqual(json.loads(report.read_text())["loops"], expected)
+                self.assertEqual(json.loads(sample.read_text())["runs"], {"de.x": 7})
+                self.assertEqual(ot.main(["launchd-check"]), 0)
+                self.assertEqual(json.loads(report.read_text())["loops"], [])
 
     def test_launchd_jobs_skip_unloaded_plists_and_count_failed_prints(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
