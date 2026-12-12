@@ -162,6 +162,10 @@ def _resync_attempt(client, name, aid, adir):
         if active:
             # the restored app lost the result (and maybe the bundle): upload (a replay if
             # it is there), prove again and send the finish again
+            if (record["run"].get("kind") == "clerk" and res["state"] == "finished"
+                    and (res.get("integration") or {}).get("outcome") == "merged"):
+                res["restore_intent"] = True
+                runner.write_result(adir, res)
             ho = res.get("handoff")
             if ho and ho.get("state") == "bundle":
                 for key in ("pending_since", "pending_tries", "pending_reason"):
@@ -169,8 +173,10 @@ def _resync_attempt(client, name, aid, adir):
                 ho.update(uploaded=False, proof=None)
                 runner.write_result(adir, res)
             (adir / "delivered.json").unlink(missing_ok=True)
-        # an attempt the restored app has already ended keeps its delivery as it is
-        runner.deliver_locked(client, adir)
+        elif res.pop("restore_intent", False):
+            # The restored app already has the finish; only its delivery receipt may be missing.
+            runner.write_result(adir, res)
+        return runner.deliver_locked(client, adir)
     elif live and att.get("pgid"):
         client.running(aid, att.get("worker_pid"), att["pgid"], att.get("worker_start"))
     return True

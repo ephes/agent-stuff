@@ -316,7 +316,12 @@ launch and leaves the handoff open for reconciliation.
   attempt active, or names no attempt state, the restored app lost the result: an ended attempt is delivered again (a
   bundle is uploaded and proven again: the restored app may predate the upload); an attempt the
   restored app has already ended keeps its delivery as it is. Live attempts are re-reported as
-  `running`. A 409 (other kind/item, another active attempt) is logged
+  `running`. For an active clerk with a local merge result, resync replays the original
+  acknowledged intent before sending the saved finish. This uses the attempt journal, merge SHA
+  and deploy target. A missing acknowledgement, conflicting evidence, a reference to an earlier
+  attempt or a refused intent leaves delivery pending and logs the reason. After a lost reply,
+  repeat resync during the restore window. Recovery makes no model, Git or deploy calls.
+  A 409 (other kind/item, another active attempt) is logged
   and that attempt is left for the coordinator.
 - `gc` removes an attempt only when the timezone-aware `at` in `delivered.json` is more than
   14 days old. Pending attempts stay in the spool. An unreadable receipt, missing or invalid

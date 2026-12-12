@@ -153,6 +153,32 @@ def deliver_attempt(client, adir, deadline=None):
         return deliver_locked(client, adir, deadline)
 
 
+def _restore_clerk_intent(client, adir, att, integration):
+    """Only this attempt's original proposal and subsequent acknowledgement authorize replay."""
+    aid = adir.name
+    sha = integration.get("sha")
+    target = integration.get("deploy_target")
+    if att.get("attempt_id") != aid or (att.get("attempt") or {}).get("attempt_id") != aid:
+        raise ValueError("attempt identity differs from the start record")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("invalid result SHA")
+    proposed = accepted = False
+    for entry in store.read_journal(adir / "journal.jsonl"):
+        if not isinstance(entry, dict):
+            raise ValueError("invalid journal entry")
+        if entry.get("type") == "intent" and entry.get("sha") == sha:
+            if entry.get("prior") or not isinstance(target, str) or entry.get("deploy_target") != target:
+                raise ValueError("prior intent or deploy target differs from the result")
+            proposed = True
+        elif entry.get("type") == "intent_accepted":
+            if entry.get("sha") != sha or not proposed:
+                raise ValueError("acknowledgement differs from the proposed intent")
+            accepted = True
+    if not accepted:
+        raise ValueError("no acknowledged intent for the result SHA")
+    client.intent(aid, sha, target)
+
+
 def deliver_locked(client, adir, deadline=None):
     """Deliver while the caller owns the attempt's delivery lock."""
     deadline = DELIVER_DEADLINE_S if deadline is None else deadline
@@ -163,6 +189,14 @@ def deliver_locked(client, adir, deadline=None):
     if res is None:
         return False
     aid, name = att["attempt_id"], att["name"]
+    if res.get("restore_intent"):
+        try:
+            _restore_clerk_intent(client, adir, att, res["integration"])
+        except (ValueError, OSError, api.ApiError) as exc:
+            log(f"{name}/{aid}: restored integration unclear: {exc}; delivery stays pending")
+            return False
+        del res["restore_intent"]
+        write_result(adir, res)
     ho = res.get("handoff")
     if ho and ho.get("state") == "bundle" and not ho.get("uploaded"):
         try:
