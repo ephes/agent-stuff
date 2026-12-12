@@ -188,7 +188,7 @@ def deliver_locked(client, adir, deadline=None):
             if not ok:
                 ho.update(state="blocked", reason="fetch proof failed: the bundle from the work"
                           " app does not give the reported head in a fresh clone")
-        except handoff.ProofUnavailable as exc:
+        except (api.DownloadInterrupted, handoff.ProofUnavailable) as exc:
             if not _handoff_pending(adir, res, f"fetch proof not possible now ({exc})"):
                 return False
         except api.ApiError as exc:

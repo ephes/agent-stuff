@@ -603,7 +603,11 @@ def prove(client, job, run, log=print):
         client.upload_bundle(aid, info["bundle"], info["head"], info["base"], info["sha256"])
     with tempfile.TemporaryDirectory(prefix="agent-run-import-proof-") as tmp:
         dest = Path(tmp) / "fetched.bundle"
-        digest, meta = client.download_bundle(job.name, aid, dest)
+        try:
+            digest, meta = client.download_bundle(job.name, aid, dest)
+        except api.DownloadInterrupted as exc:
+            log(f"proof {job.name}: {exc} (stays pending; run the import again)")
+            return False
         if digest != meta.get("sha256"):
             log(f"proof {job.name}: downloaded bytes do not match the stored hash")
             return False

@@ -15,7 +15,7 @@ from unittest import mock
 TOOL = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOL))
 
-from agent_run import handoff, importer, rollback  # noqa: E402
+from agent_run import api, handoff, importer, rollback  # noqa: E402
 from tests.test_agent_run import GIT_ENV, git  # noqa: E402
 
 SHA = "a" * 40
@@ -271,6 +271,13 @@ class ApplyTests(ImportBase):
             self.assertEqual(0, self.main(client, apply=True)[0])  # idempotent: only replays
         self.assertEqual(cutover, client.flags[-2][2]["value"])  # the first cutover time stays
 
+    def test_interrupted_import_proof_stays_pending(self):
+        client = FakeClient()
+        job = self.scan()["cx-r3-demo"]
+        with mock.patch.object(client, "download_bundle", side_effect=api.DownloadInterrupted("reset")):
+            self.assertFalse(importer.prove(client, job, {}, lambda line: None))
+        self.assertEqual([], client.proofs)
+
     def test_account_override_only_in_the_future(self):
         self.write("katharina/account.main", "0")
         self.assertIsNone(importer.account_override(self.coord))
@@ -323,6 +330,22 @@ class RollbackTests(ImportBase):
         rc, lines = self.run_cli(client, "impl-r9-demo", apply=True)  # never twice
         self.assertEqual(1, rc)
         self.assertIn("already in", lines[0])
+
+    def test_interrupted_restore_continues_with_next_name(self):
+        client, _ = self.stored()
+        client.runs["second"] = client.runs["impl-r9-demo"]
+        download = client.download_bundle
+
+        def interrupt_first(job, aid, dest):
+            if job == "impl-r9-demo":
+                raise api.DownloadInterrupted("reset")
+            return download(job, aid, dest)
+
+        with mock.patch.object(client, "download_bundle", interrupt_first):
+            rc, lines = self.run_cli(client, "impl-r9-demo", "second", apply=True)
+        self.assertEqual(1, rc)
+        self.assertIn("FAILED impl-r9-demo: reset", lines)
+        self.assertTrue((self.coord / "codex" / "second.out").exists())
 
     def test_refusals(self):
         client, _ = self.stored()

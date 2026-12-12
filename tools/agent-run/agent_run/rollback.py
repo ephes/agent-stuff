@@ -14,7 +14,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import handoff, store
+from . import api, handoff, store
 
 RESTORABLE = ("stored",)
 
@@ -118,7 +118,7 @@ def main(args, client, out=print):
             continue
         try:
             restore(client, name, run, steps, out)
-        except (handoff.HandoffError, OSError, ValueError) as exc:
+        except (api.DownloadInterrupted, handoff.HandoffError, OSError, ValueError) as exc:
             out(f"FAILED {name}: {exc}")
             failed += 1
     if not args.apply and not failed:

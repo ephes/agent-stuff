@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Retry interrupted bundle downloads and keep the spool available for redelivery. A complete
+- Retry interrupted bundle downloads during delivery and keep the spool available for redelivery. A complete
   download with the wrong digest or Git head still blocks the handoff.
 
 - Check detached HEAD and every local branch before releasing an empty implementation handoff.

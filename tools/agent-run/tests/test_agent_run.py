@@ -1278,6 +1278,12 @@ class HandoffTests(Base):
         self.assertFalse((adir / "proof.bundle").exists())
         self.assertEqual([], self.st.finish_bodies)
         self.assertEqual("pending", self.st.runs["short"]["handoff_state"])
+        self.assertIn("pending_since", store.read_json(adir / "result.json")["handoff"])
+        with mock.patch.object(self.client, "download_bundle", side_effect=api.DownloadInterrupted("reset")), \
+                mock.patch.object(runner, "DELIVER_DEADLINE_S", 0), \
+                mock.patch.object(self.client, "list_runs", return_value=[]) as assigned:
+            self.assertEqual(1, ticks.deliver(self.client))
+            assigned.assert_called_once()
         self.assertTrue(runner.deliver_attempt(self.client, adir))
         self.assertEqual("stored", self.st.runs["short"]["handoff_state"])
         self.assertEqual(1, sum(method == "PUT" for method, _ in self.st.calls))
