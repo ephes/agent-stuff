@@ -212,6 +212,8 @@ class TomlStructureTest(Base):
                      "package = [3]", complete.replace('name = "bad"', 'name = " "'),
                      complete.replace('version = "1"', ""), complete.replace('version = "1"', "version = 1"),
                      record + "source = 7"]
+            local = record + ('source = { editable = "." }\n' if filename == "uv.lock" else "")
+            cases.append(local + complete.replace("[[package]]", "[[packages]]"))
             if filename == "uv.lock":
                 cases.extend([record, record + "source = {}", record + "source = { registri = 'private' }",
                               record + "source = { registry = 3 }"])
@@ -237,6 +239,20 @@ class TomlStructureTest(Base):
                                                                                "name": "serde_json"},
                                                                   "version": "1.0.154"}]])
                             self.assertEqual(report["findings"][0]["lockfile"], str(good))
+
+    def test_empty_workspaces_and_misspelled_tables(self):
+        headers = {"Cargo.lock": "version = 4\n",
+                   "uv.lock": "version = 1\nrevision = 5\nrequires-python = '>=3.12'\n"}
+        for filename, header in headers.items():
+            path = self.tmp / filename
+            for extra, code in (("", 0), ("[[packag]]\nname = 'demo'\n", 2)):
+                path.write_text(header + extra)
+                for flags in ((), ("--preview",)):
+                    with self.subTest(filename=filename, extra=extra, flags=flags):
+                        rc, out, _ = self.run_cli("--json", *flags, path)
+                        self.assertEqual(rc, code)
+                        self.assertEqual(bool(json.loads(out)["errors"]), bool(code))
+                        self.assertEqual(self.osv.batches, [])
 
     def test_local_and_historical_records(self):
         local = 'name = "demo"\nversion = "1.0.0"\n'
