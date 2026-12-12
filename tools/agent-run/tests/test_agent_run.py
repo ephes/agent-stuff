@@ -1495,8 +1495,36 @@ class ClerkTests(Base):
         body = self.st.finish_bodies[-1]
         self.assertEqual(head, body["merge_sha"])
         self.assertFalse(body["model_ran"])
-
         self.assertIn("branch: unknown", body["report"])
+
+    def test_integration_proof_uses_the_branches_the_remote_has_now(self):
+        bare, work = self.remote(), self.tmp / "seed-demo"
+        git("commit", "-q", "--allow-empty", "-m", "feature", cwd=work)
+        sha = git("rev-parse", "HEAD", cwd=work)
+        git("push", "-q", "origin", "HEAD:feature", "HEAD:release", "HEAD:moved",
+            "HEAD:refs/heads/refs/heads/release", cwd=work)
+        git("clone", "-q", str(bare), str(self.tmp / "projects/demo"))
+        # ~/projects/demo still tracks both with the commit.
+        git("update-ref", "-d", "refs/heads/release", cwd=bare)
+        git("update-ref", "refs/heads/moved", f"{sha}~1", cwd=bare)
+
+        def check(branch=None):
+            return handoff.integration_on_remote("ephes/demo", sha, branch)
+
+        with mock.patch.dict(os.environ, {
+                "AGENT_RUN_GIT_URL": f"file://{self.tmp}/remotes/{{repo}}.git",
+                "AGENT_RUN_PROJECTS": str(self.tmp / "projects")}):
+            self.assertTrue(check("feature"))
+            for branch in ("release", "moved", "main", None):  # None: only the default branch
+                self.assertFalse(check(branch), branch)
+            git("push", "-q", "origin", "HEAD:main", cwd=work)
+            self.assertTrue(check())
+            git("update-ref", "--no-deref", "HEAD", sha, cwd=bare)
+            with self.assertRaises(handoff.HandoffError):
+                check()  # detached: no default branch
+            os.environ["AGENT_RUN_GIT_URL"] = f"file://{self.tmp}/gone/{{repo}}.git"
+            with self.assertRaises(handoff.HandoffError):
+                check("main")
 
     def test_restart_passes_outstanding_deploy_and_journal_branch_to_clerk(self):
         self.stored_handoff()
