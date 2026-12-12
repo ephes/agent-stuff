@@ -455,12 +455,17 @@ def publish(deps: Deps, rec_path: Path, rec: dict, *, upsert: bool = True) -> st
     completes the note (an older pipeline must not overwrite the item).
     """
     state = deps.state_dir
+    active = state / "alert-active"
     if upsert and not rec.get("upserted"):
+        # This write may land and still fail here. The old alert is then gone
+        # from the item, so it no longer counts as reported.
+        if active.exists() and active.read_text().startswith("Nachtlauf"):
+            _write_atomic(active, "Nachtlauf: ausstehend")
         if err := _upsert(deps, rec["fields"]):
             return err
         rec["upserted"] = True
         _write_atomic(rec_path, json.dumps(rec))
-        (state / "alert-active").unlink(missing_ok=True)
+        active.unlink(missing_ok=True)
     if rec.get("upserted") and not rec.get("noted"):
         if rec.get("note_attempted"):
             landed = _note_exists(deps, rec["line"])

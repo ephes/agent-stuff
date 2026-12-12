@@ -288,6 +288,22 @@ class Run(unittest.TestCase):
         self.assertEqual([arg(up, "--stage") for up in fake.upserts()], ["blocked", "blocked", "installed"])
         self.assertEqual(len(fake.notes()), 1)
 
+    def test_an_unconfirmed_recovery_does_not_silence_the_next_missing_alert(self):
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        responses = red_responses("success")
+        responses[path] = self._jobs("success")
+        fake = Fake(responses)
+        fake.hour = 7
+        deps = fake.deps(self.state)
+        self.assertEqual(w.run(deps), 0)
+        responses[path] = self._jobs("success", "success")
+        fake.work_code = 1  # the green write lands, its answer does not
+        self.assertEqual(w.run(deps), 1)
+        fake.work_code = 0
+        responses[path] = self._jobs("success")
+        self.assertEqual(w.run(deps), 0)
+        self.assertEqual([arg(up, "--stage") for up in fake.upserts()], ["blocked", "installed", "blocked"])
+
     def test_exactly_100_jobs_needs_an_empty_second_page(self):
         path = f"{API}/pipelines/3/jobs?per_page=100"
         jobs = full_job_page(300)

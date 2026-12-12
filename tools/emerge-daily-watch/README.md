@@ -40,10 +40,13 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    appear by name. Until 07:00 Berlin time a missing run or job waits.
    From 07:00 the watcher blocks the item with the expected date or missing
    job names. The watcher uses Berlin time at the alert decision, after
-   reading GitLab and retrying any pending notes from older pipelines. Reads that cross Berlin midnight yield no outcome
-   or alert for the new day. Repeated checks of the same absence leave the item alone.
-   A late pipeline with both jobs resumes normal reporting once its
-   frontend jobs have finished.
+   reading GitLab and retrying any pending notes from older pipelines. Reads
+   that cross Berlin midnight yield no outcome or alert for the new day.
+   Repeated checks of the same absence leave the item alone.
+   A late pipeline with both jobs is reported, and the alert cleared, by the
+   first run on the same day after its frontend jobs have finished. 07:00 is
+   the last scheduled run, so start the watcher by hand for a later pipeline
+   (the alert's next action says so).
    The newest pipeline is judged as soon as all its frontend jobs have finished,
    even while the pipeline still runs: the frontend jobs end about 04:50, the
    backend jobs keep the pipeline running until about 06:30 (CET, measured
