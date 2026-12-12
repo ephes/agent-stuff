@@ -55,30 +55,111 @@ def can_start(name):
     return not lock_busy(name) and not runner.recently_blocked(name, COOLDOWN_S)
 
 
+class SpoolError(Exception):
+    """Only the filename is safe to log."""
+
+
+def _read_record(path, *, optional=False):
+    missing = object()
+    try:
+        record = store.read_json(path, missing)
+    except (OSError, ValueError, RecursionError):
+        raise SpoolError(path.name) from None
+    if optional and record is missing:
+        return None  # no result yet; JSON null is a damaged result
+    if not isinstance(record, dict):
+        raise SpoolError(path.name)
+    return record
+
+
+def _valid_time(value):
+    try:
+        return isinstance(value, str) and bool(value) and store.parse_iso(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _read_attempt(adir):
+    att = _read_record(adir / "attempt.json")
+    if (att.get("name") != adir.parent.name or att.get("attempt_id") != adir.name
+            or att.get("phase") not in ("starting", "started", "spawned", "running", "ended")
+            or not _valid_time(att.get("created_at"))
+            or not isinstance(att.get("run", {}), dict)
+            or ("attempt" in att and not isinstance(att["attempt"], dict))):
+        raise SpoolError("attempt.json")
+    if "attempt" in att and att.get("run", {}).get("name") != adir.parent.name:
+        raise SpoolError("attempt.json")
+    for key in ("runner_pid", "worker_pid", "pgid"):
+        pid = att.get(key)
+        if pid is not None and (type(pid) is not int or not 0 < pid < 2**31):
+            raise SpoolError("attempt.json")
+    return att
+
+
+def _read_result(adir, att):
+    res = _read_record(adir / "result.json", optional=True)
+    if res is None:
+        return None
+    ho = res.get("handoff")
+    integ = res.get("integration", {})
+    if (res.get("state") not in ("finished", "failed", "cancelled", "unknown")
+            or not isinstance(res.get("report"), str)
+            or not isinstance(res.get("model_ran"), bool)
+            or (res.get("exit_code") is not None and type(res["exit_code"]) is not int)
+            or not isinstance(integ, dict)
+            or (res.get("restore_intent") and integ.get("outcome") != "merged")
+            or (integ.get("outcome") == "merged" and not isinstance(integ.get("sha"), str))
+            or (ho is not None and (not isinstance(ho, dict)
+                                    or ho.get("state") not in ("bundle", "blocked", "none")))):
+        raise SpoolError("result.json")
+    if ho and ho["state"] == "bundle":
+        if (any(not isinstance(ho.get(k), str) or not ho[k]
+                for k in ("bundle", "head", "base", "sha256", "branch"))
+                or type(ho.get("pending_tries", 0)) is not int
+                or ("pending_since" in ho and not _valid_time(ho["pending_since"]))):
+            raise SpoolError("result.json")
+        if not isinstance(att.get("run", {}).get("repo"), str):
+            raise SpoolError("attempt.json")
+    return res
+
+
+def _deliver_attempt(client, adir):
+    """False counts as pending. Live attempts are the runner's responsibility."""
+    if (adir / "delivered.json").exists():
+        return True
+    att = _read_attempt(adir)
+    if not _runner_dead(att):
+        return True
+    held = runner.delivery_lock(adir)
+    if held is None:
+        return False
+    with held:
+        if (adir / "delivered.json").exists():
+            return True
+        res = _read_result(adir, att)
+        if res is None:
+            if att.get("pgid") and not proc.group_empty(att["pgid"]):
+                return True
+            if relay.live_review_group(adir):
+                return True
+            if att["phase"] == "starting" and store.age_s(att["created_at"]) < STARTING_GRACE_S:
+                return True
+            # A start answer may have been lost. A 404 settles the spool in that case.
+            res = dead_attempt_result(adir, att)
+        return runner.deliver_locked(client, adir, att, res)
+
+
 def deliver(client, start_assigned=True):
     """One tick: deliver spooled results, settle dead attempts, start runs assigned to this host.
     Returns the number of attempts still pending."""
     pending = 0
     for name, aid, adir in store.attempts():
-        if (adir / "delivered.json").exists():
-            continue
-        att = store.read_json(adir / "attempt.json", {})
-        phase = att.get("phase")
-        if not _runner_dead(att):
-            continue  # its runner still runs (and delivers itself)
-        if not (adir / "result.json").exists():
-            if att.get("pgid") and not proc.group_empty(att["pgid"]):
-                continue  # runner gone, worker still busy: not ours to judge yet
-            if relay.live_review_group(adir):
-                continue  # runner gone, a relay review it started still runs
-            if phase == "starting" and store.age_s(att.get("created_at")) < STARTING_GRACE_S:
-                continue
-            # also a start that was never confirmed: the server may hold the attempt (lost
-            # answer); finish(unknown) settles it, a 404 marks the spool as delivered
-            dead_attempt_result(adir, att)
         try:
-            if not runner.deliver_attempt(client, adir):
+            if not _deliver_attempt(client, adir):
                 pending += 1
+        except SpoolError as exc:
+            runner.log(f"deliver {name}/{aid}: unreadable or invalid {exc}")
+            pending += 1
         except api.Unreachable as exc:
             runner.log(f"deliver {name}/{aid}: work app unreachable ({exc})")
             return pending + 1  # the app is away: the rest waits for the next tick
@@ -127,18 +208,21 @@ def resync(client):
         held = runner.delivery_lock(adir, wait=True)
         if held is not None:
             with held:
-                if _resync_attempt(client, name, aid, adir):
-                    done += 1
+                try:
+                    if _resync_attempt(client, name, aid, adir):
+                        done += 1
+                except SpoolError as exc:
+                    runner.log(f"resync {name}/{aid}: unreadable or invalid {exc}")
     return done
 
 
 def _resync_attempt(client, name, aid, adir):
-    att = store.read_json(adir / "attempt.json", {})
+    att = _read_attempt(adir)
     if store.age_s(att.get("created_at")) > store.RETENTION_DAYS * 86400:
         return False
     if "attempt" not in att:
         return False  # never started on the server
-    res = store.read_json(adir / "result.json")
+    res = _read_result(adir, att)
     live = res is None and not _runner_dead(att)
     running = att.get("phase") in ("running", "ended") or bool(att.get("pgid"))
     record = {"run": create_fields(att.get("run") or {}),
@@ -176,7 +260,7 @@ def _resync_attempt(client, name, aid, adir):
         elif res.pop("restore_intent", False):
             # The restored app already has the finish; only its delivery receipt may be missing.
             runner.write_result(adir, res)
-        return runner.deliver_locked(client, adir)
+        return (adir / "delivered.json").exists() or runner.deliver_locked(client, adir, att, res)
     elif live and att.get("pgid"):
         client.running(aid, att.get("worker_pid"), att["pgid"], att.get("worker_start"))
     return True

@@ -150,7 +150,11 @@ def deliver_attempt(client, adir, deadline=None):
     if held is None:
         return False
     with held:
-        return deliver_locked(client, adir, deadline)
+        if (adir / "delivered.json").exists():
+            return True
+        att = store.read_json(adir / "attempt.json", {})
+        res = store.read_json(adir / "result.json")
+        return res is not None and deliver_locked(client, adir, att, res, deadline)
 
 
 def _restore_clerk_intent(client, adir, att, integration):
@@ -178,15 +182,9 @@ def _restore_clerk_intent(client, adir, att, integration):
     client.intent(aid, sha, target)
 
 
-def deliver_locked(client, adir, deadline=None):
-    """Deliver while the caller owns the attempt's delivery lock."""
+def deliver_locked(client, adir, att, res, deadline=None):
+    """Send the snapshot read under the delivery lock. Caller checks the receipt first."""
     deadline = DELIVER_DEADLINE_S if deadline is None else deadline
-    if (adir / "delivered.json").exists():
-        return True
-    att = store.read_json(adir / "attempt.json", {})
-    res = store.read_json(adir / "result.json")
-    if res is None:
-        return False
     aid, name = att["attempt_id"], att["name"]
     if res.get("restore_intent"):
         try:
@@ -267,8 +265,7 @@ def _handoff_pending(adir, res, why):
         write_result(adir, res)
         return True  # settled: the caller goes on to the finish
     write_result(adir, res)
-    att = store.read_json(adir / "attempt.json", {})
-    log(f"{att.get('name')}/{att.get('attempt_id')}: {why}; delivery stays pending")
+    log(f"{adir.parent.name}/{adir.name}: {why}; delivery stays pending")
     return False
 
 

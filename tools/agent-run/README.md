@@ -296,6 +296,14 @@ launch and leaves the handoff open for reconciliation.
 
 ## deliver, resync, gc
 
+If a local `attempt.json` or `result.json` cannot be read or has an invalid format,
+`deliver` and `resync` log the run name, attempt ID and filename without file contents.
+They leave that attempt and any existing receipt intact and continue with the next attempt.
+`deliver` counts it as pending and still checks for assigned work. Repair the file in place
+and retry `deliver`, or repeat `resync` while dispatch is still paused for a restore.
+A missing result is normal for an unfinished attempt. A work-app outage during delivery
+still stops the pass.
+
 - `deliver` (LaunchAgent every 5 min, both hosts): sends every `result.json` without
   `delivered.json` whose runner is gone (a live runner delivers itself; one deliverer per
   attempt via `<attempt>/.deliver.lock`; bundle upload and fetch proof first, resumable), exactly once (a repeat

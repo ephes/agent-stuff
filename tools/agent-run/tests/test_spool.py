@@ -1,0 +1,114 @@
+"""One damaged local record must not stop independent attempts."""
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from unittest import mock
+
+from agent_run import api, runner, store, ticks
+
+
+class SpoolTests(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = mock.patch.dict(os.environ, AGENT_RUN_STATE=state.name)
+        env.start()
+        self.addCleanup(env.stop)
+        self.client = mock.create_autospec(api.Client, instance=True)
+        self.client.list_runs.return_value = []
+        self.client.resync.return_value = {}
+        self.client.finish.return_value = {"state": "done"}
+        self.first, self.second = [store.attempt_dir(c, c * 32) for c in "ab"]
+
+    def seed(self):
+        self.client.reset_mock()
+        for path in (self.first, self.second):
+            (path / "delivered.json").unlink(missing_ok=True)
+            name = path.parent.name
+            store.write_json(path / "attempt.json", dict(
+                name=name, attempt_id=path.name, phase="ended", created_at=store.iso(),
+                run=dict(name=name, kind="worker"), attempt=dict(attempt_id=path.name)))
+            runner.write_result(path, runner.make_result("finished", 0, "private report", True))
+
+    def test_isolate_then_retry(self):
+        for tick in (ticks.deliver, ticks.resync):
+            for filename, raw in [
+                ("attempt.json", b'{"private":'),
+                ("attempt.json", b'[]'),
+                ("attempt.json", b'{}'),
+                ("result.json", b'\xff'),
+                ("result.json", b'null'),
+                ("result.json", b'{"report":"private"}'),
+                ("result.json", b'{"state":"finished","handoff":"private"}'),
+                ("result.json", b'{"state":"finished","handoff":{"state":"bundle"}}'),
+                ("result.json", b'{"state":"finished","integration":{"outcome":"merged"}}'),
+            ]:
+                with self.subTest(tick=tick.__name__, filename=filename, raw=raw):
+                    self.seed()
+                    path = self.first / filename
+                    original = path.read_bytes()
+                    if raw.startswith(b'{"state"'):
+                        raw = json.dumps({**json.loads(original), **json.loads(raw)}).encode()
+                    path.write_bytes(raw)
+                    with redirect_stderr(io.StringIO()) as log:
+                        self.assertEqual(1, tick(self.client))
+                    self.assertIn(f"a/{self.first.name}", log.getvalue())
+                    self.assertIn(filename, log.getvalue())
+                    self.assertNotIn("private", log.getvalue())
+                    self.assertEqual(raw, path.read_bytes())
+                    self.assertFalse((self.first / "delivered.json").exists())
+                    self.assertTrue((self.second / "delivered.json").exists())
+                    self.assertEqual([self.second.name], [c.args[0] for c in self.client.finish.call_args_list])
+                    if tick is ticks.deliver:
+                        self.client.list_runs.assert_called_once()
+                    else:
+                        self.client.resync.assert_called_once()
+                        self.client.resync.side_effect = [{}, {"attempt": {"state": "done"}}]
+                    path.write_bytes(original)
+                    tick(self.client)
+                    self.client.resync.side_effect = None
+                    self.assertTrue((self.first / "delivered.json").exists())
+                    self.assertEqual([self.second.name, self.first.name],
+                                     [c.args[0] for c in self.client.finish.call_args_list])
+
+    def test_read_failure_preserves_result_and_old_restore_receipt(self):
+        read = store.read_json
+
+        def fail_first(path, *args):
+            if path == self.first / "result.json":
+                raise PermissionError("private")
+            return read(path, *args)
+
+        for tick in (ticks.deliver, ticks.resync):
+            self.seed()
+            receipt = self.first / "delivered.json"
+            if tick is ticks.resync:
+                receipt.write_bytes(b"old")
+            with mock.patch.object(store, "read_json", fail_first), redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(1, tick(self.client))
+            self.assertNotIn("private", log.getvalue())
+            self.assertIn("result.json", log.getvalue())
+            if tick is ticks.resync:
+                self.assertEqual(b"old", receipt.read_bytes())
+            self.assertEqual(1, self.client.finish.call_count)
+            tick(self.client)
+            self.assertEqual("done", read(receipt)["response_state"])
+
+    def test_outage_and_client_errors_are_shared(self):
+        self.seed()
+        self.client.finish.side_effect = api.Unreachable("offline")
+        with mock.patch.object(runner, "DELIVER_DEADLINE_S", 0):
+            self.assertEqual(1, ticks.deliver(self.client))
+        self.client.finish.assert_called_once()
+        self.client.list_runs.assert_not_called()
+        self.client.resync.side_effect = api.Unreachable("offline")
+        with self.assertRaises(api.Unreachable):
+            ticks.resync(self.client)
+        self.client.resync.assert_called_once()
+        for tick, call in [(ticks.deliver, self.client.finish), (ticks.resync, self.client.resync)]:
+            call.side_effect = ValueError("client bug")
+            with self.assertRaisesRegex(ValueError, "client bug"):
+                tick(self.client)

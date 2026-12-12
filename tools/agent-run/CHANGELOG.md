@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep delivering other results and checking for assigned work when one local attempt or
+  result file is unreadable. Restore also skips the affected attempt and logs its location
+  so it can be retried after repair.
+
 - Accept `gpt-6.3-astra` as a Codex worker model next to `gpt-6.2-sol` and `gpt-6.2-astra`.
 
 - Restore a merged clerk's confirmed integration intent before redelivering its finish after
