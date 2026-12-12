@@ -454,12 +454,12 @@ class CycleTests(Base):
         self.set_status(RUNNING)
         for offset, band_offset, valid, maximum, stalled in (
             (0, -5, True, -5, 0),
-            (10, 90000, False, -5, 10),
-            (20, 19, True, 19, 0),
+            (10, 90000, False, None, 10),
+            (20, 19, True, 19, 20),
             (30, 29, True, 29, 0),
             (40, 29, True, 29, 10),
             (50, 350, True, 350, 0),     # server ahead by one probe interval
-            (60, 361, False, 350, 10),
+            (60, 361, False, None, 10),
         ):
             with self.subTest(offset=offset):
                 (self.tmp / "band").write_text(str(NOW + band_offset))
@@ -472,14 +472,15 @@ class CycleTests(Base):
                 if not valid:
                     self.assertIn("future", report["band_detail"])
                 self.assertEqual(report["stalled_seconds"], stalled)
-                self.assertEqual(tg.read_json(self.state / "state.json")["band_max"], NOW + maximum)
+                expected_max = None if maximum is None else NOW + maximum
+                self.assertEqual(tg.read_json(self.state / "state.json")["band_max"], expected_max)
 
     def test_a_rejected_band_time_is_no_progress_when_the_clock_catches_up(self) -> None:
         self.set_status(RUNNING)
         for offset, band_offset, valid, stalled in (
             (0, -5, True, 0),
             (300, 7200, False, 300),
-            (600, 7200, False, 600),
+            (600, 7300, False, 600),  # a newer rejected band hides the first, then goes away
             (6900, 7200, True, 6900),
             (7200, 7200, True, 7200),
             (7500, 7450, True, 0),
