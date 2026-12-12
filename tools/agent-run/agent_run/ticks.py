@@ -87,7 +87,8 @@ def _read_attempt(adir):
             or not isinstance(att.get("run", {}), dict)
             or ("attempt" in att and not isinstance(att["attempt"], dict))):
         raise SpoolError("attempt.json")
-    if "attempt" in att and att.get("run", {}).get("name") != adir.parent.name:
+    run = att.get("run", {})
+    if "attempt" in att and (run.get("name") != adir.parent.name or not isinstance(run.get("kind"), str)):
         raise SpoolError("attempt.json")
     for key in ("runner_pid", "worker_pid", "pgid"):
         pid = att.get(key)
@@ -115,6 +116,8 @@ def _read_result(adir, att):
     if ho and ho["state"] == "bundle":
         if (any(not isinstance(ho.get(k), str) or not ho[k]
                 for k in ("bundle", "head", "base", "sha256", "branch"))
+                or ho.get("proof") not in (None, "ok", "failed")
+                or not isinstance(ho.get("uploaded", False), bool)
                 or type(ho.get("pending_tries", 0)) is not int
                 or ("pending_since" in ho and not _valid_time(ho["pending_since"]))):
             raise SpoolError("result.json")

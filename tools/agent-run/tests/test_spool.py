@@ -10,6 +10,10 @@ from unittest import mock
 from agent_run import api, cli, runner, store, ticks
 
 
+BUNDLE = (b'{"state":"finished","handoff":{"state":"bundle","bundle":"b","head":"h","base":"c",'
+          b'"sha256":"d","branch":"e",%s}}')
+
+
 class SpoolTests(unittest.TestCase):
     def setUp(self):
         state = tempfile.TemporaryDirectory()
@@ -39,18 +43,21 @@ class SpoolTests(unittest.TestCase):
                 ("attempt.json", b'{"private":'),
                 ("attempt.json", b'[]'),
                 ("attempt.json", b'{}'),
+                ("attempt.json", b'{"run":{"name":"a","kind":[]}}'),
                 ("result.json", b'\xff'),
                 ("result.json", b'null'),
                 ("result.json", b'{"report":"private"}'),
                 ("result.json", b'{"state":"finished","handoff":"private"}'),
                 ("result.json", b'{"state":"finished","handoff":{"state":"bundle"}}'),
                 ("result.json", b'{"state":"finished","integration":{"outcome":"merged"}}'),
+                ("result.json", BUNDLE % b'"proof":true'),
+                ("result.json", BUNDLE % b'"uploaded":"yes"'),
             ]:
                 with self.subTest(tick=tick.__name__, filename=filename, raw=raw):
                     self.seed()
                     path = self.first / filename
                     original = path.read_bytes()
-                    if raw.startswith(b'{"state"'):
+                    if raw.startswith((b'{"state"', b'{"run"')):
                         raw = json.dumps({**json.loads(original), **json.loads(raw)}).encode()
                     path.write_bytes(raw)
                     with redirect_stderr(io.StringIO()) as log:
