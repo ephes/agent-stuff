@@ -15,8 +15,8 @@ five minutes (LaunchAgent ``de.wersdoerfer.tm-guard``) this probe records:
   /Library/Preferences/com.apple.TimeMachine AutoBackup`` (``auto_backup``:
   off is a normal state, reported for information only);
 - the newest write into the bundle's ``bands/`` and ``mapped/`` on the backup
-  server, read-only over SSH (``find -printf``), as the runbook does it: a
-  thinning or deletion phase shows no byte counter but writes bands;
+  server while a backup runs or its status is unknown. The read-only SSH scan
+  detects writes even when a thinning or deletion phase shows no byte counter;
 - ``stalled_seconds``: how long a running backup went without any progress
   (a change of phase, counters, percent or state-change date, or a newer band
   write). 0 when no backup runs.
@@ -605,13 +605,12 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
 def cycle(state: Path, now: int) -> dict[str, Any]:
     tmutil, detail, fields = read_tmutil(state)
     auto_backup = read_auto_backup()
-    band_check, band_detail, band = read_bands()
-    progress, stalled = track(read_json(state / "state.json"), tmutil, fields, band, now)
     running = fields.get("running") if tmutil == "ok" else None
-    if running is None:
-        cross_check_ok = band_check != "failed"
+    if running is False:
+        band_check, band_detail, band = "skipped", "tmutil confirmed idle", None
     else:
-        cross_check_ok = not running or band_check != "failed"
+        band_check, band_detail, band = read_bands()
+    progress, stalled = track(read_json(state / "state.json"), tmutil, fields, band, now)
     report = {
         "host": os.uname().nodename.split(".")[0],
         "tmutil": tmutil,
@@ -629,7 +628,7 @@ def cycle(state: Path, now: int) -> dict[str, Any]:
         "band_check": band_check,
         "band_detail": band_detail,
         "band_newest_epoch": band,
-        "cross_check_ok": cross_check_ok,
+        "cross_check_ok": band_check != "failed",
         "probe_epoch": now,
     }
     return {"report": report, "progress": progress}
