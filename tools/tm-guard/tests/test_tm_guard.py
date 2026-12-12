@@ -315,15 +315,43 @@ class CycleTests(Base):
                 "running": False,
                 "auto_backup": False,
                 "stalled_seconds": 0,
-                "band_check": "ok",
+                "band_check": "skipped",
                 "cross_check_ok": True,
             },
         )
-        self.assertEqual(sent["band_newest_epoch"], NOW - 600)
+        self.assertIsNone(sent["band_newest_epoch"])
+        self.assertIn("idle", sent["band_detail"])
         self.assertEqual(sent["host"], os.uname().nodename.split(".")[0])
         self.assertTrue((self.state / "state.json").exists())
 
+    def test_band_scans_and_reports_across_backup_transitions(self) -> None:
+        with mock.patch.object(tg, "read_bands", wraps=tg.read_bands) as scans, mock.patch.object(
+            tg, "send", wraps=tg.send
+        ) as reports:
+            for _ in range(10):
+                self.assertEqual(self.run_check(), 0)
+            self.assertEqual((scans.call_count, reports.call_count), (0, 10))
+
+            for cycle, (status, band, stalled) in enumerate((
+                (RUNNING, NOW, 0),           # first write sets the baseline
+                (RUNNING, NOW, 300),
+                (RUNNING, NOW + 600, 0),     # only the band advanced
+                ({}, NOW + 900, 0),          # unreadable status, band still advanced
+                (IDLE, None, 0),
+            )):
+                with self.subTest(cycle=cycle):
+                    self.set_status(status)
+                    if band is not None:
+                        (self.tmp / "band").write_text(str(band))
+                    with mock.patch("time.time", return_value=NOW + cycle * 300):
+                        self.assertEqual(self.run_check(), 0)
+                    report = self.sent()
+                    self.assertEqual((report["band_newest_epoch"], report["stalled_seconds"]), (band, stalled))
+                    self.assertEqual(scans.call_count, min(cycle + 1, 4))
+                    self.assertEqual(reports.call_count, 11 + cycle)
+
     def test_the_report_goes_to_obs_ctl_timemachine_on_macmini(self) -> None:
+        self.set_status(RUNNING)
         self.assertEqual(self.run_check(), 0)
         args = [p.read_text().splitlines() for p in self.tmp.glob("ssh.args.*")]
         report = [a for a in args if a[-1].endswith(" timemachine")]
@@ -381,18 +409,20 @@ class CycleTests(Base):
     def test_a_failed_band_read_fails_the_cross_check_only_while_running(self) -> None:
         (self.tmp / "band.fail").write_text("")
         self.assertEqual(self.run_check(), 0)
-        self.assertEqual((self.sent()["band_check"], self.sent()["cross_check_ok"]), ("failed", True))
-        self.assertIn("exit 255", self.sent()["band_detail"])
+        self.assertEqual((self.sent()["band_check"], self.sent()["cross_check_ok"]), ("skipped", True))
         self.set_status(RUNNING)
         self.assertEqual(self.run_check(), 0)
         self.assertEqual((self.sent()["band_check"], self.sent()["cross_check_ok"]), ("failed", False))
+        self.assertIn("exit 255", self.sent()["band_detail"])
 
     def test_an_empty_band_answer_is_a_failure(self) -> None:
+        self.set_status(RUNNING)
         (self.tmp / "band").write_text("")
         self.assertEqual(self.run_check(), 0)
         self.assertEqual((self.sent()["band_check"], self.sent()["band_detail"]), ("failed", "band read: no band files"))
 
     def test_unsafe_bundle_paths_are_not_sent(self) -> None:
+        self.set_status(RUNNING)
         with mock.patch.dict(os.environ, {"TM_GUARD_BUNDLE": "/fast/x'; rm -rf /"}):
             self.assertEqual(self.run_check(), 0)
         self.assertEqual(self.sent()["band_check"], "failed")
