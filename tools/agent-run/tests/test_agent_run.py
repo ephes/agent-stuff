@@ -1,5 +1,6 @@
 """agent-run against a fake work app (tests/fake_server.py): runs, spool, deliver, handoff."""
 import datetime as dt
+import http.client
 import io
 import json
 import os
@@ -1255,6 +1256,46 @@ class HandoffTests(Base):
         brief = (self.only_attempt("i1") / "brief.md").read_text()
         self.assertIn("ONE local branch `impl/i1`", brief)
 
+    def test_interrupted_download_is_redelivered_for_same_attempt(self):
+        self.remote()
+        send = fake_server.Handler._send
+
+        def truncate(handler, status, obj=None, raw=None, headers=None):
+            if raw is not None:
+                handler.send_response(status)
+                handler.send_header("Content-Length", str(len(raw)))
+                handler.end_headers()
+                handler.wfile.write(raw[:3])
+            else:
+                send(handler, status, obj, raw, headers)
+
+        with mock.patch.object(fake_server.Handler, "_send", truncate):
+            r = self.impl_run("short", "echo work > a && git add a && git commit -qm work")
+        self.assertEqual(1, r.returncode, r.stderr)
+        adir = self.only_attempt("short")
+        self.assertGreater(sum(method == "GET" and path.endswith("/bundle")
+                               for method, path in self.st.calls), 1)
+        self.assertFalse((adir / "proof.bundle").exists())
+        self.assertEqual([], self.st.finish_bodies)
+        self.assertEqual("pending", self.st.runs["short"]["handoff_state"])
+        self.assertTrue(runner.deliver_attempt(self.client, adir))
+        self.assertEqual("stored", self.st.runs["short"]["handoff_state"])
+        self.assertEqual(1, sum(method == "PUT" for method, _ in self.st.calls))
+
+    def test_complete_download_with_wrong_digest_blocks_handoff(self):
+        self.remote()
+        send = fake_server.Handler._send
+
+        def corrupt(handler, status, obj=None, raw=None, headers=None):
+            send(handler, status, obj, b"wrong bytes" if raw is not None else None, headers)
+
+        with mock.patch.object(fake_server.Handler, "_send", corrupt):
+            r = self.impl_run("corrupt", "echo work > a && git add a && git commit -qm work")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("blocked", self.st.finish_bodies[-1]["handoff"]["kind"])
+        self.assertEqual(1, sum(method == "GET" and path.endswith("/bundle")
+                                for method, path in self.st.calls))
+
     def test_transient_proof_failure_keeps_the_spool(self):
         self.remote()
         self.st.add_run(name="i7", kind="implement", repo="ephes/demo",
@@ -1863,6 +1904,21 @@ class ScheduleTests(Base):
 
 
 class ApiTests(unittest.TestCase):
+    def test_partial_download_cleanup(self):
+        client = api.Client("https://example.org", "t")
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "download"
+            for last_read, error in [(ConnectionResetError(), api.Unreachable),
+                                     (http.client.IncompleteRead(b""), api.Unreachable),
+                                     (b"too large", ValueError)]:
+                with self.subTest(last_read=last_read):
+                    response = mock.MagicMock(length=None)
+                    response.read.side_effect = [b"abc", last_read]
+                    with mock.patch.object(client, "_request", return_value=response), \
+                            mock.patch.object(api, "MAX_BUNDLE", 3), self.assertRaises(error):
+                        client.download_bundle("test", "attempt", dest)
+                    self.assertFalse(dest.exists())
+
     def test_token_only_over_https_or_loopback(self):
         with self.assertRaises(ValueError):
             api.Client("http://example.org", "t")

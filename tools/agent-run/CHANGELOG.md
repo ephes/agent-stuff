@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Retry interrupted bundle downloads and keep the spool available for redelivery. A complete
+  download with the wrong digest or Git head still blocks the handoff.
+
 - Check detached HEAD and every local branch before releasing an empty implementation handoff.
   A blocked handoff identifies the clone and a recoverable local commit. The legacy importer
   keeps missing-branch handoffs with such commits unresolved.
