@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Restart stall timing on a confirmed destination change. Compare counters with
+  their last observed values so measurement gaps still count toward stall alerts.
+
 - Skip the remote band scan when `tmutil` confirms idle and report the reason.
 
 - Keep a confirmed remote report successful when the local summary cache
