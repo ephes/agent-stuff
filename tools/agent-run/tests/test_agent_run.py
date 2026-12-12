@@ -1914,8 +1914,8 @@ class ApiTests(unittest.TestCase):
         client = api.Client("https://example.org", "t")
         with tempfile.TemporaryDirectory() as directory:
             dest = Path(directory) / "download"
-            for last_read, error in [(ConnectionResetError(), api.Unreachable),
-                                     (http.client.IncompleteRead(b""), api.Unreachable),
+            for last_read, error in [(ConnectionResetError(), api.DownloadInterrupted),
+                                     (http.client.IncompleteRead(b""), api.DownloadInterrupted),
                                      (b"too large", ValueError)]:
                 with self.subTest(last_read=last_read):
                     response = mock.MagicMock(length=None)
