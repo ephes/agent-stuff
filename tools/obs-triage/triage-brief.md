@@ -35,7 +35,10 @@ through their ledger items; do not report them again.
      currently not ok: those already alert), `notes` and `errors` (parts that
      could not be built: say so in your `note`).
 2. **Studio launchd jobs**: the Studio's own launchd jobs that ran or failed
-   since the last daily run.
+   since the last completed daily investigation, plus newly observed jobs.
+   A null `runs_since_last_day` means the job has no confirmed baseline.
+   Its `runs` is a lifetime count. After a counter reset the window count
+   covers only the starts observed since the reset.
 3. **Known ledger items**: open items and items changed or dropped in the
    last three weeks (slug, stage, project, title).
 

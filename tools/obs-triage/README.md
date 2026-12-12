@@ -33,8 +33,15 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    and do not create them again.
 2. Fetch today's pack from macmini over root SSH (`obs_ctl.py pack`); a pack
    from another day fails the run.
-3. Add the Studio's own launchd jobs that ran or failed since the last daily
-   run (`launchd-daily.json`) and the ledger's items: open ones and those
+3. Add the Studio's own launchd jobs that ran or failed since the last completed
+   daily investigation (`launchd-daily.json`). Save the sampled counters once
+   the final answer is on disk and the result is in the outbox. A skipped,
+   interrupted, incomplete or dry run leaves the previous baseline available
+   for the next investigation. Retrying delivery uses the queued result.
+   A newly observed job is included with its absolute count and a null
+   delta. If a counter fell, its current count gives a lower bound on
+   starts in the window.
+   Include the ledger's open items and those
    changed (or dropped) in the last 21 days, as slug, stage, project and title
    only (`work items --json`; an incomplete list fails the run).
 4. The review, in rounds (at most `MAX_ROUNDS` = 6, 150 minutes in all, 25
