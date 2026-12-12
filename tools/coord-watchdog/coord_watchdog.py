@@ -1186,7 +1186,7 @@ def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], i
     problems, lines withheld by the secret check). The cursor is the set of attempts already read
     (pruned below the floor). Runs come from the whole ``work run list`` (its ``--since`` filters by
     creation time and would miss a new attempt of an older run; a few seconds once a day), reports
-    from ``work run show`` only for runs whose newest attempt ended since the floor and was not read.
+    from ``work run show`` for runs whose newest attempt is active or finished unseen since the floor.
     Any unreadable or malformed answer raises; ``daily`` then keeps the previous state (cursor)."""
     st = state.setdefault("harness_problems", {})
     lookback = cfg.f("PROBLEMS_LOOKBACK_DAYS") * 86400
@@ -1203,8 +1203,11 @@ def collect_problems(cfg: Config, state: dict, now: float) -> tuple[list[str], i
         if not isinstance(run.get("name"), str):
             raise WorkAppError("run list: a run without a name")
         last = run.get("last_attempt")
-        fin = None if last is None else finished(last)
-        if fin is None or fin < floor or last.get("attempt_id") in seen:
+        if last is None:
+            continue
+        # The list shows only the latest start. An active retry can hide an unread report.
+        fin = finished(last)
+        if fin is not None and (fin < floor or last.get("attempt_id") in seen):
             continue
         detail = work_json(cfg, "run", "show", run["name"])
         for att in rows(detail, "attempts", "run show"):

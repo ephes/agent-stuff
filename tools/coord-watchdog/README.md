@@ -189,8 +189,10 @@ note again.
 - **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
   problem`; the runner puts them into the report under `## Runner: harness problems`. The job
   lists all runs (`work run list`, a few seconds; `--since` filters by creation and would miss a
-  new attempt of an older run), reads the reports of attempts that ended since the floor and were not read before
-  (`work run show`), groups the lines by text (case and spacing ignored) and sends one summary:
+  new attempt of an older run). It calls `work run show` when the latest attempt finished within
+  the window and is unread, or while it is active because a previous attempt may have finished
+  since the last check. Only finished attempts within the window that are absent from the cursor
+  contribute to the summary. The job groups the lines by text (case and spacing ignored) and sends
   `<count>x <text> (runs: …)`, most frequent first. The cursor is the set of attempt ids already
   read (state `harness_problems`, pruned below the floor; the floor is the first run's time minus
   one interval, later at most `PROBLEMS_LOOKBACK_DAYS` before the last successful run, so a report

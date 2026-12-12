@@ -5,6 +5,9 @@
 - Preserve pending notes, cursors and escalation stages on state read errors.
   The affected job reports the file and exits 2. The other job can still run.
 
+- The daily harness digest now picks up a finished attempt's report while a retry is still
+  running. Each attempt is counted once, including the retry when it finishes.
+
 - Return the primary watchdog role to `studio` when the work app marks `watchdog_primary` inactive.
 
 - The `waiter-stopped` finding says that a waiter stopped in the middle of an attempt keeps the

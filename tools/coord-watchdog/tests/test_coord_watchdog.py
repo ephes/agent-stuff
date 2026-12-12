@@ -1046,10 +1046,11 @@ class DailyTest(unittest.TestCase):
         """runs: [(name, [(attempt_id, finished_ts, report)])]; the last attempt is the newest."""
         rows = []
         for name, attempts in runs:
-            last = attempts[-1]
-            rows.append({"name": name, "last_attempt": {"attempt_id": last[0], "finished_at": cw.iso_utc(last[1])}})
-            (self.data / "show" / f"{name}.json").write_text(json.dumps({"name": name, "attempts": [
-                {"attempt_id": a, "finished_at": cw.iso_utc(f), "report": r} for a, f, r in attempts]}))
+            details = [{"attempt_id": a, "finished_at": cw.iso_utc(f) if f is not None else None,
+                        "report": r} for a, f, r in attempts]
+            last = {key: details[-1][key] for key in ("attempt_id", "finished_at")} if details else None
+            rows.append({"name": name, "last_attempt": last})
+            (self.data / "show" / f"{name}.json").write_text(json.dumps({"name": name, "attempts": details}))
         (self.data / "runs.json").write_text(json.dumps({"runs": rows, "count": len(rows), "truncated": False}))
 
     def audit(self, findings, errors=(), rc=None):
@@ -1192,6 +1193,54 @@ class DailyTest(unittest.TestCase):
         body = self.calls.read_text()
         self.assertIn("1 Meldung(en) in 1 Bericht(en)", body)
         self.assertNotIn(stall, body)
+
+    def test_active_retry_does_not_hide_the_previous_report(self):
+        day = 86400
+        first = ("a1", T0 - day // 2, self.report("first issue"))
+        self.reports([("retry", [first, ("a2", None, "")]), ("queued", [])])
+        extra = {"CW_LOCK_AUDIT_INTERVAL_MIN": "0"}
+        self.run_check(extra=extra)
+        self.assertEqual(1, len(self.notes()))
+        self.assertIn("1x first issue", self.notes()[0])
+        self.assertNotIn("run show queued", self.calls.read_text())
+
+        self.run_check(now=T0 + day, extra=extra)
+        self.assertEqual(1, len(self.notes()))
+
+        second = ("a2", T0 + 2 * day - 60, self.report("second issue"))
+        self.reports([("retry", [first, second])])
+        self.run_check(now=T0 + 2 * day, extra=extra)
+        self.assertEqual(2, len(self.notes()))
+        self.assertIn("1x second issue", self.notes()[1])
+        self.assertNotIn("first issue", self.notes()[1])
+
+    def test_active_detail_failure_retries_without_reopening_known_runs(self):
+        extra = {"CW_LOCK_AUDIT_INTERVAL_MIN": "0"}
+        known = [(f"done{i}", [(f"d{i}", T0 - 60, "")]) for i in range(50)]
+        self.reports(known)
+        self.run_check(extra=extra)
+        cursor = self.tmp / "state" / "daily.json"
+        before = json.loads(cursor.read_text())["harness_problems"]
+        self.assertEqual(50, len(before["seen"]))
+
+        now = T0 + 86400
+        self.calls.unlink()
+        self.reports(known + [("new", [("n", now - 60, self.report("new issue"))]),
+                              ("retry", [("a1", now - 120, self.report("first issue")), ("a2", None, "")])])
+        detail = self.data / "show" / "retry.json"
+        saved = detail.read_text()
+        detail.write_text("invalid json")
+        self.run_check(now=now, extra=extra)
+        self.assertEqual(2, self.calls.read_text().count("work run show "))
+        self.assertEqual([], self.notes())
+        self.assertEqual(dict(before, retry_at=now + 3600), json.loads(cursor.read_text())["harness_problems"])
+
+        detail.write_text(saved)
+        self.run_check(now=now + 3600, extra=extra)
+        self.assertEqual(4, self.calls.read_text().count("work run show "))
+        self.assertEqual(1, len(self.notes()))
+        self.assertIn("1x new issue", self.notes()[0])
+        self.assertIn("1x first issue", self.notes()[0])
 
     def test_once_a_day_and_not_on_the_secondary(self):
         self.reports([("r1", [("a1", T0 - 60, self.report("x failed"))])])
