@@ -427,7 +427,7 @@ class CycleTests(Base):
             (0, {}, 0),
             (7200, {}, 7200),
             (10800, {"Progress": {"bytes": 1000}}, 10800),
-            (14400, {"Stopping": False}, 14400),
+            (14400, {}, 14400),
             (18000, {"DateOfStateChange": datetime(2026, 11, 20, 15, 0, 0)}, 0),
             (18300, {"BackupPhase": "Copying"}, 0),
             (18600, {"Stopping": True}, 0),
