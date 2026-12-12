@@ -264,8 +264,8 @@ the push (journal line with fsync, then the work app; if the app does not take i
 push) and `agent-run integrated` after push and deploy. Only intents the work app accepted count
 (the journal gets an `intent_accepted` line after its answer); `integrated` must name one of them,
 and that one is checked. At the end the runner checks the intent
-after a fresh `git fetch` with `git merge-base --is-ancestor` (in `~/projects/<repo>`, fetch only,
-or a temporary bare clone) and maps the fixed paths:
+with `git merge-base --is-ancestor` in a fresh temporary bare clone (a branch the remote no
+longer has does not count) and maps the fixed paths:
 
 | Path | finish |
 |---|---|
@@ -281,12 +281,12 @@ A restarted clerk reads the commit and deploy target from each open attempt retu
 work app. In the start response, each `open_intents[]` entry is a serialized attempt:
 `attempt_id` identifies its local journal, `intent.sha` is the full commit ID, and
 `intent.deploy_target` is an empty string when no deploy was requested. The journal
-supplies the integration branch. With no journal (for
-example after switching hosts), the branch is reported as unknown and the runner checks
-reachability on the remote. When all prior intents are pushed and have no deploy target, it
-records completion without starting a model. Otherwise the clerk brief lists each SHA, branch,
-target and push status. An unreadable open intent fails the attempt before model launch and
-leaves the handoff open for reconciliation.
+supplies the integration branch. With no journal (for example after switching hosts), the
+branch is reported as unknown and the runner checks the remote's default branch. A branch
+deleted on the remote proves nothing. When all prior intents are pushed and have no deploy
+target, it records completion without starting a model. Otherwise the clerk brief lists each
+SHA, branch, target and push status. An unreadable open intent fails the attempt before model
+launch and leaves the handoff open for reconciliation.
 
 ## deliver, resync, gc
 

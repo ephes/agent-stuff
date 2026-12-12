@@ -173,32 +173,31 @@ def fetch_proof(bundle, repo, head, branch):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def integration_on_remote(repo, sha, branch=None, projects=None):
-    """After a fresh fetch: is ``sha`` an ancestor of origin/<branch> (any remote branch when
-    ``branch`` is unknown)? Not only ls-remote. Uses ~/projects/<name> (fetch only) when present,
-    else a temporary bare clone."""
-    name = repo.rstrip("/").split("/")[-1].removesuffix(".git")
-    projects = Path(projects or os.environ.get("AGENT_RUN_PROJECTS") or "~/projects").expanduser()
-    checkout = projects / name
-    tmp = None
+def integration_on_remote(repo, sha, branch=None):
+    """Does <branch> on the remote (its default branch when ``branch`` is unknown) contain ``sha``?
+    Read from a fresh bare clone. False when the remote has no such branch or commit; HandoffError
+    when the question cannot be answered."""
+    tmp = tempfile.mkdtemp(prefix="agent-run-check-")
     try:
-        if (checkout / ".git").exists() and os.environ.get("AGENT_RUN_GIT_URL") is None:
-            where, prefix = str(checkout), "refs/remotes/origin/"
-            git("fetch", "--quiet", "origin", cwd=where)
-        else:
-            tmp = tempfile.mkdtemp(prefix="agent-run-check-")
-            where, prefix = os.path.join(tmp, "repo.git"), "refs/heads/"
-            git("clone", "--quiet", "--bare", "--no-tags", remote_url(repo), where, timeout=1800)
-        if git("cat-file", "-e", f"{sha}^{{commit}}", cwd=where, check=False).returncode != 0:
-            return False
+        where = os.path.join(tmp, "repo.git")
+        git("clone", "--quiet", "--bare", "--no-tags", remote_url(repo), where, timeout=1800)
         if branch:
-            return git("merge-base", "--is-ancestor", sha, prefix + branch, cwd=where,
-                       check=False).returncode == 0
-        return bool(git("for-each-ref", "--contains", sha, "--format=%(refname)", prefix,
-                        cwd=where).stdout.strip())
+            ref = f"refs/heads/{branch}"
+        else:  # asked again: for a detached HEAD the clone picks any branch at that commit
+            head = git("ls-remote", "--symref", "origin", "HEAD", cwd=where).stdout.partition("\t")[0]
+            if not head.startswith("ref: refs/heads/"):
+                raise HandoffError(f"{repo} has no default branch")
+            ref = head.removeprefix("ref: ")
+        tip = git("show-ref", "--verify", "--hash", ref, cwd=where, check=False).stdout.strip()
+        if not tip or git("cat-file", "-e", f"{sha}^{{commit}}", cwd=where,
+                          check=False).returncode != 0:
+            return False
+        p = git("merge-base", "--is-ancestor", sha, tip, cwd=where, check=False)
+        if p.returncode not in (0, 1):
+            raise HandoffError(f"cannot compare {sha} with {ref} of {repo}: {p.stderr.strip()[-300:]}")
+        return p.returncode == 0
     finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def classify_integration(intent, integrated, pushed):
