@@ -523,6 +523,9 @@ def run(deps: Deps, dry_run: bool = False) -> int:
         pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
         # A late run can be created while GitLab is answering the request.
         now = deps.now().astimezone(STUDIO)
+        if now.date() != scheduled.date():
+            print(f"{now:%FT%T} listing crossed midnight; waiting for the next scheduled run")
+            return 0
         if not isinstance(pipelines, list):
             raise ReadError("expected a list of scheduled pipelines")
         if not pipelines:
@@ -574,6 +577,7 @@ def run(deps: Deps, dry_run: bool = False) -> int:
             return 1 if err else 0
         out = examine(deps, pipelines, jobs)
     except ReadError as exc:
+        now = deps.now().astimezone(STUDIO)
         print(f"{now:%FT%T} read failed: {exc}", file=sys.stderr)
         marker = state / f"unreadable-{now:%F}"
         if now.hour >= FINAL_HOUR and not marker.exists() and not dry_run:

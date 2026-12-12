@@ -176,6 +176,24 @@ class Run(unittest.TestCase):
                 self.assertEqual(fake.glab_calls, [])
                 self.assertEqual(fake.work_calls, [])
 
+    def test_listing_that_returns_after_midnight_cannot_publish_yesterday(self):
+        fake = Fake(red_responses())
+        deps = fake.deps(self.state)
+        before = dt.datetime(2026, 11, 30, 23, 59, 59, tzinfo=w.STUDIO)
+        deps.now = lambda: before + dt.timedelta(seconds=2 if fake.glab_calls else 0)
+        self.assertEqual(w.run(deps), 0)
+        self.assertEqual(len(fake.glab_calls), 1)
+        self.assertEqual(fake.work_calls, [])
+
+    def test_listing_that_fails_at_the_deadline_alerts(self):
+        fake = Fake({})
+        deps = fake.deps(self.state)
+        before = dt.datetime(2026, 11, 30, 6, 59, 59, tzinfo=w.STUDIO)
+        deps.now = lambda: before + dt.timedelta(seconds=2 if fake.glab_calls else 0)
+        self.assertEqual(w.run(deps), 1)
+        [alert] = fake.upserts()
+        self.assertIn("Pipeline nicht lesbar", arg(alert, "--blocked-reason"))
+
     def test_pipeline_created_while_reading_the_listing(self):
         responses = red_responses("success")
         listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
