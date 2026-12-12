@@ -162,21 +162,32 @@ def _restore_clerk_intent(client, adir, att, integration):
         raise ValueError("attempt identity differs from the start record")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("invalid result SHA")
-    proposed = accepted = False
+    if not isinstance(target, str):
+        raise ValueError("no deploy target in the result")
+    proposed, accepted = set(), set()  # deploy targets of this SHA
+    unbound = False
     for entry in store.read_journal(adir / "journal.jsonl"):
         if not isinstance(entry, dict):
             raise ValueError("invalid journal entry")
-        if entry.get("type") == "intent" and entry.get("sha") == sha:
-            proposed = (not entry.get("prior") and isinstance(target, str)
-                        and entry.get("deploy_target") == target)
-            if accepted and not proposed:
-                raise ValueError("later proposal conflicts with the acknowledged intent")
-        elif entry.get("type") == "intent_accepted":
+        kind = entry.get("type")
+        if kind == "intent" and entry.get("sha") == sha:
+            if entry.get("prior"):
+                raise ValueError("the intent refers to an earlier attempt")
+            proposed.add(entry.get("deploy_target"))
+        elif kind == "intent_accepted":
+            # The server keeps one intent per attempt: an acknowledgement of anything else conflicts.
             if entry.get("sha") != sha or not proposed:
                 raise ValueError("acknowledgement differs from the proposed intent")
-            accepted = True
-    if not accepted:
-        raise ValueError("no acknowledged intent for the result SHA")
+            if "deploy_target" in entry:
+                accepted.add(entry["deploy_target"])
+            else:
+                unbound = True  # older runners did not journal the acknowledged target
+    if unbound and not accepted:
+        if len(proposed) > 1:
+            raise ValueError("the acknowledgement does not name one of several proposed deploy targets")
+        accepted = proposed
+    if accepted != {target}:
+        raise ValueError("no acknowledged intent for the result SHA and deploy target")
     client.intent(aid, sha, target)
 
 
@@ -196,8 +207,6 @@ def deliver_locked(client, adir, deadline=None):
         except (ValueError, OSError, api.ApiError) as exc:
             log(f"{name}/{aid}: restored integration unclear: {exc}; delivery stays pending")
             return False
-        del res["restore_intent"]
-        write_result(adir, res)
     ho = res.get("handoff")
     if ho and ho.get("state") == "bundle" and not ho.get("uploaded"):
         try:
@@ -244,6 +253,10 @@ def deliver_locked(client, adir, deadline=None):
         store.write_json(adir / "delivered.json", {"at": store.iso(), "state": res["state"],
                                                    "response_state": resp.get("state")})
     except api.ApiError as exc:
+        if res.get("restore_intent"):
+            # A confirmed merge the restored app refuses: only the coordinator can settle it.
+            log(f"{name}/{aid}: restored integration: finish refused: {exc}; delivery stays pending")
+            return False
         # 409: another result is stored for this attempt; 404: the server never created the
         # attempt (start answer lost before it was stored); 400: refused body. Final for this
         # spool; the result stays on disk for the 14 days and the reason is logged.
@@ -326,9 +339,12 @@ def _prior_intents(name, current_aid, open_intents):
 
 
 def accepted_intents(journal):
-    """Intents the work app accepted (an ``intent_accepted`` line follows the ``intent`` line)."""
-    ok = {r.get("sha") for r in journal if r.get("type") == "intent_accepted"}
-    return [r for r in journal if r.get("type") == "intent" and r.get("sha") in ok]
+    """Intents the work app accepted (an ``intent_accepted`` line follows the ``intent`` line). The
+    acknowledgement names the deploy target; one written by an older runner names only the SHA."""
+    acks = [r for r in journal if r.get("type") == "intent_accepted"]
+    return [r for r in journal if r.get("type") == "intent" and any(
+        a.get("sha") == r.get("sha") and a.get("deploy_target", r.get("deploy_target")) == r.get("deploy_target")
+        for a in acks)]
 
 
 def _clerk_setup(client, run, aid, adir, open_intents):

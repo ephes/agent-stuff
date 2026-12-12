@@ -43,7 +43,8 @@ def cmd_intent(a):
         print(f"agent-run intent: NOT recorded in the work app ({exc}). Do not push; retry.",
               file=sys.stderr)
         return 1
-    store.journal_append(adir / "journal.jsonl", {"type": "intent_accepted", "sha": a.sha})
+    store.journal_append(adir / "journal.jsonl", {"type": "intent_accepted", "sha": a.sha,
+                                                  "deploy_target": a.deploy_target})
     print(f"intent recorded: {a.sha} -> {a.branch} (deploy: {a.deploy_target})")
     return 0
 

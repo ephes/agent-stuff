@@ -318,8 +318,9 @@ launch and leaves the handoff open for reconciliation.
   restored app has already ended keeps its delivery as it is. Live attempts are re-reported as
   `running`. For an active clerk with a local merge result, resync replays the original
   acknowledged intent before sending the saved finish. This uses the attempt journal, merge SHA
-  and deploy target. A missing acknowledgement, conflicting evidence, a reference to an earlier
-  attempt or a refused intent leaves delivery pending and logs the reason. After a lost reply,
+  and deploy target. A missing acknowledgement, conflicting evidence (an acknowledgement of an older
+  runner names no deploy target, so several proposed targets are ambiguous), a reference to an earlier
+  attempt, a refused intent or a refused finish leaves delivery pending and logs the reason. After a lost reply,
   repeat resync during the restore window. Recovery makes no model, Git or deploy calls.
   A 409 (other kind/item, another active attempt) is logged
   and that attempt is left for the coordinator.

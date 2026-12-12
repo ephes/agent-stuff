@@ -29,7 +29,8 @@ class ClerkRestoreTests(unittest.TestCase):
         self.receipt = self.adir / "delivered.json"
         store.write_json(self.receipt, {"state": "finished", "at": store.iso()})
         self.proposal = dict(type="intent", sha=self.sha, deploy_target="site")
-        self.ack = dict(type="intent_accepted", sha=self.sha)
+        self.ack = dict(type="intent_accepted", sha=self.sha, deploy_target="site")
+        self.old_ack = dict(type="intent_accepted", sha=self.sha)  # before the target was journalled
         self.client = mock.create_autospec(api.Client, instance=True)
         self.client.resync.return_value = {"attempt": {"state": "running", "attempt_id": self.aid}}
         self.client.finish.return_value = {"state": "done"}
@@ -65,11 +66,28 @@ class ClerkRestoreTests(unittest.TestCase):
         self.client.intent.assert_called_once_with(self.aid, self.sha, "site")
         self.client.finish.assert_called_once_with(self.aid, runner.finish_payload(self.att, self.result))
 
+    def test_acknowledgement_of_an_older_runner(self):
+        self.journal(self.proposal, self.proposal, self.old_ack)
+        self.assertEqual(1, ticks.resync(self.client))
+        self.client.intent.assert_called_once_with(self.aid, self.sha, "site")
+
+    def test_overlapping_proposals_take_the_acknowledged_target(self):
+        # Two calls journal their proposals first; the server takes "site" and refuses "other".
+        other = dict(self.proposal, deploy_target="other")
+        self.journal(self.proposal, other, self.ack)
+        journal = store.read_journal(self.adir / "journal.jsonl")
+        self.assertEqual([self.proposal["deploy_target"]],
+                         [i["deploy_target"] for i in runner.accepted_intents(journal)])
+        self.assertEqual(1, ticks.resync(self.client))
+        self.client.intent.assert_called_once_with(self.aid, self.sha, "site")
+
     def test_unproven_intent_stays_pending_even_on_delivery_tick(self):
         for entries in [(self.proposal,), (self.ack, self.proposal),
                         (dict(self.proposal, prior=True), self.ack),
                         (dict(self.proposal, sha="c" * 40), self.ack),
-                        (self.proposal, self.ack, dict(self.proposal, deploy_target="other"))]:
+                        (self.proposal, dict(self.ack, deploy_target="other")),
+                        (dict(self.proposal, deploy_target="other"), self.proposal, self.old_ack),
+                        (self.proposal, self.old_ack, dict(self.proposal, deploy_target="other"))]:
             with self.subTest(entries=entries), redirect_stderr(io.StringIO()) as log:
                 self.journal(*entries)
                 self.assertEqual(0, ticks.resync(self.client))
@@ -109,3 +127,12 @@ class ClerkRestoreTests(unittest.TestCase):
         self.assertIn("different intent", log.getvalue())
         self.assertFalse(self.receipt.exists())
         self.client.finish.assert_not_called()
+
+    def test_refused_finish_after_the_intent_stays_pending(self):
+        self.journal(self.proposal, self.ack)
+        self.client.finish.side_effect = api.ApiError(409, "attempt is already abandoned")
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(0, ticks.resync(self.client))
+            self.assertFalse(runner.deliver_attempt(self.client, self.adir))
+        self.assertIn("already abandoned", log.getvalue())
+        self.assertFalse(self.receipt.exists())
