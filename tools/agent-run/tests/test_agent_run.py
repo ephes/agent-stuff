@@ -1409,6 +1409,24 @@ class HandoffTests(Base):
                                                   else "HEAD", cwd=clone))
                 git("branch", "-D", "side", cwd=clone)
 
+        # A replacement ref must not make local work look reachable from the remote.
+        git("commit", "--allow-empty", "-qm", "replaced work", cwd=clone)
+        sha = git("rev-parse", "HEAD", cwd=clone)
+        git("replace", "--graft", "origin/main", sha, cwd=clone)
+        self.assertIn(sha, finish()["reason"])
+        git("replace", "-d", git("rev-parse", "origin/main", cwd=clone), cwd=clone)
+        git("switch", "--detach", "origin/main", cwd=clone)
+
+        # Git lists no files from a directory it cannot open and only warns about it.
+        hidden = clone / "hidden"
+        hidden.mkdir()
+        (hidden / "work.txt").write_text("x")
+        hidden.chmod(0)
+        self.assertEqual("blocked", finish()["kind"])
+        hidden.chmod(0o700)
+        shutil.rmtree(hidden)
+        self.assertEqual({"kind": "none", "worktree_clean": True}, finish())
+
         # A broken local ref makes the proof inconclusive even with no visible work.
         (clone / ".git/refs/heads/broken").write_text("bad ref\n")
         self.assertEqual("blocked", finish()["kind"])
