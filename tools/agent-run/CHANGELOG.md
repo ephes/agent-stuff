@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Restore a merged clerk's confirmed integration intent before redelivering its finish after
+  a work-app restore. Insufficient or conflicting journal evidence leaves delivery pending.
+
 - Retry interrupted bundle downloads during delivery and keep the spool available for redelivery. A complete
   download with the wrong digest or Git head still blocks the handoff.
 

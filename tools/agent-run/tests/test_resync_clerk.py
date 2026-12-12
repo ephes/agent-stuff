@@ -1,0 +1,105 @@
+"""Restoring an ended integrating clerk uses its spool and the work-app API only."""
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from unittest import mock
+
+from agent_run import api, runner, store, ticks
+
+
+class ClerkRestoreTests(unittest.TestCase):
+    def setUp(self):
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        env = mock.patch.dict(os.environ, AGENT_RUN_STATE=state.name)
+        env.start()
+        self.addCleanup(env.stop)
+        self.aid = "a" * 32
+        self.sha = "b" * 40
+        self.adir = store.attempt_dir("clerk", self.aid)
+        self.att = dict(attempt_id=self.aid, name="clerk", attempt={"attempt_id": self.aid},
+                        run=dict(name="clerk", kind="clerk", integrates=True),
+                        phase="ended", created_at=store.iso())
+        store.write_json(self.adir / "attempt.json", self.att)
+        self.result = runner.make_result("finished", 0, "merged", True, integration={
+            "sha": self.sha, "deploy_target": "site", "outcome": "merged", "deploy_result": "ok: site"})
+        runner.write_result(self.adir, self.result)
+        self.receipt = self.adir / "delivered.json"
+        store.write_json(self.receipt, {"state": "finished", "at": store.iso()})
+        self.proposal = dict(type="intent", sha=self.sha, deploy_target="site")
+        self.ack = dict(type="intent_accepted", sha=self.sha)
+        self.client = mock.create_autospec(api.Client, instance=True)
+        self.client.resync.return_value = {"attempt": {"state": "running", "attempt_id": self.aid}}
+        self.client.finish.return_value = {"state": "done"}
+
+    def journal(self, *entries):
+        path = self.adir / "journal.jsonl"
+        path.unlink(missing_ok=True)
+        for entry in entries:
+            store.journal_append(path, entry)
+
+    def test_restore_and_lost_intent_answer(self):
+        self.journal(self.proposal, self.ack)
+        self.client.intent.side_effect = [api.Unreachable("lost answer"), {}]
+        with self.assertRaises(api.Unreachable):
+            ticks.resync(self.client)
+        self.assertFalse(self.receipt.exists())
+        self.assertEqual(1, ticks.resync(self.client))
+        self.assertEqual(["resync", "intent", "resync", "intent", "finish"],
+                         [call[0] for call in self.client.method_calls])
+        self.assertEqual([mock.call(self.aid, self.sha, "site")] * 2,
+                         self.client.intent.call_args_list)
+        self.client.finish.assert_called_once_with(self.aid, runner.finish_payload(self.att, self.result))
+        self.assertEqual("done", store.read_json(self.receipt)["response_state"])
+        # A restore newer than the finish keeps the existing receipt.
+        self.client.reset_mock()
+        self.client.resync.return_value["attempt"]["state"] = "done"
+        self.assertEqual(1, ticks.resync(self.client))
+        self.assertEqual(["resync"], [call[0] for call in self.client.method_calls])
+
+    def test_unproven_intent_stays_pending_even_on_delivery_tick(self):
+        for entries in [(self.proposal,), (self.ack, self.proposal),
+                        (dict(self.proposal, prior=True), self.ack),
+                        (dict(self.proposal, sha="c" * 40), self.ack),
+                        (self.proposal, self.ack, dict(self.proposal, deploy_target="other"))]:
+            with self.subTest(entries=entries), redirect_stderr(io.StringIO()) as log:
+                self.journal(*entries)
+                self.assertEqual(0, ticks.resync(self.client))
+                self.assertFalse(runner.deliver_attempt(self.client, self.adir))
+                self.assertIn("restored integration unclear", log.getvalue())
+                self.assertFalse(self.receipt.exists())
+                self.client.intent.assert_not_called()
+                self.client.finish.assert_not_called()
+
+    def test_lost_finish_reply_after_server_completed(self):
+        self.journal(self.proposal, self.ack)
+        self.client.finish.side_effect = [api.Unreachable("lost answer"), {"state": "done"}]
+        with mock.patch.object(runner, "DELIVER_DEADLINE_S", 0), self.assertRaises(api.Unreachable):
+            ticks.resync(self.client)
+        self.client.resync.return_value["attempt"]["state"] = "done"
+        self.assertEqual(1, ticks.resync(self.client))
+        self.assertEqual(["resync", "intent", "finish", "resync", "finish"],
+                         [call[0] for call in self.client.method_calls])
+        self.assertEqual(*self.client.finish.call_args_list)
+        self.assertEqual("done", store.read_json(self.receipt)["response_state"])
+
+    def test_journal_from_different_start_stays_pending(self):
+        self.journal(self.proposal, self.ack)
+        self.att["attempt"]["attempt_id"] = "c" * 32
+        store.write_json(self.adir / "attempt.json", self.att)
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(0, ticks.resync(self.client))
+        self.assertIn("attempt identity", log.getvalue())
+        self.client.intent.assert_not_called()
+        self.client.finish.assert_not_called()
+
+    def test_conflicting_server_intent_prevents_finish(self):
+        self.journal(self.proposal, self.ack)
+        self.client.intent.side_effect = api.ApiError(409, "different intent")
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(0, ticks.resync(self.client))
+        self.assertIn("different intent", log.getvalue())
+        self.assertFalse(self.receipt.exists())
+        self.client.finish.assert_not_called()
