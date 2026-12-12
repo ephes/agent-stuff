@@ -107,6 +107,15 @@ def find_lockfiles(paths: list[str], exclude: list[str]) -> tuple[list[Path], li
     """The lockfiles named or found below the given directories (sorted, excluded globs dropped)."""
     errors: list[str] = []
     found: list[Path] = []
+
+    def excluded(path: Path) -> bool:
+        return any(fnmatch.fnmatch(str(path), pat) for pat in exclude)
+
+    def unreadable(exc: OSError) -> None:
+        # Left out on purpose only when the globs would drop every lockfile in it.
+        if not all(excluded(Path(exc.filename) / name) for name in LOCKFILES):
+            errors.append(f"{exc.filename}: cannot read the directory: {exc.strerror}")
+
     for raw in paths:
         try:
             p = Path(raw).expanduser()
@@ -125,16 +134,12 @@ def find_lockfiles(paths: list[str], exclude: list[str]) -> tuple[list[Path], li
         if tracked is not None:
             found.extend(tracked)
             continue
-        def unreadable(exc: OSError) -> None:
-            if not any(fnmatch.fnmatch(f"{exc.filename}/", pat) for pat in exclude):
-                errors.append(f"{exc.filename}: cannot read the directory: {exc.strerror}")
-
         for root, dirs, files in os.walk(p, onerror=unreadable):
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
             found.extend(Path(root) / f for f in sorted(files) if f in LOCKFILES)
     out = []
     for f in found:
-        if any(fnmatch.fnmatch(str(f), pat) for pat in exclude):
+        if excluded(f):
             continue
         if f not in out:
             out.append(f)

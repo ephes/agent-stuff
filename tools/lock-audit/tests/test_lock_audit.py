@@ -373,7 +373,11 @@ class InventoryTest(Base):
         self.assertEqual(found, [self.tmp / "rs" / "Cargo.lock"])
         self.assertEqual(len(errors), 1)
         self.assertIn(str(locked), errors[0])
-        self.assertEqual(lock_audit.find_lockfiles([str(self.tmp / "rs")], ["*/locked/*"])[1], [])
+        for pattern, reported in [("*/locked/*", 0), ("*/locked/", 1), ("*/locked/uv.lock", 1)]:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(len(lock_audit.find_lockfiles([str(self.tmp / "rs")], [pattern])[1]), reported)
+        with contextlib.chdir(self.tmp / "rs"):  # relative: the same paths as for lockfiles
+            self.assertEqual(lock_audit.find_lockfiles(["."], ["locked/*"]), ([Path("Cargo.lock")], []))
 
     def test_submodule_named_like_a_lockfile_is_no_lockfile(self):
         subprocess.run(["git", "-C", str(self.repo), "update-index", "--add", "--cacheinfo",
