@@ -762,7 +762,8 @@ class OutboxTests(unittest.TestCase):
 
     def test_unreadable_outbox_survives_enqueue_and_delivery_byte_for_byte(self) -> None:
         with mock.patch.object(ot, "ctl") as send:
-            for raw in (b'{"waiting":[{"id":"sample"}]}', b'null', b'[', b'\xff'):
+            for raw in (b'{"waiting":[{"id":"sample"}]}', b'null', b'[', b'\xff',
+                        b'[{"id": "n", "ran_at": 1e400}]', b'["\\ud800"]'):
                 with self.subTest(raw=raw):
                     self.path.write_bytes(raw)
                     with self.assertRaisesRegex(ValueError, "undelivered.json"):
@@ -770,6 +771,13 @@ class OutboxTests(unittest.TestCase):
                     self.assertFalse(ot.deliver())
                     self.assertEqual(self.path.read_bytes(), raw)
             send.assert_not_called()
+
+    def test_a_dangling_outbox_link_is_kept(self) -> None:
+        self.path.symlink_to(self.path.with_name("elsewhere.json"))
+        with self.assertRaisesRegex(ValueError, "dangling"):
+            ot.outbox_put(self.result("new"))
+        self.assertFalse(ot.deliver())
+        self.assertTrue(self.path.is_symlink())
 
     def test_mixed_queue_keeps_broken_and_unconfirmed_and_delivers_legacy(self) -> None:
         legacy = self.result("legacy", "old free text")

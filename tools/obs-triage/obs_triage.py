@@ -944,7 +944,11 @@ def read_outbox(path: Path) -> tuple[list[dict[str, Any]], list[Any]]:
     """Called under the outbox lock. Keep malformed entries outside replacement and eviction."""
     try:
         entries = json.loads(path.read_text(encoding="utf-8"))
+        # What cannot be written back as JSON (1e400, a lone surrogate) must not be rewritten either.
+        json.dumps(entries, ensure_ascii=False, allow_nan=False).encode()
     except FileNotFoundError:
+        if path.is_symlink():  # dangling: its target may come back
+            raise ValueError(f"{path.name} is a dangling link; left in place for recovery") from None
         return [], []
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"{path.name} unreadable ({type(error).__name__}); left in place for recovery") from None
