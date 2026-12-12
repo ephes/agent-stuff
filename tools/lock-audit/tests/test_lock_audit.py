@@ -993,6 +993,32 @@ class AllowlistTest(Base):
         self.assertNotIn("filelock", [f["package"] for f in data["findings"]])
         self.assertEqual(1, rc)  # urllib3 and pymdown stay
 
+    def test_upstream_exception_leaves_downstream_visible_to_watchdog(self):
+        # audit sorts the hits by ID before fetching details. Exercise both directions
+        # of the upstream link in that order, with a genuine alias in the same batch.
+        for upstream, downstream in (("GHSA-a", "GHSA-b"), ("GHSA-b", "GHSA-a")):
+            with self.subTest(upstream=upstream):
+                alias = "RUSTSEC-downstream"
+                self.osv = FakeOSV(
+                    {("crates.io", "serde_json", "1.0.154"): [upstream, downstream, alias]},
+                    {upstream: vuln(upstream, "serde_json", "crates.io"),
+                     downstream: dict(vuln(downstream, "serde_json", "crates.io", aliases=[alias]),
+                                      upstream=[upstream]),
+                     alias: vuln(alias, "serde_json", "crates.io", aliases=[downstream])})
+                allow = self.write(f"""\
+                    [[allow]]
+                    id = "{upstream}"
+                    reason = "upstream fix scheduled"
+                    expires = 2026-12-31
+                """)
+                rc, out, err = self.run_cli(self.tmp / "rs", "--json", "--allowlist", allow)
+                self.assertEqual(1, rc, err)
+                data = json.loads(out)
+                self.assertEqual([upstream], [f["id"] for f in data["allowed"]])
+                self.assertEqual([("serde_json", "1.0.154", downstream, [alias])],
+                                 [(f["package"], f["version"], f["id"], f["aliases"])
+                                  for f in data["findings"]])
+
     def test_everything_allowed_is_clean(self):
         allow = self.write("""\
             [[allow]]

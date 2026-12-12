@@ -759,7 +759,7 @@ def audit(lockfiles: list[Path], transport, batch_size: int = BATCH_SIZE,
             if vid not in details:
                 details[vid] = transport.get("/v1/vulns/" + urllib.parse.quote(vid, safe=""))
             vuln = details[vid]
-            aliases = sorted(set(vuln.get("aliases") or []) | set(vuln.get("upstream") or []))
+            aliases = sorted(set(vuln.get("aliases") or []))
             if vuln.get("withdrawn"):
                 continue  # its aliases may still be live: they are not marked seen
             seen.add(vid)

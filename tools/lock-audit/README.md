@@ -135,6 +135,8 @@ expires = 2027-03-01
 A finding moves to `allowed` if any entry matches its advisory ID or alias, optional package and
 lockfile glob, and is valid through the audit date (`expires` is inclusive). Among valid matches,
 the report uses the reason with the latest expiry, breaking ties by reason in lexicographic order.
+Only OSV `aliases` identify the same advisory. An OSV `upstream` reference links separate
+advisories. Allowing the upstream ID leaves the downstream finding visible to the daily watchdog.
 Every expired entry appears on stderr (`notes` in JSON), including one covered by a renewal.
 The note ends with `(matches nothing; remove it)` when the entry matches no finding in this audit.
 
