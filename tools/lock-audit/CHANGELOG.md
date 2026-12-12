@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Audit and preview now report an incomplete scan (exit 2) when Git cannot list a checkout or
+  a selected tracked lockfile is missing, including in sparse checkouts. A missing input path or
+  unresolvable home directory also gives exit 2 while other valid inputs still produce results.
+  An unreadable subdirectory counts as incomplete unless excluded, and these errors stay in the
+  report when OSV fails. A broken checkout is never answered from an enclosing repository.
+
 - A malformed OSV result, vulnerability list or advisory ID on any page now gives exit 2
   and identifies the affected package version in text and JSON output.
 

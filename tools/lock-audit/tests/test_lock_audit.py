@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -297,6 +298,116 @@ class PreviewTest(Base):
         self.assertIn("Cargo.lock\tcrates.io\t1\t0", out)
 
 
+class InventoryTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.tmp / "py"
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "add", "uv.lock"], check=True)
+
+    def test_failed_inventory_keeps_only_independent_inputs(self):
+        (self.repo / "package-lock.json").write_text(NPM_LOCK)
+        ordinary = self.tmp / "rs"
+        failure = subprocess.CompletedProcess(["git"], 128, stdout=b"", stderr=b"")
+        for flags in [("--preview",), ()]:
+            with self.subTest(flags=flags), patch.object(subprocess, "run", return_value=failure) as git:
+                rc, out, _ = self.run_cli(*flags, "--json", self.repo, ordinary)
+                git.assert_called_once()
+                self.assertEqual(rc, 2)
+                report = json.loads(out)
+                self.assertEqual(len(report["errors"]), 1)
+                self.assertIn(str(self.repo), report["errors"][0])
+                self.assertIn("128", report["errors"][0])
+                if flags:
+                    self.assertEqual([row["path"] for row in report["lockfiles"]], [str(ordinary / "Cargo.lock")])
+                    self.assertFalse(self.osv.batches)
+                else:
+                    self.assertEqual(report["lockfiles"], [str(ordinary / "Cargo.lock")])
+                    self.assertEqual([q["package"]["name"] for batch in self.osv.batches for q in batch],
+                                     ["serde_json"])
+                    self.assertEqual(report["findings"][0]["package"], "serde_json")
+
+    def test_missing_indexed_file_can_be_excluded(self):
+        missing = self.repo / "uv.lock"
+        missing.unlink()
+        (self.repo / "Cargo.lock").write_text(CARGO_LOCK)
+        subprocess.run(["git", "-C", str(self.repo), "add", "Cargo.lock"], check=True)
+        for flags in [("--preview",), ()]:
+            with self.subTest(flags=flags):
+                rc, out, _ = self.run_cli(*flags, "--json", self.repo)
+                self.assertEqual(rc, 2)
+                report = json.loads(out)
+                self.assertIn(str(missing), report["errors"][0])
+                if flags:
+                    self.assertEqual(report["lockfiles"][0]["queryable"], 1)
+                else:
+                    self.assertEqual(report["findings"][0]["package"], "serde_json")
+                rc, out, _ = self.run_cli(*flags, "--json", "--exclude", "*/uv.lock", self.repo)
+                self.assertEqual(rc, 0 if flags else 1)
+                self.assertEqual(json.loads(out)["errors"], [])
+
+
+    def test_broken_checkout_is_not_answered_by_an_enclosing_one(self):
+        nested = self.repo / "outer:checkout" / "nested"
+        (nested / ".git").mkdir(parents=True)  # no repository: git would walk up to self.repo
+        for env in ({}, {"GIT_DIR": str(self.repo / ".git")}):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                rc, out, _ = self.run_cli("--preview", "--json", nested, self.tmp / "rs")
+                self.assertEqual(rc, 2)
+                self.assertEqual(len(json.loads(out)["lockfiles"]), 1)
+                self.assertIn(str(nested), json.loads(out)["errors"][0])
+
+    def test_linked_worktree_lists_its_own_index(self):
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        linked = self.tmp / "linked"  # its .git is a file
+        subprocess.run([*git, "worktree", "add", "-q", str(linked)], check=True)
+        self.assertEqual(lock_audit.find_lockfiles([str(linked)], []), ([linked / "uv.lock"], []))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every directory")
+    def test_unreadable_directory_is_reported_unless_excluded(self):
+        locked = self.tmp / "rs" / "locked"
+        locked.mkdir(mode=0)
+        self.addCleanup(locked.chmod, 0o700)
+        found, errors = lock_audit.find_lockfiles([str(self.tmp / "rs")], [])
+        self.assertEqual(found, [self.tmp / "rs" / "Cargo.lock"])
+        self.assertEqual(len(errors), 1)
+        self.assertIn(str(locked), errors[0])
+        for pattern, reported in [("*/locked/*", 0), ("*/locked/", 1), ("*/locked/uv.lock", 1)]:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(len(lock_audit.find_lockfiles([str(self.tmp / "rs")], [pattern])[1]), reported)
+        with contextlib.chdir(self.tmp / "rs"):  # relative: the same paths as for lockfiles
+            self.assertEqual(lock_audit.find_lockfiles(["."], ["locked/*"]), ([Path("Cargo.lock")], []))
+
+    def test_submodule_named_like_a_lockfile_is_no_lockfile(self):
+        subprocess.run(["git", "-C", str(self.repo), "update-index", "--add", "--cacheinfo",
+                        "160000," + "1" * 40 + ",Cargo.lock"], check=True)
+        self.assertEqual(lock_audit.find_lockfiles([str(self.repo)], []), ([self.repo / "uv.lock"], []))
+
+    def test_missing_lockfile_stays_reported_when_osv_fails(self):
+        (self.repo / "uv.lock").unlink()
+        self.osv.fail_on = "post"
+        rc, out, _ = self.run_cli("--json", self.repo, self.tmp / "rs")
+        self.assertEqual(rc, 2)
+        missing, network = json.loads(out)["errors"]
+        self.assertIn(str(self.repo / "uv.lock"), missing)
+        self.assertIn("OSV POST", network)
+
+    def test_inaccessible_input_does_not_stop_the_others(self):
+        is_file = Path.is_file
+
+        def denied(path, *args, **kwargs):
+            if path.name == "locked":
+                raise PermissionError(13, "Permission denied")
+            return is_file(path, *args, **kwargs)
+
+        with patch.object(Path, "is_file", denied):
+            rc, out, _ = self.run_cli("--preview", "--json", self.tmp / "locked", self.tmp / "rs")
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(json.loads(out)["lockfiles"]), 1)
+        self.assertIn("locked", json.loads(out)["errors"][0])
+
+
 class ParseTest(Base):
     def test_uv_registry_packages_and_groups(self):
         pkgs = lock_audit.parse_uv(UV_LOCK, "uv.lock")
@@ -312,10 +423,12 @@ class ParseTest(Base):
         self.assertEqual({("ws", "main"), ("@scope/tool", "dev")}, {(p.name, p.group) for p in pkgs})
 
     def test_lockfiles_found_outside_skipped_dirs(self):
-        found = lock_audit.find_lockfiles([str(self.tmp)], [])
+        found, errors = lock_audit.find_lockfiles([str(self.tmp)], [])
+        self.assertEqual(errors, [])
         self.assertEqual(3, len(found))
         self.assertFalse(any("node_modules" in str(p) for p in found))
-        found = lock_audit.find_lockfiles([str(self.tmp)], ["*/rs/*"])
+        found, errors = lock_audit.find_lockfiles([str(self.tmp)], ["*/rs/*"])
+        self.assertEqual(errors, [])
         self.assertEqual(2, len(found))
 
     def test_git_checkout_reports_tracked_lockfiles_only(self):
@@ -329,7 +442,8 @@ class ParseTest(Base):
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
         subprocess.run(git[:3] + ["init", "-q"], check=True)
         subprocess.run(git + ["add", "uv.lock", "sub/Cargo.lock"], check=True)
-        found = lock_audit.find_lockfiles([str(repo)], [])
+        found, errors = lock_audit.find_lockfiles([str(repo)], [])
+        self.assertEqual(errors, [])
         self.assertEqual([repo / "sub" / "Cargo.lock", repo / "uv.lock"], found)
 
     def test_version_order_and_fix(self):
@@ -690,10 +804,10 @@ class GoModTest(Base):
         (repo / "vendor" / "example.com" / "foo").mkdir(parents=True)
         (repo / "go.mod").write_text("module example.com/repo\n")
         (repo / "vendor" / "example.com" / "foo" / "go.mod").write_text("module example.com/foo\n")
-        self.assertEqual([repo / "go.mod"], lock_audit.find_lockfiles([str(repo)], []))  # walked
+        self.assertEqual(([repo / "go.mod"], []), lock_audit.find_lockfiles([str(repo)], []))  # walked
         subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(repo), "add", "-f", "."], check=True)
-        self.assertEqual([repo / "go.mod"], lock_audit.find_lockfiles([str(repo)], []))  # tracked
+        self.assertEqual(([repo / "go.mod"], []), lock_audit.find_lockfiles([str(repo)], []))  # tracked
 
     def test_excluded_requirement_is_withheld(self):
         text = "require example.com/a v1.0.0\nrequire example.com/b v1.0.0\nexclude example.com/a v1.0\n"
@@ -781,7 +895,8 @@ class GoModTest(Base):
         self.assertIn(("example.com/kept", "v1.0.0"), got)  # U+2028 does not end the comment
 
     def test_found_in_directories_and_git_checkouts(self):
-        found = lock_audit.find_lockfiles([str(self.tmp)], [])
+        found, errors = lock_audit.find_lockfiles([str(self.tmp)], [])
+        self.assertEqual(errors, [])
         self.assertIn(self.tmp / "go" / "go.mod", found)
         self.assertEqual(4, len(found))
 
