@@ -248,14 +248,14 @@ pushed, the clone left clean. After the worker exits:
   kind and place in the reason, never the value). Then `git bundle create`, size limit 50 MB,
   upload (`handoff_state=pending`), download from the work app into a fresh bare clone of the
   remote, `git bundle verify` + fetch, and only when the head arrives intact
-  `finish(handoff={"kind":"bundle","fetched_head":...})` (→ `stored`). A read error or early EOF with a known response length discards the partial download
-  and retries within the delivery deadline. If the deadline expires, the spool stays pending for
-  the next delivery. With no response length, the digest still decides whether the bytes match.
-  A step that could not run
-  is no verdict: when the fresh clone failed (network, timeout) or a restored work app answers
-  404 (attempt or bundle unknown; the bundle is uploaded again), the spool stays pending for
-  `deliver`, for at most 6 h after the first such failure (`AGENT_RUN_PROOF_GIVE_UP`, seconds);
-  then the handoff is settled as `blocked` with the last reason, so the attempt ends and frees
+  `finish(handoff={"kind":"bundle","fetched_head":...})` (→ `stored`).
+  A read error or early EOF with a known response length discards the partial download and
+  retries within the delivery deadline. With no response length, the digest still decides
+  whether the bytes match. If the download remains interrupted, the fresh clone fails
+  (network, timeout), or a restored work app answers 404 (attempt or bundle unknown; the bundle
+  is uploaded again), the spool stays pending for `deliver`. Other spools proceed. After 6 h
+  from the first such failure (`AGENT_RUN_PROOF_GIVE_UP`, seconds),
+  the handoff is settled as `blocked` with the last reason, so the attempt ends and frees
   its slot. Only a proof that ran and did not give the head blocks the handoff at once. A failed or cancelled run
   sends no handoff; its report names where the commits stay.
 

@@ -38,6 +38,10 @@ class Unreachable(Exception):
     """No usable answer (network, timeout, 5xx): the call may be retried with the same payload."""
 
 
+class DownloadInterrupted(Unreachable):
+    """The app answered, but its bundle response ended prematurely."""
+
+
 def _env_file_values(path):
     out = {}
     try:
@@ -238,10 +242,10 @@ class Client:
                     try:
                         chunk = resp.read(1 << 16)
                     except (OSError, http.client.HTTPException) as exc:
-                        raise Unreachable(f"bundle download interrupted: {exc}") from exc
+                        raise DownloadInterrupted(f"bundle download interrupted: {exc}") from exc
                     if not chunk:
                         if expected is not None and size < expected:
-                            raise Unreachable(f"bundle download ended after {size} of {expected} bytes")
+                            raise DownloadInterrupted(f"bundle download ended after {size} of {expected} bytes")
                         break
                     size += len(chunk)
                     if size > MAX_BUNDLE:
