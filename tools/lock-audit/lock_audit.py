@@ -169,6 +169,25 @@ def required_string(record: dict, field: str) -> str:
     return value
 
 
+def require_locked(names: set[str], deps: list[str]) -> None:
+    """A dependency without its own record means that the file lost packages."""
+    if missing := sorted(set(deps) - names):
+        raise AuditError(f"dependency without a package record: {missing[0]}")
+
+
+def uv_dependencies(record: dict) -> list[str]:
+    """The normalized names in every dependency list of the record."""
+    lists = [record.get("dependencies", [])]
+    for field in ("optional-dependencies", "dev-dependencies"):
+        table = record.get(field, {})
+        if not isinstance(table, dict):
+            raise AuditError(f"expected a table for package field {field}")
+        lists.extend(table.values())
+    if not all(isinstance(deps, list) and all(isinstance(dep, dict) for dep in deps) for deps in lists):
+        raise AuditError("expected arrays of dependency tables")
+    return [norm_pypi(required_string(dep, "name")) for deps in lists for dep in deps]
+
+
 def parse_uv(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if type(data.get("version")) is not int or data["version"] != 1:
@@ -200,6 +219,8 @@ def parse_uv(text: str, label: str) -> list[Package]:
         if "registry" in source or "version" in p:
             required_string(p, "version")
         by_name.setdefault(norm_pypi(p["name"]), []).append(p)
+    for p in pkgs:
+        require_locked(set(by_name), uv_dependencies(p))
 
     def targets(dep: dict) -> list[tuple[dict, list[str]]]:
         cands = by_name.get(norm_pypi(dep.get("name", "")), [])
@@ -258,6 +279,14 @@ def cargo_package(record: dict, label: str) -> Package | None:
     return None
 
 
+def cargo_dependencies(record: dict) -> list[str]:
+    """The names in the record's dependency list (``name``, ``name version`` or with a source)."""
+    deps = record.get("dependencies", [])
+    if not isinstance(deps, list) or not all(isinstance(dep, str) and dep.strip() for dep in deps):
+        raise AuditError("expected an array of strings for package field dependencies")
+    return [dep.split()[0] for dep in deps]
+
+
 def parse_cargo(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if "version" in data and (type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4)):
@@ -272,11 +301,15 @@ def parse_cargo(text: str, label: str) -> list[Package]:
         cargo_package(unused, label)  # validate the record, omit it from the resolved packages
     metadata = {"version", "patch", "metadata", "root"}
     allow_missing = (data.keys() <= metadata and isinstance(data.get("metadata", {}), dict)
-                     and ("version" in data or "root" in data) and root.get("dependencies", []) == [])
+                     and ("version" in data or "root" in data))
     pkgs = package_tables(data, "package", allow_missing=allow_missing)
     if "root" in data:
         pkgs = [root, *pkgs]
-    return [pkg for record in pkgs if (pkg := cargo_package(record, label)) is not None]
+    out = [pkg for record in pkgs if (pkg := cargo_package(record, label)) is not None]
+    names = {record["name"] for record in pkgs}
+    for record in pkgs:
+        require_locked(names, cargo_dependencies(record))
+    return out
 
 
 def parse_npm(text: str, label: str) -> list[Package]:
