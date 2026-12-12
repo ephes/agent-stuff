@@ -89,10 +89,11 @@ def git_tracked(top: Path) -> list[Path] | None:
     except OSError as exc:
         raise AuditError(f"{top}: cannot identify checkout: {exc}") from None
     try:
-        # The ceiling keeps git from answering for an enclosing checkout when this one is broken.
-        env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(top.resolve().parent)}
-        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(top), "ls-files", "-s", "-z"],
-                           capture_output=True, timeout=60, check=False, env=env)
+        # An explicit git dir and no inherited GIT_* variables: git answers for this checkout or
+        # fails, never for an enclosing or another one.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(top), "--git-dir=.git", "--work-tree=.",
+                            "ls-files", "-s", "-z"], capture_output=True, timeout=60, check=False, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise AuditError(f"{top}: git ls-files failed: {exc}") from None
     if r.returncode != 0:
@@ -124,7 +125,11 @@ def find_lockfiles(paths: list[str], exclude: list[str]) -> tuple[list[Path], li
         if tracked is not None:
             found.extend(tracked)
             continue
-        for root, dirs, files in os.walk(p):
+        def unreadable(exc: OSError) -> None:
+            if not any(fnmatch.fnmatch(f"{exc.filename}/", pat) for pat in exclude):
+                errors.append(f"{exc.filename}: cannot read the directory: {exc.strerror}")
+
+        for root, dirs, files in os.walk(p, onerror=unreadable):
             dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)
             found.extend(Path(root) / f for f in sorted(files) if f in LOCKFILES)
     out = []
