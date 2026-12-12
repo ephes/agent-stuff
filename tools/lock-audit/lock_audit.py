@@ -169,14 +169,14 @@ def required_string(record: dict, field: str) -> str:
     return value
 
 
-def require_locked(names: set[str], deps: list[str]) -> None:
+def require_locked(dep: str, matches: bool) -> None:
     """A dependency without its own record means that the file lost packages."""
-    if missing := sorted(set(deps) - names):
-        raise AuditError(f"dependency without a package record: {missing[0]}")
+    if not matches:
+        raise AuditError(f"dependency without a matching package record: {dep}")
 
 
-def uv_dependencies(record: dict) -> list[str]:
-    """The normalized names in every dependency list of the record."""
+def uv_dependencies(record: dict) -> list[dict]:
+    """The entries of every dependency list of the record."""
     lists = [record.get("dependencies", [])]
     for field in ("optional-dependencies", "dev-dependencies"):
         table = record.get(field, {})
@@ -185,7 +185,7 @@ def uv_dependencies(record: dict) -> list[str]:
         lists.extend(table.values())
     if not all(isinstance(deps, list) and all(isinstance(dep, dict) for dep in deps) for deps in lists):
         raise AuditError("expected arrays of dependency tables")
-    return [norm_pypi(required_string(dep, "name")) for deps in lists for dep in deps]
+    return [dep for deps in lists for dep in deps]
 
 
 def parse_uv(text: str, label: str) -> list[Package]:
@@ -220,7 +220,11 @@ def parse_uv(text: str, label: str) -> list[Package]:
             required_string(p, "version")
         by_name.setdefault(norm_pypi(p["name"]), []).append(p)
     for p in pkgs:
-        require_locked(set(by_name), uv_dependencies(p))
+        for dep in uv_dependencies(p):
+            name = required_string(dep, "name")
+            # uv adds version and source where the name alone is ambiguous.
+            require_locked(name, any(all(c.get(field) == dep[field] for field in ("version", "source") if field in dep)
+                                     for c in by_name.get(norm_pypi(name), [])))
 
     def targets(dep: dict) -> list[tuple[dict, list[str]]]:
         cands = by_name.get(norm_pypi(dep.get("name", "")), [])
@@ -279,12 +283,15 @@ def cargo_package(record: dict, label: str) -> Package | None:
     return None
 
 
-def cargo_dependencies(record: dict) -> list[str]:
-    """The names in the record's dependency list (``name``, ``name version`` or with a source)."""
+def cargo_dependencies(record: dict) -> list[tuple[str, str | None, str | None]]:
+    """Name, version and source of each dependency; Cargo omits what the name alone identifies."""
     deps = record.get("dependencies", [])
-    if not isinstance(deps, list) or not all(isinstance(dep, str) and dep.strip() for dep in deps):
+    if not isinstance(deps, list) or not all(isinstance(dep, str) for dep in deps):
         raise AuditError("expected an array of strings for package field dependencies")
-    return [dep.split()[0] for dep in deps]
+    found = [re.fullmatch(r"(\S+)(?: (\S+)(?: \((\S+)\))?)?", dep) for dep in deps]
+    if not all(found):
+        raise AuditError("expected dependencies as name, version and source")
+    return [m.groups() for m in found]
 
 
 def parse_cargo(text: str, label: str) -> list[Package]:
@@ -298,7 +305,9 @@ def parse_cargo(text: str, label: str) -> list[Package]:
     if not isinstance(patch, dict) or patch.keys() - {"unused"}:
         raise AuditError("expected a Cargo patch table with unused patches")
     for unused in package_tables(patch, "unused", allow_missing=True):
-        cargo_package(unused, label)  # validate the record, omit it from the resolved packages
+        # Validate the record, omit it from the resolved packages.
+        cargo_package(unused, label)
+        cargo_dependencies(unused)
     metadata = {"version", "patch", "metadata", "root"}
     allow_missing = (data.keys() <= metadata and isinstance(data.get("metadata", {}), dict)
                      and ("version" in data or "root" in data))
@@ -306,9 +315,15 @@ def parse_cargo(text: str, label: str) -> list[Package]:
     if "root" in data:
         pkgs = [root, *pkgs]
     out = [pkg for record in pkgs if (pkg := cargo_package(record, label)) is not None]
-    names = {record["name"] for record in pkgs}
+    by_name: dict[str, list[dict]] = {}
     for record in pkgs:
-        require_locked(names, cargo_dependencies(record))
+        by_name.setdefault(record["name"], []).append(record)
+    for record in pkgs:
+        for name, version, source in cargo_dependencies(record):
+            # A dependency can name a git source without the revision after "#".
+            require_locked(name, any(version in (None, c["version"])
+                                     and (source is None or source.split("#")[0] == c.get("source", "").split("#")[0])
+                                     for c in by_name.get(name, [])))
     return out
 
 

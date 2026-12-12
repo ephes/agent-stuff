@@ -31,7 +31,7 @@ recognized source. Registry records also need a version. Cargo accepts unversion
 and format versions 1–4, including the historical `[root]` crate. Each crate needs a name
 and version. An omitted Cargo source denotes a local crate. Package names, supplied versions
 and source locations must be nonblank strings. Every dependency a record lists needs a package
-record of that name in the same file.
+record in the same file with that name and, where given, that version and source.
 
 A misspelled package array (even alongside valid records), a table of the wrong type or an
 incomplete registry record gives

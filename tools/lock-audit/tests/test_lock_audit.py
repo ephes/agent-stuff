@@ -269,10 +269,15 @@ class TomlStructureTest(Base):
         uv = 'version = 1\n[[package]]\nname = "demo"\nsource = { editable = "." }\n'
         cases = [("uv.lock", uv + extra) for extra in
                  ("dependencies = {}", "dependencies = ['lost']", "dependencies = [{ name = 'lost' }]",
-                  "dependencies = [{ nam = 'demo' }]", "optional-dependencies = []", "dev-dependencies = { dev = {} }",
+                  "dependencies = [{ nam = 'demo' }]", "dependencies = [{ name = 'demo', version = '2' }]",
+                  "dependencies = [{ name = 'demo', source = { virtual = '.' } }]", "optional-dependencies = []",
+                  "dev-dependencies = { dev = {} }",
                   "dev-dependencies = { dev = [{ name = 'lost' }] }")]
         cases += [("Cargo.lock", "[[package]]\n" + crate + extra) for extra in
-                  ("dependencies = {}", "dependencies = [2]", "dependencies = ['lost 1.0.0']")]
+                  ("dependencies = {}", "dependencies = [2]", "dependencies = ['lost 1.0.0']",
+                   "dependencies = ['demo 2.0.0']", "dependencies = ['demo 1.0.0 nonsense']",
+                   "dependencies = ['demo 1.0.0 (registry+https://example.org/index)']",
+                   "[[patch.unused]]\n" + crate + "dependencies = 7")]
         cases += [("Cargo.lock", extra + "[root]\n" + crate + "dependencies = ['lost 1.0.0']")
                   for extra in ("", "package = []\n")]
         for filename, contents in cases:
@@ -284,6 +289,19 @@ class TomlStructureTest(Base):
                     self.assertEqual(rc, 2)
                     self.assertEqual(len(json.loads(out)["errors"]), 1)
                     self.assertEqual(self.osv.batches, [])
+
+    def test_dependencies_name_one_of_several_records(self):
+        git = "git+https://example.org/lib?branch=main"
+        crate = '[[package]]\nname = "{}"\nversion = "{}"\n{}'
+        cargo = (crate.format("lib", "1.0.0", "") + crate.format("lib", "2.0.0", "")
+                 + crate.format("lib", "2.0.0", f'source = "{git}#abc"\n')
+                 + crate.format("demo", "1.0.0", f'dependencies = ["lib 1.0.0", "lib 2.0.0 ({git})"]\n'))
+        self.assertEqual(lock_audit.parse_cargo(cargo, "Cargo.lock"), [])
+        record = '[[package]]\nname = "lib"\nversion = "{}"\nsource = {{ path = "lib-{}" }}\n'
+        uv = ('version = 1\n' + record.format(1, 1) + record.format(2, 2)
+              + '[[package]]\nname = "demo"\nsource = { editable = "." }\n'
+              'dependencies = [{ name = "lib", version = "2", source = { path = "lib-2" } }]\n')
+        self.assertEqual(lock_audit.parse_uv(uv, "uv.lock"), [])
 
     def test_local_and_historical_records(self):
         local = 'name = "demo"\nversion = "1.0.0"\n'
