@@ -9,6 +9,7 @@ https or over http to a loopback address.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -228,16 +229,28 @@ class Client:
                  ("origin_pool", "Origin-Pool"))}
         digest, size = hashlib.sha256(), 0
         with resp, open(dest, "wb") as out:
-            os.chmod(dest, 0o600)
-            while True:
-                chunk = resp.read(1 << 16)
-                if not chunk:
-                    break
-                size += len(chunk)
-                if size > MAX_BUNDLE:
+            try:
+                os.chmod(dest, 0o600)
+                expected = resp.length  # HTTPResponse decrements this on each read
+                if expected is not None and expected > MAX_BUNDLE:
                     raise ValueError("bundle download exceeds the size limit")
-                digest.update(chunk)
-                out.write(chunk)
+                while True:
+                    try:
+                        chunk = resp.read(1 << 16)
+                    except (OSError, http.client.HTTPException) as exc:
+                        raise Unreachable(f"bundle download interrupted: {exc}") from exc
+                    if not chunk:
+                        if expected is not None and size < expected:
+                            raise Unreachable(f"bundle download ended after {size} of {expected} bytes")
+                        break
+                    size += len(chunk)
+                    if size > MAX_BUNDLE:
+                        raise ValueError("bundle download exceeds the size limit")
+                    digest.update(chunk)
+                    out.write(chunk)
+            except (Unreachable, OSError, ValueError):
+                Path(dest).unlink(missing_ok=True)
+                raise
         return digest.hexdigest(), meta
 
 
