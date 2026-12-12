@@ -151,6 +151,11 @@ def norm_pypi(name: str) -> str:
 
 
 def package_tables(data: dict, key: str) -> list[dict]:
+    # Both formats store packages in the only top-level array of tables.
+    # Mixed spellings would otherwise discard some packages from a successful audit.
+    for field, value in data.items():
+        if field != key and isinstance(value, list) and any(isinstance(row, dict) for row in value):
+            raise AuditError("unexpected top-level array of tables alongside package records")
     records = data.get(key)
     if not isinstance(records, list) or not all(isinstance(p, dict) for p in records):
         raise AuditError(f"expected an array of {key} tables")
@@ -168,6 +173,11 @@ def parse_uv(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if type(data.get("version")) is not int or data["version"] != 1:
         raise AuditError("expected uv lockfile version 1")
+    # uv writes only these header fields for a workspace with no members.
+    if (data.keys() <= {"version", "revision", "requires-python"}
+            and isinstance(data.get("requires-python"), str) and data["requires-python"].strip()
+            and type(data.get("revision", 0)) is int):
+        return []
     if "package" in data and "distribution" in data:
         raise AuditError("both package and distribution tables are present")
     pkgs = package_tables(data, "distribution" if "distribution" in data else "package")
@@ -232,6 +242,8 @@ def parse_cargo(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if "version" in data and (type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4)):
         raise AuditError("unsupported Cargo lockfile version")
+    if data.keys() == {"version"}:
+        return []  # Cargo workspace with no members
     if "package" in data:
         pkgs = package_tables(data, "package")
     elif isinstance(data.get("root"), dict) and not data["root"].get("dependencies") and data.keys() <= {
