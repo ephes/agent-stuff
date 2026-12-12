@@ -392,18 +392,23 @@ class CycleTests(Base):
         old = RUNNING["DestinationID"]
         new = "b0000000-0000-4000-8000-000000000002"
         sparse = {**RUNNING, "Progress": {}, "Percent": -1}
+        stopping = {**RUNNING, "Stopping": True}
+        gap = {key: value for key, value in stopping.items() if key != "Stopping"}
         thinning = {**sparse, "BackupPhase": "ThinningPostBackup"}
         for offset, destination, status, band, expected_max, stalled in (
             (0, old, RUNNING, NOW, NOW, 0),
             (300, old.lower(), sparse, NOW, NOW, 300),
             (7200, "invalid", RUNNING, NOW, NOW, 7200),
             (14400, old, sparse, NOW, NOW, 14400),
-            (21600, old, RUNNING, NOW, NOW, 21600),
+            (21600, "invalid", RUNNING, NOW, NOW, 21600),
             (21900, new, RUNNING, NOW - 1200, NOW - 1200, 0),
             (22200, new, sparse, NOW - 1500, NOW - 1200, 300),
             (22500, new, thinning, NOW - 1200, NOW - 1200, 0),
             (22800, new, thinning, NOW - 1200, NOW - 1200, 300),
             (23100, new, thinning, NOW - 900, NOW - 900, 0),
+            (23400, new, stopping, NOW - 900, NOW - 900, 0),
+            (23700, new, gap, NOW - 900, NOW - 900, 300),
+            (24000, new, stopping, NOW - 900, NOW - 900, 600),
         ):
             with self.subTest(offset=offset):
                 self.set_status({**status, "DestinationID": destination})
@@ -412,6 +417,7 @@ class CycleTests(Base):
                     self.assertEqual(self.run_check(), 0)
                 self.assertEqual(tg.read_json(self.state / "state.json")["band_max"], expected_max)
                 report = self.sent()
+                self.assertIs(report["stopping"], bool(status.get("Stopping")))
                 self.assertEqual(report["bytes"], status["Progress"].get("bytes"))
                 self.assertEqual(report["stalled_seconds"], stalled)
 

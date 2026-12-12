@@ -400,7 +400,7 @@ def parse_status(raw: bytes) -> dict[str, Any]:
         raise ValueError("no readable Running field")
     return {
         "running": running,
-        "stopping": bool(_flag(data.get("Stopping"))),
+        "stopping": _flag(data.get("Stopping")),
         "phase": PHASE.sub("_", str(data.get("BackupPhase") or ""))[:60],
         "percent": percent,
         "bytes": _count(field("bytes")),
@@ -623,7 +623,7 @@ def cycle(state: Path, now: int) -> dict[str, Any]:
         "tmutil": tmutil,
         "tmutil_detail": detail,
         "running": running,
-        "stopping": fields.get("stopping") if tmutil == "ok" else None,
+        "stopping": bool(fields.get("stopping")) if tmutil == "ok" else None,
         "phase": fields.get("phase", ""),
         "percent": fields.get("percent"),
         "bytes": fields.get("bytes"),
