@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep OSV advisories linked by `upstream` separate in audit results. An exception for the
+  upstream advisory leaves the downstream advisory reportable. True aliases still fold together.
+
 - Audit and preview now report an incomplete scan (exit 2) when Git cannot list a checkout or
   a selected tracked lockfile is missing, including in sparse checkouts. A missing input path or
   unresolvable home directory also gives exit 2 while other valid inputs still produce results.
