@@ -169,11 +169,10 @@ def required_string(record: dict, field: str) -> str:
     return value
 
 
-def require_locked(records: list[dict], deps: list[tuple[str, str | None]]) -> None:
+def require_locked(locked: set[tuple[str, str | None]], deps: list[tuple[str, str | None]]) -> None:
     """A dependency without its own record means that the file lost packages.
 
     Only name and version count: both tools shorten the source of a dependency by rules of their own."""
-    locked = {(record["name"], record.get("version")) for record in records}
     names = {name for name, _ in locked}
     for name, version in deps:
         if name not in names or version is not None and (name, version) not in locked:
@@ -190,8 +189,11 @@ def uv_dependencies(record: dict) -> list[tuple[str, str | None]]:
         lists.extend(table.values())
     if not all(isinstance(deps, list) and all(isinstance(dep, dict) for dep in deps) for deps in lists):
         raise AuditError("expected arrays of dependency tables")
-    return [(required_string(dep, "name"), required_string(dep, "version") if "version" in dep else None)
-            for deps in lists for dep in deps]
+    found = [dep for deps in lists for dep in deps]
+    if not all(isinstance(dep.get("source", {}), dict) for dep in found):
+        raise AuditError("expected a uv package source table")
+    return [(norm_pypi(required_string(dep, "name")), required_string(dep, "version") if "version" in dep else None)
+            for dep in found]
 
 
 def parse_uv(text: str, label: str) -> list[Package]:
@@ -225,7 +227,8 @@ def parse_uv(text: str, label: str) -> list[Package]:
         if "registry" in source or "version" in p:
             required_string(p, "version")
         by_name.setdefault(norm_pypi(p["name"]), []).append(p)
-    require_locked(pkgs, [dep for p in pkgs for dep in uv_dependencies(p)])
+    require_locked({(norm_pypi(p["name"]), p.get("version")) for p in pkgs},
+                   [dep for p in pkgs for dep in uv_dependencies(p)])
 
     def targets(dep: dict) -> list[tuple[dict, list[str]]]:
         cands = by_name.get(norm_pypi(dep.get("name", "")), [])
@@ -289,7 +292,7 @@ def cargo_dependencies(record: dict) -> list[tuple[str, str | None]]:
     deps = record.get("dependencies", [])
     if not isinstance(deps, list) or not all(isinstance(dep, str) for dep in deps):
         raise AuditError("expected an array of strings for package field dependencies")
-    found = [re.fullmatch(r"(\S+)(?: (\S+)(?: \(.+\))?)?", dep) for dep in deps]
+    found = [re.fullmatch(r"(\S+)(?: (\S+)(?: \(.*\S.*\))?)?", dep) for dep in deps]
     if not all(found):
         raise AuditError("expected dependencies as name, version and source")
     return [(m[1], m[2]) for m in found]
@@ -316,7 +319,8 @@ def parse_cargo(text: str, label: str) -> list[Package]:
     if "root" in data:
         pkgs = [root, *pkgs]
     out = [pkg for record in pkgs if (pkg := cargo_package(record, label)) is not None]
-    require_locked(pkgs, [dep for record in pkgs for dep in cargo_dependencies(record)])
+    require_locked({(record["name"], record["version"]) for record in pkgs},
+                   [dep for record in pkgs for dep in cargo_dependencies(record)])
     return out
 
 
