@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Check detached HEAD and every local branch before releasing an empty implementation handoff.
-  A blocked handoff identifies the clone and a recoverable local commit.
+  A blocked handoff identifies the clone and a recoverable local commit. The legacy importer
+  keeps missing-branch handoffs with such commits unresolved.
 
 - Recover prior integrations from the work app on clerk restart, including the deploy target
   and the branch when its attempt journal is available. Report unreadable intents before launch.

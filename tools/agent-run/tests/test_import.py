@@ -167,6 +167,17 @@ class ImportBase(unittest.TestCase):
 
 
 class ScanTests(ImportBase):
+    def test_missing_branch_with_detached_work_stays_unresolved(self):
+        clone = self.ws / "ws-cx-cx-r4-demo" / "demo"
+        (clone / "scratch.txt").unlink()
+        sha = git("rev-parse", "HEAD", cwd=clone)
+        git("switch", "--detach", cwd=clone)
+        git("branch", "-D", "codex-q/r4-demo", cwd=clone)
+        job = self.scan()["cx-r4-demo"]
+        self.assertEqual("held", job.cleanup)
+        self.assertIn(sha, job.unresolved[0])
+        self.assertIn(str(clone), job.unresolved[0])
+
     def test_classes_follow_the_precedence(self):
         jobs = self.scan()
         r1, r2, r3, r4, r5, r6 = (jobs[f"cx-r{n}-demo"] for n in range(1, 7))

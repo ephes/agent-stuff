@@ -363,18 +363,26 @@ def check_handoffs(jobs, ws_base=None, workdir=None, proof=False):
         if status.stdout.strip():
             job.unresolved.append(f"uncommitted changes in {clone} (not imported, plan § 4 Phase 0 b)")
             continue
-        has_branch = handoff.git("rev-parse", "-q", "--verify", f"refs/heads/{job.branch}", cwd=clone,
-                                 check=False).returncode == 0
-        if not has_branch:
-            unsaved = handoff.git("log", "-1", "--format=%H", "--branches", "--not", "--remotes", cwd=clone,
-                                  check=False).stdout.strip()
-            if unsaved or job.head:
-                job.unresolved.append(f"branch {job.branch} missing in {clone}"
-                                      + (" but unpushed commits exist" if unsaved else ""))
+        ref = handoff.git("rev-parse", "-q", "--verify", f"refs/heads/{job.branch}", cwd=clone,
+                          check=False)
+        if ref.returncode == 1 and not ref.stderr:
+            reason = f"no branch {job.branch} in {clone}"
+            try:
+                empty = handoff.empty_handoff(clone, clean=True, reason=reason)
+            except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
+                job.unresolved.append(f"could not check local commits in {clone}: {exc}")
+                continue
+            if empty["state"] == "blocked":
+                job.unresolved.append(empty["reason"])
+            elif job.head:
+                job.unresolved.append(f"{reason} (reported head {job.head})")
             else:
-                _none(job, f"no branch {job.branch} and no local commits")
+                _none(job, f"{reason} and no local commits")
             continue
-        head = handoff.git("rev-parse", f"refs/heads/{job.branch}", cwd=clone).stdout.strip()
+        if ref.returncode:
+            job.unresolved.append(f"could not read branch {job.branch} in {clone}")
+            continue
+        head = ref.stdout.strip()
         if job.head and head != job.head:
             job.unresolved.append(f"{clone} {job.branch} is at {head[:12]}, the HANDOFF line says {job.head[:12]}")
             continue
