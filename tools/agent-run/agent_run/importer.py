@@ -347,8 +347,16 @@ def check_handoffs(jobs, ws_base=None, workdir=None, proof=False):
     for job in jobs:
         if not job.handoff or job.handoff.get("state") != "pending":
             continue
-        clone = Path(job.clone) if job.clone and (Path(job.clone) / ".git").exists() else \
-            handoff.find_clone(ws_base / f"ws-cx-{job.name}", job.repo)
+        ws = ws_base / f"ws-cx-{job.name}"
+        try:
+            clone = Path(job.clone) if job.clone and (Path(job.clone) / ".git").exists() else \
+                handoff.find_clone(ws, job.repo)
+        except handoff.HandoffError as exc:
+            job.unresolved.append(f"{exc} in {ws}")
+            continue
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            job.unresolved.append(f"could not inspect checkouts in {ws}")
+            continue
         if clone is None:
             if re.search(rf"^CLEANED {re.escape(str(ws_base))}/ws-cx-{re.escape(job.name)}/", job.report, re.M):
                 _none(job, "the runner removed the clone as clean and pushed")

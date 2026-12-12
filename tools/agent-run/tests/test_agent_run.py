@@ -1238,12 +1238,12 @@ def dead_pgid():
 
 
 class HandoffTests(Base):
-    def impl_run(self, name, commands, repo="ephes/demo"):
+    def impl_run(self, name, commands, repo="ephes/demo", **env):
         ws = f'"$AGENT_RUN_WORKSPACES/ws-{name}"'
         brief = (f"FAKE: mkdir -p {ws} && cd {ws} && git clone -q \"$U\" demo && cd demo && "
                  f"git switch -q -c impl/{name} && {commands}\n")
         self.st.add_run(name=name, kind="implement", repo=repo, brief=brief)
-        return self.agent_run(name, U=str(self.tmp / "remotes" / "ephes" / "demo.git"))
+        return self.agent_run(name, U=str(self.tmp / "remotes" / "ephes" / "demo.git"), **env)
 
     def test_bundle_upload_proof_and_stored(self):
         self.remote()
@@ -1303,16 +1303,26 @@ class HandoffTests(Base):
         self.assertEqual(1, sum(method == "GET" and path.endswith("/bundle")
                                 for method, path in self.st.calls))
 
+    def run_with_remote_outage(self, name, **env):
+        # Make the same remote unavailable after bundle creation, during the fetch proof.
+        remote = self.remote()
+        offline = remote.with_suffix(".offline")
+        send = fake_server.Handler._send
+
+        def disconnect(handler, status, obj=None, raw=None, headers=None):
+            if handler.command == "PUT" and status == 201:
+                remote.rename(offline)
+            return send(handler, status, obj, raw, headers)
+
+        with mock.patch.object(fake_server.Handler, "_send", disconnect):
+            try:
+                return self.impl_run(name, "echo w > a && git add a && git commit -qm w", **env)
+            finally:
+                if offline.exists():
+                    offline.rename(remote)
+
     def test_transient_proof_failure_keeps_the_spool(self):
-        self.remote()
-        self.st.add_run(name="i7", kind="implement", repo="ephes/demo",
-                        brief="FAKE: mkdir -p \"$AGENT_RUN_WORKSPACES/ws-i7\" && cd "
-                              "\"$AGENT_RUN_WORKSPACES/ws-i7\" && git clone -q \"$U\" demo && cd demo"
-                              " && git switch -q -c impl/i7 && echo w > a && git add a && "
-                              "git commit -qm w\n")
-        # the clone for the proof goes to a URL that does not exist; the worker clones from $U
-        r = self.agent_run("i7", U=str(self.tmp / "remotes/ephes/demo.git"),
-                           AGENT_RUN_GIT_URL=f"file://{self.tmp}/gone/{{repo}}.git")
+        r = self.run_with_remote_outage("i7")
         self.assertEqual(1, r.returncode, r.stderr)
         adir = self.only_attempt("i7")
         res = store.read_json(adir / "result.json")
@@ -1325,14 +1335,7 @@ class HandoffTests(Base):
         self.assertEqual("stored", self.st.runs["i7"]["handoff_state"])
 
     def test_bundle_missing_after_restore_is_uploaded_again(self):
-        self.remote()
-        self.st.add_run(name="i9", kind="implement", repo="ephes/demo",
-                        brief="FAKE: mkdir -p \"$AGENT_RUN_WORKSPACES/ws-i9\" && cd "
-                              "\"$AGENT_RUN_WORKSPACES/ws-i9\" && git clone -q \"$U\" demo && cd demo"
-                              " && git switch -q -c impl/i9 && echo w > a && git add a && "
-                              "git commit -qm w\n")
-        r = self.agent_run("i9", U=str(self.tmp / "remotes/ephes/demo.git"),
-                           AGENT_RUN_GIT_URL=f"file://{self.tmp}/gone/{{repo}}.git")
+        r = self.run_with_remote_outage("i9")
         self.assertEqual(1, r.returncode, r.stderr)
         adir = self.only_attempt("i9")
         self.st.bundles.clear()   # the app was restored from a backup older than the upload
@@ -1344,15 +1347,7 @@ class HandoffTests(Base):
         self.assertEqual("stored", self.st.runs["i9"]["handoff_state"])
 
     def test_pending_handoff_is_settled_after_the_give_up_time(self):
-        self.remote()
-        self.st.add_run(name="i10", kind="implement", repo="ephes/demo",
-                        brief="FAKE: mkdir -p \"$AGENT_RUN_WORKSPACES/ws-i10\" && cd "
-                              "\"$AGENT_RUN_WORKSPACES/ws-i10\" && git clone -q \"$U\" demo && cd demo"
-                              " && git switch -q -c impl/i10 && echo w > a && git add a && "
-                              "git commit -qm w\n")
-        r = self.agent_run("i10", U=str(self.tmp / "remotes/ephes/demo.git"),
-                           AGENT_RUN_GIT_URL=f"file://{self.tmp}/gone/{{repo}}.git",
-                           AGENT_RUN_PROOF_GIVE_UP="-1")
+        r = self.run_with_remote_outage("i10", AGENT_RUN_PROOF_GIVE_UP="-1")
         self.assertEqual(0, r.returncode, r.stderr)
         ho = self.st.finish_bodies[-1]["handoff"]
         self.assertEqual("blocked", ho["kind"])
@@ -1423,6 +1418,94 @@ class HandoffTests(Base):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual({"kind": "none", "worktree_clean": True},
                          self.st.finish_bodies[-1]["handoff"])
+
+    def test_checkout_selection_at_finish(self):
+        run = {"kind": "implement", "name": "local", "repo": "ephes/demo"}
+        ws = launch.workspace(run)
+        ws.mkdir(parents=True)
+
+        def finish():
+            ho, note = runner._finish_implement(run, self.tmp, "finished")
+            result = runner.make_result("finished", 0, note, True, handoff=ho)
+            return runner.finish_payload({"run": run}, result)
+
+        self.assertEqual("none", finish()["handoff"]["kind"])
+        remote = self.remote()
+        direct = ws / "demo"
+        renamed = ws / "other"
+        git("clone", "-q", str(remote), str(direct))
+        git("switch", "-c", "impl/local", cwd=direct)
+        git("commit", "-qm", "wrong work", "--allow-empty", cwd=direct)
+        for url in ("git@github.com:elsewhere/demo.git", "ssh://git@other.invalid/ephes/demo",
+                    "https://github.com/ephes/other", "git@github.com:ephes/demo?other",
+                    "git@github.com:ephes/demo#other", "unknown::redacted"):
+            with self.subTest(url=url):
+                git("remote", "set-url", "origin", url, cwd=direct)
+                with mock.patch.dict(os.environ, AGENT_RUN_GIT_URL="git@github.com:{repo}.git"):
+                    body = finish()
+                self.assertEqual("blocked", body["handoff"]["kind"])
+                self.assertNotIn(url, json.dumps(body))
+                self.assertFalse((self.tmp / "handoff.bundle").exists())
+
+        git("remote", "set-url", "origin", "https://gitlab.com/group/sub/demo.git", cwd=direct)
+        git("clone", "-q", str(remote), str(renamed))
+        git("switch", "-c", "impl/local", cwd=renamed)
+        git("commit", "-qm", "right work", "--allow-empty", cwd=renamed)
+        ho, _ = runner._finish_implement(run, self.tmp, "finished")
+        self.assertEqual("bundle", ho["state"])
+        self.assertEqual(git("rev-parse", "HEAD", cwd=renamed), ho["head"])
+        self.assertTrue(handoff.fetch_proof(ho["bundle"], run["repo"], ho["head"], ho["branch"]))
+        ho["proof"] = "ok"
+        result = runner.make_result("finished", 0, "", True, handoff=ho)
+        self.assertEqual(ho["head"], runner.finish_payload({"run": run}, result)["handoff"]["fetched_head"])
+
+        git("remote", "set-url", "origin", str(remote), cwd=direct)
+        self.assertIn(f"multiple matching checkouts in {ws}", finish()["handoff"]["reason"])
+        ho, note = runner._finish_implement(run, self.tmp, "failed")
+        self.assertIsNone(ho)
+        self.assertIn(str(ws), note)
+        self.assertIn("impl/local", note)
+        git("remote", "remove", "origin", cwd=direct)
+        self.assertEqual("blocked", finish()["handoff"]["kind"])
+
+    def test_github_transport_and_insteadof_at_finish(self):
+        run = {"kind": "implement", "name": "alias", "repo": "ephes/demo"}
+        clone = launch.workspace(run) / "renamed"
+        git("clone", "-q", str(self.remote()), str(clone))
+        git("config", "url.ssh://git@github.com/.insteadOf", "gh:", cwd=clone)
+        with mock.patch.dict(os.environ, AGENT_RUN_GIT_URL="git@github.com:{repo}.git"):
+            for url in ("gh:ephes/demo", "git@github.com:ephes/demo.git",
+                        "https://GitHub.com/EPHES/demo.git/", "ssh://git@github.com:22/ephes/demo"):
+                with self.subTest(url=url):
+                    git("remote", "set-url", "origin", url, cwd=clone)
+                    ho, _ = runner._finish_implement(run, self.tmp, "finished")
+                    self.assertEqual("none", ho["state"])
+
+        git("remote", "set-url", "origin", "git@github.com:ephes/demo.git", cwd=clone)
+        with mock.patch.dict(os.environ, AGENT_RUN_GIT_URL="git@github.com:{repo}.git",
+                             GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="url.git@mirror:.insteadOf",
+                             GIT_CONFIG_VALUE_0="git@github.com:"):
+            ho, _ = runner._finish_implement(run, self.tmp, "finished")
+            self.assertEqual("none", ho["state"])
+            # GitHub's optional .git suffix says nothing about another server's paths.
+            for url in ("git@mirror:ephes/demo", "git@mirror:/ephes/demo.git"):
+                with self.subTest(url=url):
+                    git("remote", "set-url", "origin", url, cwd=clone)
+                    ho, _ = runner._finish_implement(run, self.tmp, "finished")
+                    self.assertEqual("blocked", ho["state"])
+
+    def test_workspace_git_config_does_not_redirect_the_assigned_repo(self):
+        run = {"kind": "implement", "name": "redirect", "repo": "ephes/demo"}
+        ws = launch.workspace(run)
+        git("init", "-q", str(ws))
+        git("config", "url.git@github.com:ephes/other.insteadOf", "git@github.com:ephes/demo", cwd=ws)
+        clone = ws / "other"
+        git("clone", "-q", str(self.remote()), str(clone))
+        git("remote", "set-url", "origin", "git@github.com:ephes/other.git", cwd=clone)
+        with mock.patch.dict(os.environ, AGENT_RUN_GIT_URL="git@github.com:{repo}.git"):
+            ho, _ = runner._finish_implement(run, self.tmp, "finished")
+        self.assertEqual("blocked", ho["state"])
+        self.assertIn("no matching checkout origin", ho["reason"])
 
     def test_empty_handoff_checks_detached_head_and_other_branches(self):
         bare = self.remote()

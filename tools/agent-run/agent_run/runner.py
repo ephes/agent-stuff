@@ -378,8 +378,16 @@ def _clerk_setup(client, run, aid, adir, open_intents):
 
 def _finish_implement(run, adir, state):
     """Handoff for a finished implementation run; for other states a note for the report."""
-    clone = handoff.find_clone(launch.workspace(run), run.get("repo", ""))
+    ws = launch.workspace(run)
     branch = f"impl/{run['name']}"
+    try:
+        clone = handoff.find_clone(ws, run.get("repo", ""))
+    except (handoff.HandoffError, OSError, subprocess.SubprocessError, UnicodeError) as exc:
+        reason = str(exc) if isinstance(exc, handoff.HandoffError) else "cannot inspect workspace checkouts"
+        if state != "finished":
+            return None, f"\n\nRunner: run {state}; inspect {ws} for {branch}: {reason}\n"
+        reason = f"{reason} in {ws}"
+        return {"state": "blocked", "reason": reason}, f"\n\nRunner: handoff blocked: {reason}\n"
     if state != "finished":
         if clone is not None and handoff.git("rev-parse", "-q", "--verify", f"refs/heads/{branch}",
                                              cwd=clone, check=False).returncode == 0:

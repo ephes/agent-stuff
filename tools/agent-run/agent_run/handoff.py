@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from . import secretscan
 
@@ -39,21 +41,61 @@ def remote_url(repo):
     return tpl.format(repo=repo)
 
 
+def _origin_identity(url, cwd):
+    """One identity for GitHub's transport spellings and for local paths; any other remote must be
+    spelled exactly alike, since only its server knows which paths are the same repository."""
+    if not url or len(url.splitlines()) != 1:
+        raise ValueError
+    parsed = url
+    if "://" not in url:
+        scp = re.fullmatch(r"(?:[\w.-]+@)?([\w.-]+):(.+)", url)
+        if not scp:
+            return ("file", (cwd / url).resolve())
+        parsed = f"ssh://{scp[1]}/{scp[2]}"
+    parts = urlsplit(parsed)
+    if parts.query or parts.fragment:
+        raise ValueError
+    if parts.scheme == "file" and parts.netloc in ("", "localhost"):
+        return ("file", Path(unquote(parts.path)).resolve())
+    if parts.hostname == "github.com" and (parts.scheme, parts.port) in (
+            ("ssh", None), ("ssh", 22), ("https", None), ("https", 443)):
+        return ("github.com", parts.path.strip("/").lower().removesuffix(".git"))
+    return ("url", url)
+
+
 def find_clone(ws, repo):
-    """The run's clone: <ws>/<name>, else the checkout in <ws> whose origin names the repo."""
-    name = repo.rstrip("/").split("/")[-1].removesuffix(".git").lower()
+    """Return the sole verified checkout, or None if the workspace contains no checkouts."""
     ws = Path(ws)
-    direct = ws / repo.rstrip("/").split("/")[-1].removesuffix(".git")
-    if (direct / ".git").exists():
-        return direct
-    if not ws.is_dir():
+    try:
+        children = list(ws.iterdir())
+    except FileNotFoundError:
         return None
-    for d in sorted(ws.iterdir()):
-        if (d / ".git").exists():
-            url = git("remote", "get-url", "origin", cwd=d, check=False).stdout.strip()
-            if url.removesuffix(".git").rstrip("/").split("/")[-1].split(":")[-1].lower() == name:
-                return d
-    return None
+    matches = []
+    expected = None
+    for child in children:
+        try:
+            (child / ".git").lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        origin = git("--git-dir=.git", "remote", "get-url", "origin", cwd=child, check=False)
+        try:
+            if origin.returncode:
+                raise ValueError
+            actual = _origin_identity(origin.stdout.rstrip("\n"), child)
+            if expected is None:
+                # The runner's own rewrite rules: from /, no repository in or around the
+                # worker's workspace supplies configuration.
+                target = git("ls-remote", "--get-url", remote_url(repo), cwd="/", check=False)
+                if target.returncode:
+                    raise ValueError
+                expected = _origin_identity(target.stdout.rstrip("\n"), ws)
+        except (ValueError, RuntimeError):
+            raise HandoffError("cannot verify a checkout origin") from None
+        if actual == expected:
+            matches.append(child)
+    if expected is not None and len(matches) != 1:
+        raise HandoffError("multiple matching checkouts" if matches else "no matching checkout origin")
+    return matches[0] if matches else None
 
 
 def sha256_file(path):

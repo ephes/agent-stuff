@@ -168,6 +168,14 @@ class ImportBase(unittest.TestCase):
 
 
 class ScanTests(ImportBase):
+    def test_ambiguous_workspace_stays_unresolved(self):
+        ws = self.ws / "ws-cx-cx-r4-demo"
+        git("clone", "-q", str(self.bare), str(ws / "duplicate"))
+        job = self.scan()["cx-r4-demo"]
+        self.assertIn(f"multiple matching checkouts in {ws}", job.unresolved)
+        self.assertEqual("held", job.cleanup)
+
+
     def test_missing_branch_with_detached_work_stays_unresolved(self):
         clone = self.ws / "ws-cx-cx-r4-demo" / "demo"
         (clone / "scratch.txt").unlink()

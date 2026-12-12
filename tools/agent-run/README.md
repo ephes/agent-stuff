@@ -236,6 +236,10 @@ The brief is provider-neutral; the runner appends one closing for both providers
 `~/workspaces/ws-<name>/<repo>`, all work committed on the local branch `impl/<name>`, nothing
 pushed, the clone left clean. After the worker exits:
 
+- The runner checks the fetch origin of every checkout directly under the workspace, including
+  the one named for the repository. Exactly one must match the assigned host, owner and repository.
+  GitHub's SSH and HTTPS spellings and Git's `insteadOf` expansion are supported. On other hosts the URL must be spelled alike. An unreadable origin,
+  duplicate matches, or a workspace containing only foreign clones blocks the handoff.
 - With no clone, the runner sends `handoff=none`. If the implementation branch is missing or
   has no commits beyond its base, release requires a clean working tree and proof that known
   remote-tracking refs reach every commit on HEAD (including detached HEAD) and all local branches.
@@ -397,7 +401,9 @@ release, handoff, ack, findings). Dry run by default. Rules (plan § 4 Phase 3 s
   is `implement`, otherwise `scout` (`scout*`) or `worker`;
 - an open Codex handoff (report, parked, neither merged nor dropped) is settled from its clone,
   read-only (`GIT_OPTIONAL_LOCKS=0`): no own commits → handoff `none` (released); a dirty clone, a
-  missing branch with local commits (including detached HEAD), a head other than the HANDOFF line or a missing clone → UNRESOLVED;
+  missing branch with local commits (including detached HEAD), a head other than the HANDOFF line or a missing clone → UNRESOLVED
+  (also when no recorded clone path is usable and the workspace has an unreadable origin, several matching
+  checkouts or only foreign ones);
   otherwise a bundle after the object-level secret check (`blocked` on a finding), rebuilt with the
   one ref `impl/<job>` (the branch the new clerk brief names) in a scratch repository that borrows
   the clone's objects, so the clone itself is not written to. `--proof` also fetches each bundle

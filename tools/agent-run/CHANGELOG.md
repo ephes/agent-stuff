@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Implementation runs verify checkout origins before bundling work or reporting a clean handoff.
+  A uniquely matching renamed clone works even when another checkout has the expected name.
+
 - Keep delivering other results and checking for assigned work when one local attempt or
   result file is unreadable. Restore also skips the affected attempt and logs its location
   so it can be retried after repair. In that case `resync` reports the count and exits 1.
