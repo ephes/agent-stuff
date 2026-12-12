@@ -605,13 +605,12 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
 def cycle(state: Path, now: int) -> dict[str, Any]:
     tmutil, detail, fields = read_tmutil(state)
     auto_backup = read_auto_backup()
-    band_check, band_detail, band = read_bands()
-    progress, stalled = track(read_json(state / "state.json"), tmutil, fields, band, now)
     running = fields.get("running") if tmutil == "ok" else None
-    if running is None:
-        cross_check_ok = band_check != "failed"
+    if running is False:
+        band_check, band_detail, band = "skipped", "tmutil confirmed idle", None
     else:
-        cross_check_ok = not running or band_check != "failed"
+        band_check, band_detail, band = read_bands()
+    progress, stalled = track(read_json(state / "state.json"), tmutil, fields, band, now)
     report = {
         "host": os.uname().nodename.split(".")[0],
         "tmutil": tmutil,
@@ -629,7 +628,7 @@ def cycle(state: Path, now: int) -> dict[str, Any]:
         "band_check": band_check,
         "band_detail": band_detail,
         "band_newest_epoch": band,
-        "cross_check_ok": cross_check_ok,
+        "cross_check_ok": band_check != "failed",
         "probe_epoch": now,
     }
     return {"report": report, "progress": progress}

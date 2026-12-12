@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Skip the remote band scan when `tmutil` confirms idle and report the reason.
+
 - Keep a confirmed remote report successful when the local summary cache
   write fails, and log a warning.
 - Refuse to start a probe if the acquired run lock no longer matches the
