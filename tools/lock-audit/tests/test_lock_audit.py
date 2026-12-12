@@ -270,13 +270,14 @@ class TomlStructureTest(Base):
         cases = [("uv.lock", uv + extra) for extra in
                  ("dependencies = {}", "dependencies = ['lost']", "dependencies = [{ name = 'lost' }]",
                   "dependencies = [{ nam = 'demo' }]", "dependencies = [{ name = 'demo', version = '2' }]",
-                  "dependencies = [{ name = 'demo', version = [2] }]",
+                  "dependencies = [{ name = 'demo', version = [2] }]", "dependencies = [{ name = 'demo', source = 7 }]",
                   "optional-dependencies = []",
                   "dev-dependencies = { dev = {} }",
                   "dev-dependencies = { dev = [{ name = 'lost' }] }")]
         cases += [("Cargo.lock", "[[package]]\n" + crate + extra) for extra in
                   ("dependencies = {}", "dependencies = [2]", "dependencies = ['lost 1.0.0']",
                    "dependencies = ['demo 2.0.0']", "dependencies = ['demo 1.0.0 nonsense']",
+                   "dependencies = ['demo 1.0.0 ( )']",
                    "[[patch.unused]]\n" + crate + "dependencies = 7")]
         cases += [("Cargo.lock", extra + "[root]\n" + crate + "dependencies = ['lost 1.0.0']")
                   for extra in ("", "package = []\n")]
@@ -301,7 +302,7 @@ class TomlStructureTest(Base):
         record = '[[package]]\nname = "lib"\nversion = "{}"\nsource = {{ path = "lib-{}" }}\n'
         uv = ('version = 1\n' + record.format(1, 1) + record.format(2, 2)
               + '[[package]]\nname = "demo"\nsource = { editable = "." }\n'
-              'dependencies = [{ name = "lib", version = "2", source = { path = "lib-2" } }]\n')
+              'dependencies = [{ name = "Lib", version = "2", source = { path = "lib-2" } }]\n')
         self.assertEqual(lock_audit.parse_uv(uv, "uv.lock"), [])
 
     def test_local_and_historical_records(self):
