@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -347,15 +348,32 @@ class InventoryTest(Base):
 
 
     def test_broken_checkout_is_not_answered_by_an_enclosing_one(self):
-        nested = self.repo / "nested"
+        nested = self.repo / "outer:checkout" / "nested"
         (nested / ".git").mkdir(parents=True)  # no repository: git would walk up to self.repo
-        (nested / "Cargo.lock").write_text(CARGO_LOCK)
-        subprocess.run(["git", "-C", str(self.repo), "add", "-f", "nested/Cargo.lock"], check=False,
-                       capture_output=True)
-        rc, out, _ = self.run_cli("--preview", "--json", nested)
-        self.assertEqual(rc, 2)
-        self.assertEqual(json.loads(out)["lockfiles"], [])
-        self.assertIn(str(nested), json.loads(out)["errors"][0])
+        for env in ({}, {"GIT_DIR": str(self.repo / ".git")}):
+            with self.subTest(env=env), patch.dict(os.environ, env):
+                rc, out, _ = self.run_cli("--preview", "--json", nested, self.tmp / "rs")
+                self.assertEqual(rc, 2)
+                self.assertEqual(len(json.loads(out)["lockfiles"]), 1)
+                self.assertIn(str(nested), json.loads(out)["errors"][0])
+
+    def test_linked_worktree_lists_its_own_index(self):
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        linked = self.tmp / "linked"  # its .git is a file
+        subprocess.run([*git, "worktree", "add", "-q", str(linked)], check=True)
+        self.assertEqual(lock_audit.find_lockfiles([str(linked)], []), ([linked / "uv.lock"], []))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every directory")
+    def test_unreadable_directory_is_reported_unless_excluded(self):
+        locked = self.tmp / "rs" / "locked"
+        locked.mkdir(mode=0)
+        self.addCleanup(locked.chmod, 0o700)
+        found, errors = lock_audit.find_lockfiles([str(self.tmp / "rs")], [])
+        self.assertEqual(found, [self.tmp / "rs" / "Cargo.lock"])
+        self.assertEqual(len(errors), 1)
+        self.assertIn(str(locked), errors[0])
+        self.assertEqual(lock_audit.find_lockfiles([str(self.tmp / "rs")], ["*/locked/*"])[1], [])
 
     def test_submodule_named_like_a_lockfile_is_no_lockfile(self):
         subprocess.run(["git", "-C", str(self.repo), "update-index", "--add", "--cacheinfo",
