@@ -565,6 +565,7 @@ class RunTests(Base):
             launch.codex_model({"brief": "codex-model: other-model\n"}, {})
         self.assertEqual(("gpt-6.2-astra", "high"), launch.codex_model(
             {"brief": "codex-model: gpt-6.2-astra\ncodex-effort: high\n"}, {}))
+        self.assertEqual(("gpt-6.3-astra", "medium"), launch.codex_model({}, {"model": "gpt-6.3-astra"}))
 
     def test_atlas_token_shim(self):
         home = self.tmp / "home"

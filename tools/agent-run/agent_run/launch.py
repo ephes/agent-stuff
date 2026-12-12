@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import problems, rules, store
 
-CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra"}
+CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}
 CODEX_EFFORTS = {"medium", "high", "xhigh"}
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 HEAVY_SLOT_BIN = Path(__file__).resolve().parents[2] / "heavy-slot" / "bin"
@@ -100,7 +100,7 @@ def codex_model(run, dispatch):
     model = dispatch.get("model") or brief_header(brief, "codex-model") or "gpt-6.2-sol"
     effort = dispatch.get("effort") or brief_header(brief, "codex-effort") or "medium"
     if model not in CODEX_MODELS:
-        raise LaunchRefused(f"refused codex model {model!r} (only gpt-6.2-sol or gpt-6.2-astra)", 2)
+        raise LaunchRefused(f"refused codex model {model!r} (only gpt-6.2-sol, gpt-6.2-astra or gpt-6.3-astra)", 2)
     if effort not in CODEX_EFFORTS:
         raise LaunchRefused(f"refused codex effort {effort!r} (medium, high or xhigh)", 2)
     return model, effort

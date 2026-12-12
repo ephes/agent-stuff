@@ -113,7 +113,7 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   refusal, e.g. exit 3: nothing starts, reservation released; the guard's quota-block line, which
   window is full until when, is part of the `not started` report, any other guard failure only
   generically), then `codex exec --skip-git-repo-check -m
-  <gpt-6.2-sol|gpt-6.2-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
+  <gpt-6.2-sol|gpt-6.2-astra|gpt-6.3-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
   sandbox_workspace_write.network_access=true -c approval_policy=never --add-dir ~/.cache/uv
   --add-dir ~/.claude --add-dir ~/.cargo --add-dir ~/.npm --add-dir ~/.cache/heavy-slot
   --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o <attempt>/report.out -`, nice 5. Any

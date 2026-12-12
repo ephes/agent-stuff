@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept `gpt-6.3-astra` as a Codex worker model next to `gpt-6.2-sol` and `gpt-6.2-astra`.
+
 - Restore a merged clerk's confirmed integration intent before redelivering its finish after
   a work-app restore. Insufficient or conflicting journal evidence leaves delivery pending.
 
