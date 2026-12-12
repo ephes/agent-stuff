@@ -925,18 +925,59 @@ def digest_safe(item: dict[str, Any]) -> dict[str, Any]:
     return {**item, "message": f"⚠️ Obs-Triage {date}: Nachricht verworfen (nicht im Digest-Format)"}
 
 
-def outbox_put(result: dict[str, Any]) -> None:
-    """Keep ``result`` durably in the outbox (replacing an earlier version with the same ``id``);
-    the outbox keeps the newest ``MAX_OUTBOX``."""
+def processable_result(item: Any) -> bool:
+    """Check queue identity and the fields needed to send a result (format is optional for old digests)."""
+    if not isinstance(item, dict):
+        return False
+    ran_at = item.get("ran_at")
+    return (
+        isinstance(item.get("id"), str) and bool(item["id"].strip())
+        and isinstance(item.get("date"), str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", item["date"]) is not None
+        and isinstance(item.get("message"), str)
+        and item.get("status") in ("ok", "skipped", "failed")
+        and (item["status"] != "ok" or (type(ran_at) in (int, float) and 0 < ran_at < 4_000_000_000))
+        and isinstance(item.get("new_items", []), list)
+    )
 
+
+def read_outbox(path: Path) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Called under the outbox lock. Keep malformed entries outside replacement and eviction."""
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        # What cannot be written back as JSON (1e400, a lone surrogate) must not be rewritten either.
+        json.dumps(entries, ensure_ascii=False, allow_nan=False).encode()
+    except FileNotFoundError:
+        if path.is_symlink():  # dangling: its target may come back
+            raise ValueError(f"{path.name} is a dangling link; left in place for recovery") from None
+        return [], []
+    except (OSError, ValueError, RecursionError) as error:
+        raise ValueError(f"{path.name} unreadable ({type(error).__name__}); left in place for recovery") from None
+    if not isinstance(entries, list):
+        raise ValueError(f"{path.name} must contain a list; left in place for recovery")
+    waiting, broken = [], []
+    for item in entries:
+        if processable_result(item):
+            waiting.append(item)
+        else:
+            broken.append(item)
+    if broken:
+        log(f"{path.name}: keeping {len(broken)} malformed entries for recovery")
+    return waiting, broken
+
+
+def outbox_put(result: dict[str, Any]) -> None:
+    """Replace by id among processable results and keep the newest MAX_OUTBOX of those."""
     keep = state_dir() / "undelivered.json"
     with locked("outbox"):
-        waiting = [item for item in read_json(keep, []) if isinstance(item, dict) and item.get("id") != result["id"]]
+        waiting, broken = read_outbox(keep)
+        if not processable_result(result):
+            raise ValueError("cannot enqueue malformed triage result")
+        waiting = [item for item in waiting if item["id"] != result["id"]]
         waiting.append({**result, "format": OUTBOX_FORMAT})
         if len(waiting) > MAX_OUTBOX:
             log(f"outbox over {MAX_OUTBOX}: the oldest {len(waiting) - MAX_OUTBOX} results are given up")
             waiting = waiting[-MAX_OUTBOX:]
-        write_atomic(keep, json.dumps(waiting, ensure_ascii=False))
+        write_atomic(keep, json.dumps(broken + waiting, ensure_ascii=False))
 
 
 def deliver() -> bool:
@@ -946,22 +987,27 @@ def deliver() -> bool:
 
     keep = state_dir() / "undelivered.json"
     with locked("outbox"):
-        waiting = [item for item in read_json(keep, []) if isinstance(item, dict)]
-        ok, unconfirmed = True, []
+        try:
+            waiting, broken = read_outbox(keep)
+        except ValueError as error:
+            log(str(error))
+            return False
+        unconfirmed = broken.copy()
         for item in waiting:
             done = ctl("deliver", json.dumps(digest_safe(item), ensure_ascii=False), timeout=DELIVER_TIMEOUT)
             # Exit 0 and the receipt as a whole line; diagnostics arrive on stderr.
             if done.returncode == 0 and "obs-ctl: delivered" in (done.stdout or "").splitlines():
                 log(f"{item.get('date')}: delivered")
                 continue
-            ok = False
             log(f"delivery of {item.get('date')} failed (exit {done.returncode}: {done.stderr.strip()[-200:]}); kept here")
             unconfirmed.append(item)
+        if unconfirmed and len(unconfirmed) == len(waiting) + len(broken):
+            return False
         if unconfirmed:
             write_atomic(keep, json.dumps(unconfirmed, ensure_ascii=False))
         else:
             keep.unlink(missing_ok=True)
-    return ok
+    return not unconfirmed
 
 
 def launchd_window(jobs: list[dict[str, Any]], state: Path, now: float, *, keep: bool = True) -> dict[str, Any]:
@@ -1004,6 +1050,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     run_id = f"{today}-{stamp}-{os.getpid()}"
     report_name = f"{run_id}.dry.json" if args.dry_run else f"{run_id}.json"
     with locked("run"):
+        if not args.dry_run:
+            # Stop before spending model quota or reserving any of the day's item slots.
+            with locked("outbox"):
+                try:
+                    read_outbox(state / "undelivered.json")
+                except ValueError as error:
+                    log(str(error))
+                    return 1
         # Items this day already created (reruns count against the daily limit and are not repeated).
         day = read_json(day_path, {})
         # Every write this day attempted counts (one whose acknowledgement was lost may have landed).
