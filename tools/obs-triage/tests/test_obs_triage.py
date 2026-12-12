@@ -201,6 +201,21 @@ class RunTests(unittest.TestCase):
             self.assertEqual(self.run_with(stubs), 0)
             self.assertIn('"runs_since_last_day": 1', model.call_args.args[0])
 
+    def test_window_reports_new_and_reset_jobs_again_after_a_failed_investigation(self) -> None:
+        stubs = Stubs(self.root)
+        state = self.root / "state"
+        state.mkdir()
+        (state / "launchd-daily.json").write_text(json.dumps({"epoch": 123, "runs": {"reset": 50}}))
+        jobs = [{"label": "new", "runs": 10, "last_exit": "1"}, {"label": "reset", "runs": 5, "last_exit": "0"}]
+        with mock.patch.object(ot, "launchd_jobs", return_value=jobs), mock.patch.object(ot, "run_model") as model:
+            model.side_effect = [ot.Skipped("quota"), {"findings": [], "known": []}]
+            for new_count, reset_count in [(10, 5), (300, 12)]:
+                jobs[0]["runs"], jobs[1]["runs"] = new_count, reset_count
+                self.assertEqual(self.run_with(stubs), 0)
+                for job, delta in zip(jobs, [None, reset_count], strict=True):
+                    self.assertIn(json.dumps({**job, "runs_since_last_day": delta}, sort_keys=True),
+                                  model.call_args.args[0])
+
     def test_new_findings_become_items_and_one_digest(self) -> None:
         answer = {
             "findings": [finding("fractal-vault-silent"), finding("old-thing"), finding("Bad Slug"),
