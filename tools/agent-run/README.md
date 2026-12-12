@@ -236,8 +236,11 @@ The brief is provider-neutral; the runner appends one closing for both providers
 `~/workspaces/ws-<name>/<repo>`, all work committed on the local branch `impl/<name>`, nothing
 pushed, the clone left clean. After the worker exits:
 
-- no branch, no local commits, clean clone (or no clone): `handoff=none` (server: `cleanup=released`);
-- uncommitted changes or commits elsewhere without the branch: `blocked` (unsaved work stays visible);
+- With no clone, the runner sends `handoff=none`. If the implementation branch is missing or
+  has no commits beyond its base, release requires a clean working tree and proof that known
+  remote-tracking refs reach every commit on HEAD (including detached HEAD) and all local branches.
+  Local commits produce a `blocked` handoff with the clone path and a recoverable SHA.
+  Uncommitted changes and failed Git checks also block release.
 - otherwise: `git fetch origin`; the base is the merge base with the closest integration branch
   (origin/HEAD, main, master, develop; the run's `base_branch` wins); **every object** of
   `git rev-list --objects <head> ^<base>` (commits, file names, text and binary blobs, every

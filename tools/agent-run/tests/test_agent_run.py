@@ -1376,6 +1376,43 @@ class HandoffTests(Base):
         self.assertEqual({"kind": "none", "worktree_clean": True},
                          self.st.finish_bodies[-1]["handoff"])
 
+    def test_empty_handoff_checks_detached_head_and_other_branches(self):
+        bare = self.remote()
+        run = {"kind": "implement", "name": "local", "repo": "ephes/demo"}
+        clone = launch.workspace(run) / "demo"
+        clone.parent.mkdir(parents=True)
+        git("clone", "-q", str(bare), str(clone))
+        git("switch", "--detach", cwd=clone)
+
+        def finish():
+            ho, _ = runner._finish_implement(run, self.tmp, "finished")
+            result = runner.make_result("finished", 0, "", True, handoff=ho)
+            return runner.finish_payload({"run": run}, result)["handoff"]
+
+        for branch_exists in (False, True):
+            with self.subTest(branch_exists=branch_exists):
+                if branch_exists:
+                    git("branch", "impl/local", "origin/main", cwd=clone)
+                self.assertEqual({"kind": "none", "worktree_clean": True}, finish())
+                git("commit", "--allow-empty", "-qm", "detached work", cwd=clone)
+                sha = git("rev-parse", "HEAD", cwd=clone)
+                for location in ("detached", "side"):
+                    with self.subTest(location=location):
+                        if location == "side":
+                            git("branch", "side", sha, cwd=clone)
+                            git("switch", "--detach", "origin/main", cwd=clone)
+                        blocked = finish()
+                        self.assertEqual("blocked", blocked["kind"])
+                        self.assertIn(str(clone), blocked["reason"])
+                        self.assertIn(sha, blocked["reason"])
+                        self.assertEqual(sha, git("rev-parse", location if location == "side"
+                                                  else "HEAD", cwd=clone))
+                git("branch", "-D", "side", cwd=clone)
+
+        # A broken local ref makes the proof inconclusive even with no visible work.
+        (clone / ".git/refs/heads/broken").write_text("bad ref\n")
+        self.assertEqual("blocked", finish()["kind"])
+
     def test_dirty_without_commits_is_blocked(self):
         self.remote()
         r = self.impl_run("i5", "echo x > loose.txt")
