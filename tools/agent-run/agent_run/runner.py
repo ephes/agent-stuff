@@ -167,9 +167,10 @@ def _restore_clerk_intent(client, adir, att, integration):
         if not isinstance(entry, dict):
             raise ValueError("invalid journal entry")
         if entry.get("type") == "intent" and entry.get("sha") == sha:
-            if entry.get("prior") or not isinstance(target, str) or entry.get("deploy_target") != target:
-                raise ValueError("prior intent or deploy target differs from the result")
-            proposed = True
+            proposed = (not entry.get("prior") and isinstance(target, str)
+                        and entry.get("deploy_target") == target)
+            if accepted and not proposed:
+                raise ValueError("later proposal conflicts with the acknowledged intent")
         elif entry.get("type") == "intent_accepted":
             if entry.get("sha") != sha or not proposed:
                 raise ValueError("acknowledgement differs from the proposed intent")
