@@ -64,7 +64,9 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
    again after a watched manual run); the endpoint shows it as `state:
    disabled`, no rule fails on it.
 4. **Band cross-check** on the backup server, read-only over SSH (60 s,
-   `BatchMode`): the newest mtime of any file under the bundle's `bands/`
+   `BatchMode`): when `tmutil` confirms idle, the probe skips the scan and
+   reports `band_check: skipped`, the idle reason and a null band timestamp.
+   While a backup runs or its status is unknown, the probe reads the newest mtime of any file under the bundle's `bands/`
    and `mapped/`, as in the runbook:
    `ssh root@fractal.tailde2ec.ts.net "timeout -s KILL 50 bash -c 'set -o pipefail; find <bundle>/bands <bundle>/mapped -type f -printf \"%T@\n\" | sort -n | tail -n 1'"`
    (one quoted string: root's shell on fractal is fish; GNU `timeout` sends
@@ -76,7 +78,7 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
    `DateOfStateChange` changes, or a band write is newer than the newest one
    seen in the current backup generation. The band baseline is reset when a
    backup starts after confirmed idle or when the `tmutil` destination UUID
-   changes. Byte and file counts are kept as exact integers from zero up to (but
+   changes. The first band timestamp sets the baseline. Byte and file counts are kept as exact integers from zero up to (but
    excluding) 10¹⁶. Fractional and out-of-range counts are unavailable.
    `stalled_seconds` is the time since the last progress (0
    when no backup runs; a backup that was not running in the previous cycle
