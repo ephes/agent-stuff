@@ -278,7 +278,10 @@ starts a fresh line. Recovery skips malformed lines and reads the complete recei
 State files such as `result.json` are replaced only after all bytes have been written and synced.
 
 A restarted clerk reads the commit and deploy target from each open attempt returned by the
-work app. Its matching local journal supplies the integration branch. With no journal (for
+work app. In the start response, each `open_intents[]` entry is a serialized attempt:
+`attempt_id` identifies its local journal, `intent.sha` is the full commit ID, and
+`intent.deploy_target` is an empty string when no deploy was requested. The journal
+supplies the integration branch. With no journal (for
 example after switching hosts), the branch is reported as unknown and the runner checks
 reachability on the remote. When all prior intents are pushed and have no deploy target, it
 records completion without starting a model. Otherwise the clerk brief lists each SHA, branch,
