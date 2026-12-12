@@ -593,6 +593,8 @@ def run(deps: Deps, dry_run: bool = False) -> int:
     except ReadError as exc:
         now = deps.now().astimezone(STUDIO)
         print(f"{now:%FT%T} read failed: {exc}", file=sys.stderr)
+        if now.date() != scheduled.date():
+            return 0  # An error from yesterday cannot block today's run.
         marker = state / f"unreadable-{now:%F}"
         if now.hour >= FINAL_HOUR and not marker.exists() and not dry_run:
             # Before the upsert: should it land but the run stop or time out,

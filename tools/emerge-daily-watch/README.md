@@ -39,7 +39,9 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    Both `frontend-daily-full-test` and `frontend-random-order-test` must
    appear by name. Until 07:00 Berlin time a missing run or job waits.
    From 07:00 the watcher blocks the item with the expected date or missing
-   job names. Repeated checks of the same absence leave the item alone.
+   job names. The deadline applies when the read finishes, even if it
+   started before 07:00. Reads that cross Berlin midnight yield no outcome
+   or alert for the new day. Repeated checks of the same absence leave the item alone.
    A late pipeline with both jobs resumes normal reporting once its
    frontend jobs have finished.
    The newest pipeline is judged as soon as all its frontend jobs have finished,

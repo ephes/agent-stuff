@@ -208,6 +208,22 @@ class Run(unittest.TestCase):
         [alert] = fake.upserts()
         self.assertIn("frontend-random-order-test", arg(alert, "--blocked-reason"))
 
+    def test_yesterdays_read_error_cannot_consume_todays_alert(self):
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        responses = red_responses()
+        responses[path] = w.ReadError("jobs unavailable")
+        fake = Fake(responses)
+        deps = fake.deps(self.state)
+        before = dt.datetime(2026, 11, 30, 23, 59, tzinfo=w.STUDIO)
+        today = dt.datetime(2026, 12, 1, 7, tzinfo=w.STUDIO)
+        deps.now = lambda: today if path in fake.glab_calls else before
+        self.assertEqual(w.run(deps), 0)
+        self.assertEqual(fake.work_calls, [])
+        self.assertFalse((self.state / "unreadable-2026-12-01").exists())
+        fake.responses.clear()
+        self.assertEqual(w.run(deps), 1)
+        self.assertEqual(len(fake.upserts()), 1)
+
     def test_listing_that_fails_at_the_deadline_alerts(self):
         fake = Fake({})
         deps = fake.deps(self.state)
