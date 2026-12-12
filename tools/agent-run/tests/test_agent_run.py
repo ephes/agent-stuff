@@ -1581,6 +1581,32 @@ class ClerkTests(Base):
             with self.assertRaises(handoff.HandoffError):
                 check("main")
 
+    def test_clerk_finish_checks_the_published_branch_tip(self):
+        bare, work = self.remote(), self.tmp / "seed-demo"
+        git("commit", "-q", "--allow-empty", "-m", "integration", cwd=work)
+        sha = git("rev-parse", "HEAD", cwd=work)
+        git("push", "-q", "origin", "HEAD:target", "HEAD:other", cwd=work)
+        git("clone", "-q", str(bare), str(self.tmp / "projects/demo"))  # keeps tracking target
+        adir = self.tmp / "attempt"
+        adir.mkdir()
+        store.journal_append(adir / "journal.jsonl", dict(type="intent", sha=sha, branch="target"))
+        store.journal_append(adir / "journal.jsonl", dict(type="intent_accepted", sha=sha))
+
+        def check(pushed, outcome):
+            result = runner._finish_clerk({"repo": "ephes/demo"}, adir)
+            self.assertIs(pushed, result["pushed"], result)
+            self.assertEqual(outcome, result["outcome"])
+
+        git("update-ref", "-d", "refs/heads/target", cwd=bare)
+        check(False, "not_pushed")  # deleted, although "other" has the commit
+        git("update-ref", "refs/heads/target", f"{sha}~1", cwd=bare)
+        check(False, "not_pushed")  # rewritten
+        git("commit", "-q", "--allow-empty", "-m", "successor", cwd=work)
+        git("push", "-q", "origin", "HEAD:target", cwd=work)
+        check(True, "merged")
+        bare.rename(bare.with_suffix(".offline"))
+        check(None, "deploy_unclear")
+
     def test_restart_passes_outstanding_deploy_and_journal_branch_to_clerk(self):
         self.stored_handoff()
         head = git("rev-parse", "main", cwd=self.tmp / "remotes/ephes/demo.git")
