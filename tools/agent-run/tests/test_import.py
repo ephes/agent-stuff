@@ -375,6 +375,18 @@ class RollbackTests(ImportBase):
         with mock.patch.dict(os.environ, env):
             self.resume(after_report=False)
 
+    def test_local_refs_ignore_remote_names_and_keep_odd_local_ones(self):
+        client, _ = self.stored()
+        clone = self.interrupt(client)
+        head = git("rev-parse", "HEAD", cwd=clone)
+        before = rollback.local_refs(clone)
+        with open(clone / ".git/packed-refs", "ab") as fh:
+            fh.write(f"{head} refs/remotes/origin/zz-".encode() + b"\xff\n")
+        self.assertEqual(before, rollback.local_refs(clone))
+        odd = "refs/heads/a\u2028refs/remotes/x"
+        git("update-ref", odd, head, cwd=clone)
+        self.assertIn(f"{odd} {head}", rollback.local_refs(clone))
+
     def test_resume_after_report(self):
         self.resume(after_report=True)
 
