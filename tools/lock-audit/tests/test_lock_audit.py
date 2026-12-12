@@ -247,7 +247,9 @@ class TomlStructureTest(Base):
                     "uv.lock": ('supported-markers = ["sys_platform == \'linux\'"]\n'
                                 '[options]\nresolution-mode = "lowest"\n[manifest.dependency-groups]\ndev = []\n')}
         malformed = {"Cargo.lock": ("[patch.unused]\nname = 'unused'\nversion = '1.0.0'\n",
-                                    "[patch]\nunused = [2]\n"),
+                                    "[patch]\nunused = [2]\n",
+                                    "[[patch.unused]]\nname = 'bad'\nversion = '1.0.0'\nsource = 7\n",
+                                    "[root]\nname = 'demo'\nversion = '1.0.0'\ndependencies = ''\n"),
                      "uv.lock": ("[[supported-markers]]\nname = 'lost'\nversion = '1.0.0'\n",
                                  "resolution-markers = [2]\n")}
         for filename, header in headers.items():

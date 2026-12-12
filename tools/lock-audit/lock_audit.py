@@ -244,6 +244,20 @@ def parse_uv(text: str, label: str) -> list[Package]:
     return out
 
 
+def cargo_package(record: dict, label: str) -> Package | None:
+    name = required_string(record, "name")
+    version = required_string(record, "version")
+    if "source" not in record:
+        return None  # local crate
+    src = required_string(record, "source")
+    kind, _, location = src.partition("+")
+    if kind not in {"registry", "sparse", "git", "path", "local-registry", "directory"} or not location.strip():
+        raise AuditError("expected a Cargo package source with a kind and location")
+    if kind in {"registry", "sparse"}:
+        return Package(label, "crates.io", name, version, "-" if src in CRATES_SOURCES else PRIVATE)
+    return None
+
+
 def parse_cargo(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if "version" in data and (type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4)):
@@ -255,27 +269,14 @@ def parse_cargo(text: str, label: str) -> list[Package]:
     if not isinstance(patch, dict) or patch.keys() - {"unused"}:
         raise AuditError("expected a Cargo patch table with unused patches")
     for unused in package_tables(patch, "unused", allow_missing=True):
-        required_string(unused, "name")
-        required_string(unused, "version")
+        cargo_package(unused, label)  # validate the record, omit it from the resolved packages
     metadata = {"version", "patch", "metadata", "root"}
     allow_missing = (data.keys() <= metadata and isinstance(data.get("metadata", {}), dict)
-                     and ("version" in data or "root" in data) and not root.get("dependencies"))
+                     and ("version" in data or "root" in data) and root.get("dependencies", []) == [])
     pkgs = package_tables(data, "package", allow_missing=allow_missing)
     if "root" in data:
         pkgs = [root, *pkgs]
-    out = []
-    for p in pkgs:
-        name = required_string(p, "name")
-        version = required_string(p, "version")
-        if "source" not in p:
-            continue  # local crate
-        src = required_string(p, "source")
-        kind, _, location = src.partition("+")
-        if kind not in {"registry", "sparse", "git", "path", "local-registry", "directory"} or not location.strip():
-            raise AuditError("expected a Cargo package source with a kind and location")
-        if kind in {"registry", "sparse"}:
-            out.append(Package(label, "crates.io", name, version, "-" if src in CRATES_SOURCES else PRIVATE))
-    return out
+    return [pkg for record in pkgs if (pkg := cargo_package(record, label)) is not None]
 
 
 def parse_npm(text: str, label: str) -> list[Package]:
