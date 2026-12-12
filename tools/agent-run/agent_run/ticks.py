@@ -201,9 +201,14 @@ def create_fields(run):
 
 
 def resync(client):
+    """Return the number of successfully restored attempts."""
+    return resync_counts(client)[0]
+
+
+def resync_counts(client):
     """After a work-app restore: re-create missing runs/attempts from local attempt.json files of
     the last 14 days, deliver results, report running attempts as running."""
-    done = 0
+    done = damaged = 0
     for name, aid, adir in store.attempts():
         held = runner.delivery_lock(adir, wait=True)
         if held is not None:
@@ -212,8 +217,9 @@ def resync(client):
                     if _resync_attempt(client, name, aid, adir):
                         done += 1
                 except SpoolError as exc:
+                    damaged += 1
                     runner.log(f"resync {name}/{aid}: unreadable or invalid {exc}")
-    return done
+    return done, damaged
 
 
 def _resync_attempt(client, name, aid, adir):

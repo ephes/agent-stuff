@@ -4,7 +4,7 @@
 
 - Keep delivering other results and checking for assigned work when one local attempt or
   result file is unreadable. Restore also skips the affected attempt and logs its location
-  so it can be retried after repair.
+  so it can be retried after repair. In that case `resync` reports the count and exits 1.
 
 - Accept `gpt-6.3-astra` as a Codex worker model next to `gpt-6.2-sol` and `gpt-6.2-astra`.
 

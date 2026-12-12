@@ -154,7 +154,11 @@ def main(argv=None):
         if a.cmd == "deliver":
             return 1 if ticks.deliver(_client(), start_assigned=not a.no_start) else 0
         if a.cmd == "resync":
-            print(f"resynced {ticks.resync(_client())} attempts")
+            done, damaged = ticks.resync_counts(_client())
+            if damaged:
+                print(f"resynced {done} attempts, skipped {damaged} with damaged spool files")
+                return 1
+            print(f"resynced {done} attempts")
             return 0
         if a.cmd == "gc":
             for path in ticks.gc(a.days):

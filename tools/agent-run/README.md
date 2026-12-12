@@ -300,7 +300,9 @@ If a local `attempt.json` or `result.json` cannot be read or has an invalid form
 `deliver` and `resync` log the run name, attempt ID and filename without file contents.
 They leave that attempt and any existing receipt intact and continue with the next attempt.
 `deliver` counts it as pending and still checks for assigned work. Repair the file in place
-and retry `deliver`, or repeat `resync` while dispatch is still paused for a restore.
+and retry `deliver`. During restore, `resync` reports the number of attempts skipped for
+damaged files and exits 1 if any were skipped. Keep dispatch paused and repeat `resync`
+after repair.
 A missing result is normal for an unfinished attempt. A work-app outage during delivery
 still stops the pass.
 

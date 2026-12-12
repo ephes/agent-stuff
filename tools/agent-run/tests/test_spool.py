@@ -4,10 +4,10 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from agent_run import api, runner, store, ticks
+from agent_run import api, cli, runner, store, ticks
 
 
 class SpoolTests(unittest.TestCase):
@@ -96,6 +96,23 @@ class SpoolTests(unittest.TestCase):
             self.assertEqual(1, self.client.finish.call_count)
             tick(self.client)
             self.assertEqual("done", read(receipt)["response_state"])
+
+    def test_resync_cli_reports_incomplete_restore_until_repaired(self):
+        self.seed()
+        path = self.first / "attempt.json"
+        original = path.read_bytes()
+        path.write_bytes(b"{")
+        with mock.patch.object(cli, "_client", return_value=self.client):
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                self.assertEqual(1, cli.main(["resync"]))
+            self.assertIn("resynced 1 attempts, skipped 1", out.getvalue())
+            self.assertTrue((self.second / "delivered.json").exists())
+            path.write_bytes(original)
+            self.client.resync.side_effect = [{}, {"attempt": {"state": "done"}}]
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, cli.main(["resync"]))
+            self.assertEqual("resynced 2 attempts", out.getvalue().strip())
+            self.assertTrue((self.first / "delivered.json").exists())
 
     def test_outage_and_client_errors_are_shared(self):
         self.seed()
