@@ -52,6 +52,7 @@ class SpoolTests(unittest.TestCase):
                 ("result.json", b'{"state":"finished","integration":{"outcome":"merged"}}'),
                 ("result.json", BUNDLE % b'"proof":true'),
                 ("result.json", BUNDLE % b'"uploaded":"yes"'),
+                ("result.json", BUNDLE % b'"uploaded":false,"proof":"ok"'),
             ]:
                 with self.subTest(tick=tick.__name__, filename=filename, raw=raw):
                     self.seed()

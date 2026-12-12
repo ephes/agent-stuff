@@ -118,6 +118,7 @@ def _read_result(adir, att):
                 for k in ("bundle", "head", "base", "sha256", "branch"))
                 or ho.get("proof") not in (None, "ok", "failed")
                 or not isinstance(ho.get("uploaded", False), bool)
+                or (ho.get("proof") == "ok" and not ho.get("uploaded"))
                 or type(ho.get("pending_tries", 0)) is not int
                 or ("pending_since" in ho and not _valid_time(ho["pending_since"]))):
             raise SpoolError("result.json")
