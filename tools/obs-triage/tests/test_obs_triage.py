@@ -119,6 +119,20 @@ class RunTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             return ot.main(["run", *args])
 
+    def test_an_unreadable_outbox_stops_the_day_before_investigation_or_reservations(self) -> None:
+        stubs = Stubs(self.root, answer={"findings": [finding("one")], "known": [], "note": ""})
+        state = self.root / "state"
+        (state / "days").mkdir(parents=True)
+        day = state / "days" / f"{TODAY}.json"
+        existing = '{"attempted": ["previous"]}'
+        day.write_text(existing)
+        outbox = state / "undelivered.json"
+        outbox.write_text('{"waiting":[]}')
+        self.assertEqual(self.run_with(stubs), 1)
+        self.assertFalse((self.root / "claude-args.log").exists())
+        self.assertEqual(day.read_text(), existing)
+        self.assertEqual(outbox.read_text(), '{"waiting":[]}')
+
     def test_a_quiet_day_sends_nothing_but_records_the_triage(self) -> None:
         stubs = Stubs(self.root)
 
@@ -735,31 +749,73 @@ class UnitTests(unittest.TestCase):
 
 
 class OutboxTests(unittest.TestCase):
-    def test_a_refused_result_does_not_hold_the_others_and_the_outbox_is_bounded(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            stubs = Stubs(root)
-            script(root / "ssh", f'cat > {root}/in.json; grep -q poison {root}/in.json && exit 1; echo "obs-ctl: delivered"\n')
-            env = {**stubs.env, "OBS_TRIAGE_SSH_BIN": str(root / "ssh")}
-            state = root / "state"
-            with mock.patch.dict(os.environ, env):
-                for n in range(ot.MAX_OUTBOX + 3):
-                    ot.outbox_put({"id": f"i{n}", "date": "poison" if n == 0 else f"d{n}", "message": f"m{n}"})
-                self.assertTrue(ot.deliver())
-            self.assertFalse((state / "undelivered.json").exists())  # the poison one was given up as oldest
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = mock.patch.dict(os.environ, {"OBS_TRIAGE_STATE": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.path = Path(tmp.name) / "undelivered.json"
 
-            with mock.patch.dict(os.environ, env):
-                ot.outbox_put({"id": "p", "date": "poison", "message": ""})
-                ot.outbox_put({"id": "f", "date": "f", "message": ""})
-                self.assertFalse(ot.deliver())
-            self.assertEqual(json.loads((state / "undelivered.json").read_text()), [{"id": "p", "date": "poison", "message": "", "format": 2}])
+    def result(self, ident: str, message: str = "") -> dict:
+        return {"id": ident, "date": TODAY, "status": "ok", "ran_at": 1, "message": message}
+
+    def test_unreadable_outbox_survives_enqueue_and_delivery_byte_for_byte(self) -> None:
+        with mock.patch.object(ot, "ctl") as send:
+            for raw in (b'{"waiting":[{"id":"sample"}]}', b'null', b'[', b'\xff',
+                        b'[{"id": "n", "ran_at": 1e400}]', b'["\\ud800"]'):
+                with self.subTest(raw=raw):
+                    self.path.write_bytes(raw)
+                    with self.assertRaisesRegex(ValueError, "undelivered.json"):
+                        ot.outbox_put(self.result("new"))
+                    self.assertFalse(ot.deliver())
+                    self.assertEqual(self.path.read_bytes(), raw)
+            send.assert_not_called()
+
+    def test_a_dangling_outbox_link_is_kept(self) -> None:
+        self.path.symlink_to(self.path.with_name("elsewhere.json"))
+        with self.assertRaisesRegex(ValueError, "dangling"):
+            ot.outbox_put(self.result("new"))
+        self.assertFalse(ot.deliver())
+        self.assertTrue(self.path.is_symlink())
+
+    def test_mixed_queue_keeps_broken_and_unconfirmed_and_delivers_legacy(self) -> None:
+        legacy = self.result("legacy", "old free text")
+        broken = [None, {"id": "p"}, {**self.result("bad"), "message": []},
+                  {**self.result("epoch"), "ran_at": True}]
+        self.path.write_text(json.dumps([broken[0], legacy, *broken[1:]]))
+        pending = self.result("p")
+        ot.outbox_put(pending)
+        tagged = {**pending, "format": ot.OUTBOX_FORMAT}
+        self.assertEqual(json.loads(self.path.read_text()), [*broken, legacy, tagged])
+        with mock.patch.object(ot, "ctl", side_effect=[
+            mock.Mock(returncode=0, stdout="obs-ctl: delivered", stderr=""),
+            mock.Mock(returncode=0, stdout="no receipt", stderr=""),
+        ]) as send:
+            self.assertFalse(ot.deliver())
+            sent = [json.loads(call.args[1]) for call in send.call_args_list]
+            self.assertEqual([item["id"] for item in sent], ["legacy", "p"])
+            self.assertEqual(sent[0]["message"], f"⚠️ Obs-Triage {TODAY}: Nachricht verworfen (nicht im Digest-Format)")
+        self.assertEqual(json.loads(self.path.read_text()), [*broken, tagged])
+        with mock.patch.object(ot, "ctl", return_value=mock.Mock(returncode=0, stdout="obs-ctl: delivered")):
+            self.assertFalse(ot.deliver())
+        self.assertEqual(json.loads(self.path.read_text()), broken)
+
+    def test_limit_counts_only_regular_results(self) -> None:
+        broken = {"id": "old"}
+        self.path.write_text(json.dumps([broken, self.result("old")]))
+        for n in range(ot.MAX_OUTBOX):
+            ot.outbox_put(self.result(str(n)))
+        self.assertEqual(json.loads(self.path.read_text()), [broken, *[
+            {**self.result(str(n)), "format": ot.OUTBOX_FORMAT} for n in range(ot.MAX_OUTBOX)
+        ]])
 
     def test_a_replaced_result_keeps_one_entry(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.dict(os.environ, {"OBS_TRIAGE_STATE": tmp}):
-                ot.outbox_put({"id": "a", "message": "planned"})
-                ot.outbox_put({"id": "a", "message": "final"})
-            self.assertEqual(json.loads((Path(tmp) / "undelivered.json").read_text()), [{"id": "a", "message": "final", "format": 2}])
+        ot.outbox_put(self.result("a", "planned"))
+        ot.outbox_put(self.result("a", "final"))
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            ot.outbox_put({"id": "a"})
+        self.assertEqual(json.loads(self.path.read_text()), [{**self.result("a", "final"), "format": ot.OUTBOX_FORMAT}])
 
 
 class StateTests(unittest.TestCase):

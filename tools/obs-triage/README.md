@@ -175,7 +175,13 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    macmini printed `obs-ctl: delivered` (Telegram acknowledged, or nothing
    to send); otherwise it goes out again with the next run. Each waiting
    result is tried on its own (one Telegram keeps refusing holds no other),
-   and the outbox keeps the newest 30. A delivery whose confirmation got
+   and the outbox keeps the newest 30 processable results. Malformed list
+   entries stay in `undelivered.json` for manual recovery, even when a new
+   result has the same ID. The log gives their count and delivery returns
+   failure until they are repaired or removed. If the file cannot be read as
+   a JSON list, enqueue and delivery both fail and leave the file in place.
+   A live daily run checks this before starting the investigation or reserving
+   item slots. A delivery whose confirmation got
    lost is sent again (a repeat rather than a loss). No new item and no
    problem: no message.
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Enqueue and delivery preserve unreadable outboxes for recovery. In a mixed
+  list, malformed entries survive replacement and the 30-result limit while
+  valid neighbors can still be delivered and acknowledged. A live run with an
+  unreadable outbox exits before consuming model quota or daily item slots.
+
 - A finding whose slug names a credential word (`key`, `token`, `password`, ...)
   or holds a key-shaped piece is no longer dropped as "bad slug": the slug, only
   a local deduplication hint, is replaced by a neutral one (`neutral_slug`: the
