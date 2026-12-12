@@ -166,6 +166,56 @@ class RunTests(unittest.TestCase):
         self.assertNotIn("done-long-ago", prompt)
         self.assertTrue(list((self.root / "state/runs").glob(f"{TODAY}-*.json")))
 
+    def test_daily_counter_window_survives_retries_until_the_investigation_finishes(self) -> None:
+        stubs = Stubs(self.root)
+        state = self.root / "state"
+        state.mkdir()
+        baseline = state / "launchd-daily.json"
+        original = {"epoch": 123, "runs": {"worker": 3, "unsampled": 4}}
+        baseline.write_text(json.dumps(original))
+        job = {"label": "worker", "runs": 8, "last_exit": "0"}
+        answer = {"findings": [], "known": [], "note": ""}
+        with mock.patch.object(ot, "launchd_jobs", return_value=[job]), mock.patch.object(ot, "run_model") as model:
+            for outcome, status in [(ot.Skipped("quota"), "skipped"), (RuntimeError("aborted"), "failed"),
+                                    ({**answer, "queries": [{"id": 1}]}, "failed")]:
+                with self.subTest(status=status, outcome=outcome), mock.patch.object(ot, "MAX_ROUNDS", 1):
+                    model.side_effect = [outcome]
+                    self.assertEqual(self.run_with(stubs), 0)
+                    self.assertEqual(stubs.delivered()["status"], status)
+                    self.assertIn('"runs_since_last_day": 5', model.call_args.args[0])
+                    self.assertEqual(json.loads(baseline.read_text()), original)
+
+            model.side_effect = None
+            model.return_value = answer
+            self.assertEqual(self.run_with(stubs, "--dry-run"), 0)
+            self.assertEqual(json.loads(baseline.read_text()), original)
+            self.assertEqual(self.run_with(stubs, queued=False), 1)
+            self.assertIn('"runs_since_last_day": 5', model.call_args.args[0])
+            confirmed = json.loads(baseline.read_text())
+            self.assertEqual(confirmed["runs"], {"worker": 8, "unsampled": 4})
+
+            job["runs"] = 9
+            with mock.patch.dict(os.environ, stubs.env):
+                self.assertTrue(ot.deliver())
+            self.assertEqual(json.loads(baseline.read_text()), confirmed)
+            self.assertEqual(self.run_with(stubs), 0)
+            self.assertIn('"runs_since_last_day": 1', model.call_args.args[0])
+
+    def test_window_reports_new_and_reset_jobs_again_after_a_failed_investigation(self) -> None:
+        stubs = Stubs(self.root)
+        state = self.root / "state"
+        state.mkdir()
+        (state / "launchd-daily.json").write_text(json.dumps({"epoch": 123, "runs": {"reset": 50}}))
+        jobs = [{"label": "new", "runs": 10, "last_exit": "1"}, {"label": "reset", "runs": 5, "last_exit": "0"}]
+        with mock.patch.object(ot, "launchd_jobs", return_value=jobs), mock.patch.object(ot, "run_model") as model:
+            model.side_effect = [ot.Skipped("quota"), {"findings": [], "known": []}]
+            for new_count, reset_count in [(10, 5), (300, 12)]:
+                jobs[0]["runs"], jobs[1]["runs"] = new_count, reset_count
+                self.assertEqual(self.run_with(stubs), 0)
+                for job, delta in zip(jobs, [None, reset_count], strict=True):
+                    self.assertIn(json.dumps({**job, "runs_since_last_day": delta}, sort_keys=True),
+                                  model.call_args.args[0])
+
     def test_new_findings_become_items_and_one_digest(self) -> None:
         answer = {
             "findings": [finding("fractal-vault-silent"), finding("old-thing"), finding("Bad Slug"),
