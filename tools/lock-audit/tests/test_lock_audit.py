@@ -264,6 +264,27 @@ class TomlStructureTest(Base):
                         self.assertEqual(bool(json.loads(out)["errors"]), bool(code))
                         self.assertEqual(self.osv.batches, [])
 
+    def test_broken_dependencies_of_local_records(self):
+        crate = 'name = "demo"\nversion = "1.0.0"\n'
+        uv = 'version = 1\n[[package]]\nname = "demo"\nsource = { editable = "." }\n'
+        cases = [("uv.lock", uv + extra) for extra in
+                 ("dependencies = {}", "dependencies = ['lost']", "dependencies = [{ name = 'lost' }]",
+                  "dependencies = [{ nam = 'demo' }]", "optional-dependencies = []", "dev-dependencies = { dev = {} }",
+                  "dev-dependencies = { dev = [{ name = 'lost' }] }")]
+        cases += [("Cargo.lock", "[[package]]\n" + crate + extra) for extra in
+                  ("dependencies = {}", "dependencies = [2]", "dependencies = ['lost 1.0.0']")]
+        cases += [("Cargo.lock", extra + "[root]\n" + crate + "dependencies = ['lost 1.0.0']")
+                  for extra in ("", "package = []\n")]
+        for filename, contents in cases:
+            path = self.tmp / filename
+            path.write_text(contents)
+            for flags in ((), ("--preview",)):
+                with self.subTest(contents=contents, flags=flags):
+                    rc, out, _ = self.run_cli("--json", *flags, path)
+                    self.assertEqual(rc, 2)
+                    self.assertEqual(len(json.loads(out)["errors"]), 1)
+                    self.assertEqual(self.osv.batches, [])
+
     def test_local_and_historical_records(self):
         local = 'name = "demo"\nversion = "1.0.0"\n'
         cases = [("uv.lock", "version = 1\n[[distribution]]\nname = 'demo'\nsource = { editable = '.' }"),

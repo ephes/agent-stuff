@@ -30,7 +30,8 @@ Audit and preview read TOML packages from an array of tables. uv version 1 accep
 recognized source. Registry records also need a version. Cargo accepts unversioned lockfiles
 and format versions 1–4, including the historical `[root]` crate. Each crate needs a name
 and version. An omitted Cargo source denotes a local crate. Package names, supplied versions
-and source locations must be nonblank strings.
+and source locations must be nonblank strings. Every dependency a record lists needs a package
+record of that name in the same file.
 
 A misspelled package array (even alongside valid records), a table of the wrong type or an
 incomplete registry record gives
