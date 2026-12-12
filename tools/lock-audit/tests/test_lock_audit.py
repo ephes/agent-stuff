@@ -270,13 +270,13 @@ class TomlStructureTest(Base):
         cases = [("uv.lock", uv + extra) for extra in
                  ("dependencies = {}", "dependencies = ['lost']", "dependencies = [{ name = 'lost' }]",
                   "dependencies = [{ nam = 'demo' }]", "dependencies = [{ name = 'demo', version = '2' }]",
-                  "dependencies = [{ name = 'demo', source = { virtual = '.' } }]", "optional-dependencies = []",
+                  "dependencies = [{ name = 'demo', version = [2] }]",
+                  "optional-dependencies = []",
                   "dev-dependencies = { dev = {} }",
                   "dev-dependencies = { dev = [{ name = 'lost' }] }")]
         cases += [("Cargo.lock", "[[package]]\n" + crate + extra) for extra in
                   ("dependencies = {}", "dependencies = [2]", "dependencies = ['lost 1.0.0']",
                    "dependencies = ['demo 2.0.0']", "dependencies = ['demo 1.0.0 nonsense']",
-                   "dependencies = ['demo 1.0.0 (registry+https://example.org/index)']",
                    "[[patch.unused]]\n" + crate + "dependencies = 7")]
         cases += [("Cargo.lock", extra + "[root]\n" + crate + "dependencies = ['lost 1.0.0']")
                   for extra in ("", "package = []\n")]
@@ -291,11 +291,12 @@ class TomlStructureTest(Base):
                     self.assertEqual(self.osv.batches, [])
 
     def test_dependencies_name_one_of_several_records(self):
-        git = "git+https://example.org/lib?branch=main"
+        git = "git+https://example.org/lib"
         crate = '[[package]]\nname = "{}"\nversion = "{}"\n{}'
         cargo = (crate.format("lib", "1.0.0", "") + crate.format("lib", "2.0.0", "")
-                 + crate.format("lib", "2.0.0", f'source = "{git}#abc"\n')
-                 + crate.format("demo", "1.0.0", f'dependencies = ["lib 1.0.0", "lib 2.0.0 ({git})"]\n'))
+                 + crate.format("lib", "2.0.0", f'source = "{git}?branch=master#abc"\n')
+                 + crate.format("demo", "1.0.0", f'dependencies = ["lib 1.0.0", "lib 2.0.0 ({git})",'
+                                f' "lib 2.0.0 ({git}?rev=:/a commit)"]\n'))
         self.assertEqual(lock_audit.parse_cargo(cargo, "Cargo.lock"), [])
         record = '[[package]]\nname = "lib"\nversion = "{}"\nsource = {{ path = "lib-{}" }}\n'
         uv = ('version = 1\n' + record.format(1, 1) + record.format(2, 2)
