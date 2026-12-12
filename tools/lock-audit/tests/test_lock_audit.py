@@ -346,6 +346,46 @@ class InventoryTest(Base):
                 self.assertEqual(json.loads(out)["errors"], [])
 
 
+    def test_broken_checkout_is_not_answered_by_an_enclosing_one(self):
+        nested = self.repo / "nested"
+        (nested / ".git").mkdir(parents=True)  # no repository: git would walk up to self.repo
+        (nested / "Cargo.lock").write_text(CARGO_LOCK)
+        subprocess.run(["git", "-C", str(self.repo), "add", "-f", "nested/Cargo.lock"], check=False,
+                       capture_output=True)
+        rc, out, _ = self.run_cli("--preview", "--json", nested)
+        self.assertEqual(rc, 2)
+        self.assertEqual(json.loads(out)["lockfiles"], [])
+        self.assertIn(str(nested), json.loads(out)["errors"][0])
+
+    def test_submodule_named_like_a_lockfile_is_no_lockfile(self):
+        subprocess.run(["git", "-C", str(self.repo), "update-index", "--add", "--cacheinfo",
+                        "160000," + "1" * 40 + ",Cargo.lock"], check=True)
+        self.assertEqual(lock_audit.find_lockfiles([str(self.repo)], []), ([self.repo / "uv.lock"], []))
+
+    def test_missing_lockfile_stays_reported_when_osv_fails(self):
+        (self.repo / "uv.lock").unlink()
+        self.osv.fail_on = "post"
+        rc, out, _ = self.run_cli("--json", self.repo, self.tmp / "rs")
+        self.assertEqual(rc, 2)
+        missing, network = json.loads(out)["errors"]
+        self.assertIn(str(self.repo / "uv.lock"), missing)
+        self.assertIn("OSV POST", network)
+
+    def test_inaccessible_input_does_not_stop_the_others(self):
+        is_file = Path.is_file
+
+        def denied(path, *args, **kwargs):
+            if path.name == "locked":
+                raise PermissionError(13, "Permission denied")
+            return is_file(path, *args, **kwargs)
+
+        with patch.object(Path, "is_file", denied):
+            rc, out, _ = self.run_cli("--preview", "--json", self.tmp / "locked", self.tmp / "rs")
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(json.loads(out)["lockfiles"]), 1)
+        self.assertIn("locked", json.loads(out)["errors"][0])
+
+
 class ParseTest(Base):
     def test_uv_registry_packages_and_groups(self):
         pkgs = lock_audit.parse_uv(UV_LOCK, "uv.lock")

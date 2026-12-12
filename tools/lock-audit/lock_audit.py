@@ -89,12 +89,16 @@ def git_tracked(top: Path) -> list[Path] | None:
     except OSError as exc:
         raise AuditError(f"{top}: cannot identify checkout: {exc}") from None
     try:
-        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(top), "ls-files", "-z"], capture_output=True, timeout=60, check=False)
+        # The ceiling keeps git from answering for an enclosing checkout when this one is broken.
+        env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(top.resolve().parent)}
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(top), "ls-files", "-s", "-z"],
+                           capture_output=True, timeout=60, check=False, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise AuditError(f"{top}: git ls-files failed: {exc}") from None
     if r.returncode != 0:
         raise AuditError(f"{top}: git ls-files exited with status {r.returncode}")
-    names = sorted(n for n in os.fsdecode(r.stdout).split("\0") if n)
+    entries = (e.partition("\t") for e in os.fsdecode(r.stdout).split("\0") if e)
+    names = sorted(name for mode, _, name in entries if not mode.startswith("160000 "))  # no submodules
     return [top / n for n in names if n.rsplit("/", 1)[-1] in LOCKFILES and "vendor" not in n.split("/")[:-1]]
 
 
@@ -105,19 +109,17 @@ def find_lockfiles(paths: list[str], exclude: list[str]) -> tuple[list[Path], li
     for raw in paths:
         try:
             p = Path(raw).expanduser()
-        except RuntimeError as exc:
-            errors.append(f"{raw}: {exc}")
-            continue
-        if p.is_file():
-            found.append(p)
-            continue
-        if not p.is_dir():
-            errors.append(f"{raw}: no such file or directory")
-            continue
-        try:
+            if p.is_file():
+                found.append(p)
+                continue
+            if not p.is_dir():
+                raise AuditError(f"{raw}: no such file or directory")
             tracked = git_tracked(p)
         except AuditError as exc:
             errors.append(str(exc))
+            continue
+        except (OSError, RuntimeError) as exc:  # an inaccessible parent, an unresolvable ~user
+            errors.append(f"{raw}: {exc}")
             continue
         if tracked is not None:
             found.extend(tracked)
@@ -717,12 +719,13 @@ def id_order(i: str) -> tuple:
 
 
 def audit(lockfiles: list[Path], transport, batch_size: int = BATCH_SIZE,
-          labels: dict[Path, str] | None = None, go_public: bool = False
-          ) -> tuple[list[Package], list[Finding], list[str], list[str]]:
+          labels: dict[Path, str] | None = None, go_public: bool = False,
+          errors: list[str] | None = None) -> tuple[list[Package], list[Finding], list[str], list[str]]:
     """Packages checked, findings (withdrawn advisories left out, aliases folded), errors and notes
-    (packages of a non-public index: counted, never sent; OSV does not know them anyway)."""
+    (packages of a non-public index: counted, never sent; OSV does not know them anyway). Unreadable
+    lockfiles are added to ``errors``, so the caller's list keeps them when OSV fails."""
     pkgs: list[Package] = []
-    errors: list[str] = []
+    errors = [] if errors is None else errors
     notes: list[str] = []
     for path in lockfiles:
         try:
@@ -897,8 +900,8 @@ def main(argv: list[str] | None = None, transport=None, today: dt.date | None = 
     if lockfiles:
         try:
             transport = transport or UrllibTransport(a.osv_url)
-            pkgs, findings, read_errors, notes = audit(lockfiles, transport, max(1, a.batch_size), go_public=a.go_public)
-            errors.extend(read_errors)
+            pkgs, findings, _, notes = audit(lockfiles, transport, max(1, a.batch_size), go_public=a.go_public,
+                                             errors=errors)
             findings, allowed, expired = apply_allowlist(findings, allow, today)
             notes += expired
         except AuditError as exc:
