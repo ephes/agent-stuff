@@ -116,18 +116,29 @@ def scan_objects(clone, head, base):
     return findings
 
 
+def empty_handoff(clone, clean, reason):
+    """Release a clone only after accounting for HEAD and all local branch tips."""
+    walk = git("rev-list", "-1", "HEAD", "--branches", "--not", "--remotes", "--", cwd=clone)
+    commit = walk.stdout.strip()
+    if commit:
+        return dict(state="blocked", clone=str(clone), reason=f"local commit {commit} in {clone}")
+    if walk.stderr:
+        # Git can skip a broken ref with a warning and still exit successfully.
+        raise HandoffError(f"could not verify all refs in {clone}")
+    if not clean:
+        return dict(state="blocked", clone=str(clone), reason=f"uncommitted changes in {clone}")
+    return dict(state="none", reason=reason)
+
+
 def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True):
     """Create the bundle for ``branch``. Returns a dict for result.json:
     {"state": "none"|"bundle"|"blocked", ...}."""
     clean = not git("status", "--porcelain", "--untracked-files=all", cwd=clone).stdout.strip()
-    if git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=clone,
-           check=False).returncode != 0:
-        unsaved = git("log", "-1", "--format=%H", "--branches", "--not", "--remotes", cwd=clone,
-                      check=False).stdout.strip()
-        if clean and not unsaved:
-            return {"state": "none", "reason": f"no branch {branch}, nothing committed"}
-        return {"state": "blocked", "reason": f"no branch {branch}, but unsaved work in {clone}"
-                f" ({'uncommitted changes' if not clean else 'commits on another branch'})"}
+    branch_ref = git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=clone, check=False)
+    if branch_ref.returncode == 1 and not branch_ref.stderr:
+        return empty_handoff(clone, clean, f"no branch {branch}, nothing committed")
+    if branch_ref.returncode:
+        raise HandoffError(f"could not read branch {branch} in {clone}")
     if fetch:
         git("fetch", "--quiet", "origin", cwd=clone)
     base_branch = pick_base(clone, branch, base_branch)
@@ -137,9 +148,7 @@ def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True):
     info = {"branch": branch, "base_branch": base_branch, "head": head, "base": base,
             "commits": count, "clean": clean, "clone": str(clone)}
     if count == 0:
-        if clean:
-            return dict(info, state="none", reason="no commits beyond the integration branch")
-        return dict(info, state="blocked", reason="uncommitted changes and no commits")
+        return {**info, **empty_handoff(clone, clean, "no commits beyond the integration branch")}
     findings = scan_objects(clone, head, base)
     if findings:
         return dict(info, state="blocked", reason="secret check: " + "; ".join(
