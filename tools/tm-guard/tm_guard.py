@@ -15,8 +15,8 @@ five minutes (LaunchAgent ``de.wersdoerfer.tm-guard``) this probe records:
   /Library/Preferences/com.apple.TimeMachine AutoBackup`` (``auto_backup``:
   off is a normal state, reported for information only);
 - the newest write into the bundle's ``bands/`` and ``mapped/`` on the backup
-  server, read-only over SSH (``find -printf``), as the runbook does it: a
-  thinning or deletion phase shows no byte counter but writes bands;
+  server while a backup runs or its status is unknown. The read-only SSH scan
+  detects writes even when a thinning or deletion phase shows no byte counter;
 - ``stalled_seconds``: how long a running backup went without any progress
   (a change of phase, counters, percent or state-change date, or a newer band
   write). 0 when no backup runs.
