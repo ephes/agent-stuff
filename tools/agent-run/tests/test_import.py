@@ -302,7 +302,8 @@ class RollbackTests(ImportBase):
         client.uploads["att-1"] = (Path(info["bundle"]).read_bytes(), info["head"], info["base"], info["sha256"])
         client.runs["impl-r9-demo"] = {
             "name": "impl-r9-demo", "kind": "implement", "repo": "ephes/demo", "handoff_state": "stored",
-            "brief": "the brief\n", "attempts": [{"report": "the report"}],
+            "brief": "the brief\n", "attempts": [{"attempt_id": "att-1", "report": "the report"},
+                                                  {"attempt_id": "att-2", "report": "later report"}],
             "bundle": {"attempt_id": "att-1", "head": info["head"], "sha256": info["sha256"], "verified": True}}
         return client, info["head"]
 
@@ -322,7 +323,8 @@ class RollbackTests(ImportBase):
         clone = self.tmp / "rws" / "ws-cx-impl-r9-demo" / "demo"
         self.assertEqual(head, git("rev-parse", "refs/heads/codex-q/impl-r9-demo", cwd=clone))
         out = (self.coord / "codex" / "impl-r9-demo.out").read_text()
-        self.assertIn("## Runner closeout", out)
+        self.assertTrue(out.startswith("the report\n\n## Runner closeout"))
+        self.assertNotIn("later report", out)
         self.assertIn(f"CLONE {clone} codex-q/impl-r9-demo {head}", out)
         self.assertEqual("the brief\n", (self.coord / "codex" / "impl-r9-demo.md").read_text())
         parked = (self.coord / "codex" / "parked.txt").read_text().splitlines()
@@ -330,6 +332,64 @@ class RollbackTests(ImportBase):
         rc, lines = self.run_cli(client, "impl-r9-demo", apply=True)  # never twice
         self.assertEqual(1, rc)
         self.assertIn("already in", lines[0])
+
+    def interrupt(self, client, after_report=False):
+        name = "impl-r9-demo"
+        cx = self.coord / "codex"
+        write = rollback.store.atomic_write
+
+        def interrupted(path, data):
+            if path == cx / f"{name}.md" and not after_report:
+                raise OSError("interrupted after clone")
+            write(path, data)
+            if path == cx / f"{name}.out":
+                raise OSError("interrupted after report")
+
+        with mock.patch.object(rollback.store, "atomic_write", interrupted):
+            rc, lines = self.run_cli(client, name, apply=True)
+        self.assertEqual(1, rc, lines)
+        self.assertNotIn(name, (cx / "parked.txt").read_text())
+        self.assertEqual(after_report, (cx / f"{name}.out").exists())
+        return self.tmp / "rws" / f"ws-cx-{name}" / "demo"
+
+    def resume(self, after_report):
+        client, head = self.stored()
+        clone = self.interrupt(client, after_report)
+        with mock.patch.object(client, "download_bundle", side_effect=AssertionError("unexpected download")):
+            rc, lines = self.run_cli(client, "impl-r9-demo", apply=True)
+        self.assertEqual(0, rc, lines)
+        self.assertEqual(head, git("rev-parse", "codex-q/impl-r9-demo", cwd=clone))
+        self.assertTrue((self.coord / "codex/impl-r9-demo.out").read_text().startswith("the report\n"))
+        self.assertEqual(1, self.run_cli(client, "impl-r9-demo", apply=True)[0])
+        self.assertEqual(1, (self.coord / "codex/parked.txt").read_text().splitlines().count(
+            "impl-r9-demo\tdemo\tcodex-q/impl-r9-demo"))
+
+    def test_resume_after_clone(self):
+        self.resume(after_report=False)
+
+    def test_resume_after_report(self):
+        self.resume(after_report=True)
+
+    def test_changed_clone_remains_unpublished(self):
+        client, _ = self.stored()
+        clone = self.interrupt(client)
+        git("commit", "--allow-empty", "-qm", "local work", cwd=clone)
+        local_head = git("rev-parse", "HEAD", cwd=clone)
+        self.assertEqual(1, self.run_cli(client, "impl-r9-demo", apply=True)[0])
+        self.assertEqual(local_head, git("rev-parse", "HEAD", cwd=clone))
+        self.assertNotIn("impl-r9-demo", (self.coord / "codex/parked.txt").read_text())
+
+    def test_changed_attempt_or_report_remains_unpublished(self):
+        client, _ = self.stored()
+        self.interrupt(client, after_report=True)
+        bundle = client.runs["impl-r9-demo"]["bundle"]
+        bundle["attempt_id"] = "att-2"
+        self.assertEqual(1, self.run_cli(client, "impl-r9-demo", apply=True)[0])
+        bundle["attempt_id"] = "att-1"
+        report = self.write("codex/impl-r9-demo.out", "operator report")
+        self.assertEqual(1, self.run_cli(client, "impl-r9-demo", apply=True)[0])
+        self.assertEqual("operator report", report.read_text())
+        self.assertNotIn("impl-r9-demo", (self.coord / "codex/parked.txt").read_text())
 
     def test_interrupted_restore_continues_with_next_name(self):
         client, _ = self.stored()

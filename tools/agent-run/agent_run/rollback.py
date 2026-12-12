@@ -10,8 +10,10 @@ with HANDOFF/CLONE lines) and, last, the parked line. Dry run by default; nothin
 changes."""
 from __future__ import annotations
 
+import fcntl
 import os
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import api, handoff, store
@@ -49,26 +51,64 @@ def plan(client, name, coord_dir, ws_base):
         p = cx / f
         if p.exists() and any(line.split("\t")[0] == name for line in p.read_text().splitlines()):
             return run, None, f"{name} is already closed in {p}"
-    if clone.exists():
-        return run, None, f"{clone} exists already"
-    if (cx / f"{name}.out").exists():
-        return run, None, f"{cx / (name + '.out')} exists already"
+    attempt = next((a for a in run.get("attempts", []) if a.get("attempt_id") == bundle["attempt_id"]), None)
+    if attempt is None:
+        return run, None, f"{name}: bundle attempt missing from run detail"
     steps = {"repo": repo, "short": short, "clone": clone, "branch": branch, "head": bundle["head"],
              "attempt_id": bundle["attempt_id"], "sha256": bundle["sha256"],
              "md": cx / f"{name}.md", "out": cx / f"{name}.out", "parked": parked,
              "parked_line": f"{name}\t{short}\t{branch}"}
+    report = (attempt.get("report") or "").rstrip("\n")
+    steps["files"] = {
+        steps["md"]: (run.get("brief") or "").encode(),
+        steps["out"]: (f"{report}\n\n## Runner closeout\n"
+                       f"restored from work app attempt {steps['attempt_id']} by agent-run rollback-handoff\n"
+                       f"HANDOFF {clone} {branch} {steps['head']}\n"
+                       f"CLONE {clone} {branch} {steps['head']}\n").encode(),
+    }
+    check_partial(steps)
     return run, steps, None
 
 
-def restore(client, name, run, steps, log=print):
-    """Clone, fetch the bundle's head onto codex-q/<job>, write .md/.out, append the parked line."""
-    clone, head, branch = steps["clone"], steps["head"], steps["branch"]
-    with tempfile.TemporaryDirectory(prefix="agent-run-rollback-") as tmp:
+def identity(steps):
+    return {**{k: steps[k] for k in ("repo", "attempt_id", "head", "sha256", "branch")},
+            "clone": str(steps["clone"].absolute()), "coord": str(steps["parked"].parent.resolve())}
+
+
+def local_refs(clone):
+    return handoff.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", cwd=clone).stdout
+
+
+def check_partial(steps, *, complete=False):
+    clone = steps["clone"]
+    if complete or os.path.lexists(clone):
+        marker = clone / ".git" / "rollback-handoff.json"
+        if (clone.is_symlink() or not (clone / ".git").is_dir() or (clone / ".git").is_symlink()
+                or not marker.is_file() or marker.is_symlink()):
+            raise handoff.HandoffError(f"{clone}: existing clone has no rollback provenance")
+        saved = store.read_json(marker)
+        if (not isinstance(saved, dict) or saved.get("identity") != identity(steps)
+                or saved.get("refs") != local_refs(clone)
+                or saved.get("checkout") != handoff.git("symbolic-ref", "-q", "HEAD", cwd=clone).stdout.strip()
+                or handoff.git("remote", "get-url", "origin", cwd=clone).stdout.strip() != handoff.remote_url(steps["repo"])
+                or handoff.git("status", "--porcelain", "--untracked-files=all", cwd=clone).stdout):
+            raise handoff.HandoffError(f"{clone}: rollback identity, refs or working tree changed")
+    for path, data in steps["files"].items():
+        if (complete or os.path.lexists(path)) and (path.is_symlink() or not path.is_file() or path.read_bytes() != data
+                                    or (path == steps["out"] and not clone.exists())):
+            raise handoff.HandoffError(f"{path}: conflicting handoff file")
+
+
+def prepare_clone(client, name, steps):
+    final = steps["clone"]
+    head, branch = steps["head"], steps["branch"]
+    final.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".rollback-", dir=final.parent) as tmp:
+        clone = Path(tmp) / "clone"
         dest = Path(tmp) / "handoff.bundle"
         digest, meta = client.download_bundle(name, steps["attempt_id"], dest)
         if digest != steps["sha256"] or meta.get("head") != head:
             raise handoff.HandoffError(f"{name}: downloaded bundle does not match the stored hash/head")
-        clone.parent.mkdir(parents=True, exist_ok=True)
         handoff.git("clone", "--quiet", "--no-tags", handoff.remote_url(steps["repo"]), str(clone),
                     timeout=1800)
         handoff.git("bundle", "verify", "--quiet", str(dest), cwd=clone)
@@ -78,17 +118,23 @@ def restore(client, name, run, steps, log=print):
         if not refs:
             raise handoff.HandoffError(f"{name}: the bundle has no branch at {head[:12]}")
         handoff.git("fetch", "--quiet", str(dest), f"{refs[0]}:refs/heads/{branch}", cwd=clone)
-    got = handoff.git("rev-parse", f"refs/heads/{branch}", cwd=clone).stdout.strip()
-    if got != head:
-        raise handoff.HandoffError(f"{name}: {branch} is at {got[:12]}, expected {head[:12]}")
-    attempts = run.get("attempts") or []
-    report = next((a.get("report") for a in reversed(attempts) if a.get("report")), "") or ""
-    store.atomic_write(steps["md"], (run.get("brief") or "").encode())
-    out = (report.rstrip("\n") + "\n\n## Runner closeout\n"
-           f"restored from the work app by agent-run rollback-handoff at {store.iso()}\n"
-           f"HANDOFF {clone} {branch} {head}\n"
-           f"CLONE {clone} {branch} {head}\n")
-    store.atomic_write(steps["out"], out.encode())
+        if handoff.git("rev-parse", f"refs/heads/{branch}", cwd=clone).stdout.strip() != head:
+            raise handoff.HandoffError(f"{name}: restored branch does not match bundle head")
+        store.write_json(clone / ".git" / "rollback-handoff.json", {
+            "identity": identity(steps), "refs": local_refs(clone),
+            "checkout": handoff.git("symbolic-ref", "HEAD", cwd=clone).stdout.strip(),
+        })
+        clone.rename(final)
+
+
+def restore(client, name, steps, log=print):
+    clone, head, branch = steps["clone"], steps["head"], steps["branch"]
+    if not steps["clone"].exists():
+        prepare_clone(client, name, steps)
+    for path, data in steps["files"].items():
+        if not path.exists():
+            store.atomic_write(path, data)
+    check_partial(steps, complete=True)
     with open(steps["parked"], "a", encoding="utf-8") as fh:
         fh.write(steps["parked_line"] + "\n")
         fh.flush()
@@ -102,22 +148,20 @@ def main(args, client, out=print):
     failed = 0
     for name in args.names:
         try:
-            run, steps, error = plan(client, name, coord_dir, ws_base)
-        except ValueError as exc:
-            out(f"{name}: {exc}")
-            failed += 1
-            continue
-        if error:
-            out(f"REFUSED {error}")
-            failed += 1
-            continue
-        out(f"{name}: clone {steps['repo']} into {steps['clone']}, {steps['branch']} at "
-            f"{steps['head'][:12]}, write {steps['md'].name} and {steps['out'].name}, "
-            f"append '{steps['parked_line']}' to {steps['parked']}")
-        if not args.apply:
-            continue
-        try:
-            restore(client, name, run, steps, out)
+            with ExitStack() as stack:
+                if args.apply and (coord_dir / "codex").is_dir():
+                    lock = stack.enter_context((coord_dir / "codex" / ".rollback-handoff.lock").open("a"))
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                _, steps, error = plan(client, name, coord_dir, ws_base)
+                if error:
+                    out(f"REFUSED {error}")
+                    failed += 1
+                    continue
+                out(f"{name}: restore {steps['repo']} into {steps['clone']}, {steps['branch']} at "
+                    f"{steps['head'][:12]}, write {steps['md'].name} and {steps['out'].name}, "
+                    f"append '{steps['parked_line']}' to {steps['parked']}")
+                if args.apply:
+                    restore(client, name, steps, out)
         except (api.DownloadInterrupted, handoff.HandoffError, OSError, ValueError) as exc:
             out(f"FAILED {name}: {exc}")
             failed += 1

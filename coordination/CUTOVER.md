@@ -289,8 +289,8 @@ Phase 5. To go back:
 4. Hand list: `work run list --since <cutover_at>`. For each run created after the cutover:
    - an implementation run with handoff `stored`: `$AR rollback-handoff <job> --coord-dir $C
      --apply` (clone `ws-cx-<job>/<repo>`, branch `codex-q/<job>`, `<job>.md`, `<job>.out` with
-     closeout, parked line last; refuses when anything of it exists already; a restore that failed
-     half-way leaves a fresh clone, which you delete by hand before trying again). A handoff
+     closeout, parked line last; after interruption, repeat with the same paths to finish the verified
+     clone and missing files; inspect any conflicting files or unmarked clone by hand). A handoff
      `integrating`: `work run cancel merge-<job>` first, then the same;
    - a merged clerk: append `<job>\t<repo>\t<merge sha>` to `codex/merged.txt`; a dropped one to
      `codex/dropped.txt`;
