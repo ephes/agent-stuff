@@ -1046,6 +1046,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     run_id = f"{today}-{stamp}-{os.getpid()}"
     report_name = f"{run_id}.dry.json" if args.dry_run else f"{run_id}.json"
     with locked("run"):
+        if not args.dry_run:
+            # Stop before spending model quota or reserving any of the day's item slots.
+            with locked("outbox"):
+                try:
+                    read_outbox(state / "undelivered.json")
+                except ValueError as error:
+                    log(str(error))
+                    return 1
         # Items this day already created (reruns count against the daily limit and are not repeated).
         day = read_json(day_path, {})
         # Every write this day attempted counts (one whose acknowledgement was lost may have landed).
