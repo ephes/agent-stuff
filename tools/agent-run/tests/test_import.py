@@ -367,6 +367,13 @@ class RollbackTests(ImportBase):
     def test_resume_after_clone(self):
         self.resume(after_report=False)
 
+    def test_resume_with_git_url_rewrite(self):
+        env = {"AGENT_RUN_GIT_URL": "git@github.com:{repo}.git", "GIT_CONFIG_COUNT": "1",
+               "GIT_CONFIG_KEY_0": f"url.file://{self.tmp}/remotes/.insteadOf",
+               "GIT_CONFIG_VALUE_0": "git@github.com:"}
+        with mock.patch.dict(os.environ, env):
+            self.resume(after_report=False)
+
     def test_resume_after_report(self):
         self.resume(after_report=True)
 

@@ -90,7 +90,8 @@ def check_partial(steps, *, complete=False):
         if (not isinstance(saved, dict) or saved.get("identity") != identity(steps)
                 or saved.get("refs") != local_refs(clone)
                 or saved.get("checkout") != handoff.git("symbolic-ref", "-q", "HEAD", cwd=clone).stdout.strip()
-                or handoff.git("remote", "get-url", "origin", cwd=clone).stdout.strip() != handoff.remote_url(steps["repo"])
+                or handoff.git("config", "--get", "remote.origin.url", cwd=clone).stdout.strip()
+                != handoff.remote_url(steps["repo"])
                 or handoff.git("status", "--porcelain", "--untracked-files=all", cwd=clone).stdout):
             raise handoff.HandoffError(f"{clone}: rollback identity, refs or working tree changed")
     for path, data in steps["files"].items():
