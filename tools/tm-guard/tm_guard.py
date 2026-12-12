@@ -55,6 +55,7 @@ TMUTIL_TIMEOUT = 120  # the runbook's "tmutil does not return within 2 minutes" 
 DEFAULTS_TIMEOUT = 20
 PS_TIMEOUT = 10
 BAND_TIMEOUT = 60
+BAND_CLOCK_TOLERANCE = 300  # one probe interval, including time spent collecting status
 REPORT_TIMEOUT = 100  # obs_ctl.py waits up to 60 s for its lock plus 20 s for the write
 KILL_GRACE = 5.0  # after SIGKILL: how long the child gets to be reaped before it counts as hung
 MAX_OUTPUT = 1024 * 1024
@@ -519,7 +520,7 @@ def band_command(bundle: str) -> str:
     )
 
 
-def read_bands() -> tuple[str, str, int | None]:
+def read_bands(now: int) -> tuple[str, str, int | None]:
     """(``ok``/``failed``/``skipped``, detail, newest band write as epoch seconds)."""
 
     host = env("TM_GUARD_BAND_HOST", "root@fractal.tailde2ec.ts.net")
@@ -537,6 +538,8 @@ def read_bands() -> tuple[str, str, int | None]:
     newest = _number(text)
     if newest is None or not 0 < newest < 10**10:
         return "failed", "band read: no band files" if not text else "band read: unreadable answer", None
+    if newest > now + BAND_CLOCK_TOLERANCE:
+        return "failed", "band read: timestamp too far in the future", None
     return "ok", "", int(newest)
 
 
@@ -564,6 +567,9 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
     if type(previous_epoch) is int and now < previous_epoch:
         # Band mtimes seen before the step come from the old clock; rebase both.
         progress_epoch = now
+        seen = None
+    elif seen is not None and seen > (previous_epoch if type(previous_epoch) is int else now) + BAND_CLOCK_TOLERANCE:
+        # The old probe could persist a future maximum. Only discard the band baseline.
         seen = None
     running = prev.get("running") is True
     fingerprint = prev.get("fingerprint")
@@ -622,7 +628,7 @@ def cycle(state: Path, now: int) -> dict[str, Any]:
     if running is False:
         band_check, band_detail, band = "skipped", "tmutil confirmed idle", None
     else:
-        band_check, band_detail, band = read_bands()
+        band_check, band_detail, band = read_bands(now)
     progress, stalled = track(read_json(state / "state.json"), tmutil, fields, band, now)
     report = {
         "host": os.uname().nodename.split(".")[0],
