@@ -150,13 +150,13 @@ def norm_pypi(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def package_tables(data: dict, key: str) -> list[dict]:
+def package_tables(data: dict, key: str, *, allow_missing: bool = False) -> list[dict]:
     # Both formats store packages in the only top-level array of tables.
     # Mixed spellings would otherwise discard some packages from a successful audit.
     for field, value in data.items():
         if field != key and isinstance(value, list) and any(isinstance(row, dict) for row in value):
             raise AuditError("unexpected top-level array of tables alongside package records")
-    records = data.get(key)
+    records = data.get(key, [] if allow_missing else None)
     if not isinstance(records, list) or not all(isinstance(p, dict) for p in records):
         raise AuditError(f"expected an array of {key} tables")
     return records
@@ -173,16 +173,20 @@ def parse_uv(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if type(data.get("version")) is not int or data["version"] != 1:
         raise AuditError("expected uv lockfile version 1")
-    # An empty workspace may still record resolver options and environment markers.
-    metadata_types = {"version": int, "revision": int, "requires-python": str, "requires-preview-features": list,
-                      "resolution-markers": list, "supported-markers": list, "required-markers": list,
-                      "conflicts": list, "options": dict, "manifest": dict}
-    if (all(type(v) is metadata_types.get(k) for k, v in data.items())
-            and data.get("requires-python", "").strip()):
-        return []
     if "package" in data and "distribution" in data:
         raise AuditError("both package and distribution tables are present")
-    pkgs = package_tables(data, "distribution" if "distribution" in data else "package")
+    key = "distribution" if "distribution" in data else "package"
+    markers = ("requires-preview-features", "resolution-markers", "supported-markers", "required-markers")
+    for field in markers:
+        values = data.get(field, [])
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            raise AuditError(f"expected a list of strings for {field}")
+    # Without a package array, recognize the metadata uv writes for an empty workspace.
+    metadata_types = {"version": int, "revision": int, "requires-python": str, "conflicts": list,
+                      "options": dict, "manifest": dict}
+    allow_missing = (all(type(v) is metadata_types.get(k) for k, v in data.items() if k not in markers)
+                     and bool(data.get("requires-python", "").strip()))
+    pkgs = package_tables(data, key, allow_missing=allow_missing)
     by_name: dict[str, list[dict]] = {}
     for p in pkgs:
         required_string(p, "name")
@@ -244,21 +248,21 @@ def parse_cargo(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if "version" in data and (type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4)):
         raise AuditError("unsupported Cargo lockfile version")
-    metadata_types = {"version": int, "metadata": dict, "patch": dict}
-    if "version" in data and all(type(v) is metadata_types.get(k) for k, v in data.items()):
-        return []  # Cargo workspace with no members, possibly with unused patches
-    if "package" in data:
-        pkgs = package_tables(data, "package")
-    elif isinstance(data.get("root"), dict) and not data["root"].get("dependencies") and data.keys() <= {
-        "root", "metadata"
-    }:
-        pkgs = []  # Old Cargo files can consist of the root crate alone.
-    else:
-        raise AuditError("expected an array of package tables")
+    root = data.get("root", {})
+    if not isinstance(root, dict):
+        raise AuditError("expected a Cargo root table")
+    patch = data.get("patch", {})
+    if not isinstance(patch, dict) or patch.keys() - {"unused"}:
+        raise AuditError("expected a Cargo patch table with unused patches")
+    for unused in package_tables(patch, "unused", allow_missing=True):
+        required_string(unused, "name")
+        required_string(unused, "version")
+    metadata = {"version", "patch", "metadata", "root"}
+    allow_missing = (data.keys() <= metadata and isinstance(data.get("metadata", {}), dict)
+                     and ("version" in data or "root" in data) and not root.get("dependencies"))
+    pkgs = package_tables(data, "package", allow_missing=allow_missing)
     if "root" in data:
-        if not isinstance(data["root"], dict):
-            raise AuditError("expected a Cargo root table")
-        pkgs = [data["root"], *pkgs]
+        pkgs = [root, *pkgs]
     out = []
     for p in pkgs:
         name = required_string(p, "name")

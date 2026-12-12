@@ -246,9 +246,14 @@ class TomlStructureTest(Base):
         metadata = {"Cargo.lock": ("[[patch.unused]]\nname = 'unused'\nversion = '1.0.0'\n"),
                     "uv.lock": ('supported-markers = ["sys_platform == \'linux\'"]\n'
                                 '[options]\nresolution-mode = "lowest"\n[manifest.dependency-groups]\ndev = []\n')}
+        malformed = {"Cargo.lock": ("[patch.unused]\nname = 'unused'\nversion = '1.0.0'\n",
+                                    "[patch]\nunused = [2]\n"),
+                     "uv.lock": ("[[supported-markers]]\nname = 'lost'\nversion = '1.0.0'\n",
+                                 "resolution-markers = [2]\n")}
         for filename, header in headers.items():
             path = self.tmp / filename
-            for extra, code in (("", 0), (metadata[filename], 0), ("[[packag]]\nname = 'demo'\n", 2)):
+            invalid = ("[[packag]]\nname = 'demo'\n", *malformed[filename])
+            for extra, code in [("", 0), (metadata[filename], 0), *((bad, 2) for bad in invalid)]:
                 path.write_text(header + extra)
                 for flags in ((), ("--preview",)):
                     with self.subTest(filename=filename, extra=extra, flags=flags):
