@@ -198,6 +198,65 @@ class Base(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue()
 
 
+class TomlStructureTest(Base):
+    def test_bad_file_fails_both_modes_and_does_not_hide_good_file(self):
+        good = self.tmp / "rs" / "Cargo.lock"
+        broken = self.tmp / "broken"
+        broken.mkdir()
+        record = '[[package]]\nname = "bad"\nversion = "1"\n'
+        sources = {"uv.lock": '{ registry = "https://pypi.org/simple" }',
+                   "Cargo.lock": '"registry+https://github.com/rust-lang/crates.io-index"'}
+        for filename, src in sources.items():
+            complete = record + f"source = {src}\n"
+            cases = [complete.replace("[[package]]", "[[packages]]"), "package = {}",
+                     "package = [3]", complete.replace('name = "bad"', 'name = " "'),
+                     complete.replace('version = "1"', ""), complete.replace('version = "1"', "version = 1"),
+                     record + "source = 7"]
+            if filename == "uv.lock":
+                cases.extend([record, record + "source = {}", record + "source = { registri = 'private' }",
+                              record + "source = { registry = 3 }"])
+            else:
+                cases.extend([record + 'source = "registry+"', record + 'source = "regisry+index"'])
+            for bad in cases:
+                path = broken / filename
+                path.write_text(("version = 1\n" if filename == "uv.lock" else "") + bad)
+                for flags in ((), ("--preview",)):
+                    with self.subTest(filename=filename, bad=bad, flags=flags):
+                        self.osv.batches.clear()
+                        rc, out, _ = self.run_cli("--json", *flags, path, good)
+                        report = json.loads(out)
+                        self.assertEqual(rc, 2)
+                        self.assertEqual(len(report["errors"]), 1)
+                        self.assertIn(str(path), report["errors"][0])
+                        if flags:
+                            self.assertEqual(report["lockfiles"], [{"path": str(good), "ecosystem": "crates.io",
+                                                                    "queryable": 1, "withheld": 0}])
+                            self.assertEqual(self.osv.batches, [])
+                        else:
+                            self.assertEqual(self.osv.batches, [[{"package": {"ecosystem": "crates.io",
+                                                                               "name": "serde_json"},
+                                                                  "version": "1.0.154"}]])
+                            self.assertEqual(report["findings"][0]["lockfile"], str(good))
+
+    def test_local_and_historical_records(self):
+        local = 'name = "demo"\nversion = "1.0.0"\n'
+        cases = [("uv.lock", "version = 1\n[[distribution]]\nname = 'demo'\nsource = { editable = '.' }"),
+                 ("Cargo.lock", "[root]\n" + local),
+                 ("Cargo.lock", "[[package]]\n" + local)]
+        for filename, contents in cases:
+            path = self.tmp / filename
+            path.write_text(contents)
+            for flags in ((), ("--preview",)):
+                with self.subTest(contents=contents, flags=flags):
+                    rc, out, _ = self.run_cli("--json", *flags, path)
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(json.loads(out)["errors"], [])
+                    self.assertEqual(self.osv.batches, [])
+        self.assertEqual(lock_audit.parse_uv(UV_LOCK, "uv.lock"),
+                         lock_audit.parse_uv(UV_LOCK.replace("[[package]]", "[[distribution]]")
+                                             .replace("[package.", "[distribution."), "uv.lock"))
+
+
 class PreviewTest(Base):
     def setUp(self):
         super().setUp()

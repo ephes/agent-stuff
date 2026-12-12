@@ -25,6 +25,17 @@ modes continue with the remaining inputs, including readable lockfiles in the sa
 In a sparse checkout, use `--exclude` for intentionally omitted lockfiles. An invalid input
 path or an unreadable subdirectory (unless excluded) also gives exit 2 while valid inputs are still processed.
 
+Audit and preview require an array of package tables in TOML lockfiles. uv version 1 accepts
+`[[package]]` and the older `[[distribution]]` spelling. Each record needs a name and a
+recognized source. Registry records also need a version. Cargo accepts unversioned lockfiles
+and format versions 1–4, including the historical `[root]` crate. Each crate needs a name
+and version. An omitted Cargo source denotes a local crate. Package names, supplied versions
+and source locations must be nonblank strings.
+
+A misspelled package table, a table of the wrong type or an incomplete registry record gives
+exit 2 and a file-specific error. The audit sends no packages from that file and continues with
+other inputs. A valid local-only project completes with exit 0 and zero queryable packages.
+
 ## Offline preview
 
 ```sh
