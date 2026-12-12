@@ -400,7 +400,7 @@ def parse_status(raw: bytes) -> dict[str, Any]:
         raise ValueError("no readable Running field")
     return {
         "running": running,
-        "stopping": bool(_flag(data.get("Stopping"))),
+        "stopping": _flag(data.get("Stopping")),
         "phase": PHASE.sub("_", str(data.get("BackupPhase") or ""))[:60],
         "percent": percent,
         "bytes": _count(field("bytes")),
@@ -548,7 +548,7 @@ FINGERPRINT = ("phase", "percent", "bytes", "files", "total_bytes", "total_files
 def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, now: int) -> tuple[dict[str, Any], int]:
     """The new progress state and ``stalled_seconds``.
 
-    Progress is any change of the fingerprint or a band write newer than the
+    Progress is a change between observed field values or a band write newer than the
     newest seen for this backup generation. A backup that was not running
     last time starts counting now. While ``tmutil`` does not answer, the
     count carries on from the last known progress (the tmutil rule alerts
@@ -576,11 +576,18 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
         )
         if new_backup or destination_changed:
             seen = None
+            fingerprint = None
         if new_backup or current_destination is not None:
             destination_id = current_destination
         new_fingerprint = [fields.get(key) for key in FINGERPRINT]
-        if not running_now or not running or new_fingerprint != fingerprint:
+        if not running_now or not running or not isinstance(fingerprint, list) or len(fingerprint) != len(FINGERPRINT):
             progress_epoch = now
+        else:
+            for index, (last, current) in enumerate(zip(fingerprint, new_fingerprint)):
+                if current in (None, ""):
+                    new_fingerprint[index] = last
+                elif last not in (None, "") and current != last:
+                    progress_epoch = now
         running, fingerprint = running_now, new_fingerprint
     if band is not None and (seen is None or band > seen):
         if running and seen is not None:
@@ -616,7 +623,7 @@ def cycle(state: Path, now: int) -> dict[str, Any]:
         "tmutil": tmutil,
         "tmutil_detail": detail,
         "running": running,
-        "stopping": fields.get("stopping") if tmutil == "ok" else None,
+        "stopping": bool(fields.get("stopping")) if tmutil == "ok" else None,
         "phase": fields.get("phase", ""),
         "percent": fields.get("percent"),
         "bytes": fields.get("bytes"),
