@@ -38,6 +38,9 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    the final answer is on disk and the result is in the outbox. A skipped,
    interrupted, incomplete or dry run leaves the previous baseline available
    for the next investigation. Retrying delivery uses the queued result.
+   A newly observed job is included with its absolute count and a null
+   delta. If a counter fell, its current count gives a lower bound on
+   starts in the window.
    Include the ledger's open items and those
    changed (or dropped) in the last 21 days, as slug, stage, project and title
    only (`work items --json`; an incomplete list fails the run).

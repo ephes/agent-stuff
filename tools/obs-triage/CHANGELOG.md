@@ -9,7 +9,8 @@
 
 - Daily triage retains launchd start counts across failed or incomplete
   investigations. A completed investigation advances the window even when
-  its digest is still waiting for delivery.
+  its digest is still waiting for delivery. Jobs without a baseline report
+  their absolute count, and a reset counter reports starts since the reset.
 
 - A finding whose slug names a credential word (`key`, `token`, `password`, ...)
   or holds a key-shaped piece is no longer dropped as "bad slug": the slug, only

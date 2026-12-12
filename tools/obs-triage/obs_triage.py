@@ -1017,11 +1017,17 @@ def launchd_window(jobs: list[dict[str, Any]], path: Path, now: float) -> tuple[
     except (OSError, ValueError):
         previous = {}
     runs = previous.get("runs", {})
-    window = [
-        {**job, "runs_since_last_day": job["runs"] - runs[job["label"]]}
-        for job in jobs
-        if job["label"] in runs and (job["runs"] - runs[job["label"]] > 0 or job["last_exit"] not in ("0", "(never exited)"))
-    ]
+    window = []
+    for job in jobs:
+        last_runs = runs.get(job["label"])
+        if last_runs is None:
+            # The absolute count and exit are evidence, but the window delta is unknown.
+            window.append({**job, "runs_since_last_day": None})
+            continue
+        # A lower counter indicates a reload or reboot. Its new count is a lower bound.
+        delta = job["runs"] - last_runs if job["runs"] >= last_runs else job["runs"]
+        if delta > 0 or job["last_exit"] not in ("0", "(never exited)"):
+            window.append({**job, "runs_since_last_day": delta})
     # Jobs that could not be sampled keep their last good counter.
     merged = {**runs, **{job["label"]: job["runs"] for job in jobs}}
     return {"since": previous.get("epoch"), "jobs": window}, {"epoch": int(now), "runs": merged}
