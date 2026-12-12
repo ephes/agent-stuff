@@ -26,7 +26,12 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    states and detect changes since the previous report. If any page cannot
    be read, follow the unreadable-pipeline procedure in step 6. A full page
    without new jobs, or 50 full pages, also counts as unreadable; jobs
-   are de-duplicated by id across pages.
+   are de-duplicated by id across pages. A malformed current pipeline or job
+   entry also counts as unreadable. A malformed earlier entry affects only
+   the comparison with that run. Unknown status values and text that cannot
+   be published count as unreadable. The pipeline link is built from the
+   configured GitLab project and the numeric pipeline ID. Extra GitLab
+   fields are ignored.
    The newest pipeline is judged as soon as all its frontend jobs have finished,
    even while the pipeline still runs: the frontend jobs end about 04:50, the
    backend jobs keep the pipeline running until about 06:30 (CET, measured

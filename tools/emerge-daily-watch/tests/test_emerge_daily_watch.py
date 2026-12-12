@@ -304,6 +304,70 @@ class Run(unittest.TestCase):
         self.assertEqual(w.run(retry.deps(self.state)), 0)
         self.assertEqual((len(retry.upserts()), len(retry.notes())), (1, 1))
 
+    def test_malformed_job_alerts_once_after_deadline_then_recovers(self):
+        responses = red_responses()
+        jobs = responses[f"{API}/pipelines/3/jobs?per_page=100"]
+        jobs.append(None)
+        fake = Fake(responses)
+        deps = fake.deps(self.state)
+        self.assertEqual(w.run(deps), 1)
+        self.assertEqual(fake.work_calls, [])
+        for fake.hour in (7, 8):
+            self.assertEqual(w.run(deps), 1)
+        [alert] = fake.upserts()
+        self.assertIn("Pipeline nicht lesbar", arg(alert, "--blocked-reason"))
+        self.assertEqual(fake.notes(), [])
+        jobs.pop()
+        jobs[0]["extra"] = {"unknown": True}
+        self.assertEqual(w.run(deps), 0)
+        self.assertIn("4 Frontend-Testfehler", arg(fake.upserts()[1], "--blocked-reason"))
+        self.assertEqual(len(fake.notes()), 1)
+        self.assertFalse((self.state / "alert-active").exists())
+
+    def test_malformed_current_listing_or_fields_are_read_errors(self):
+        listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        cases = [(listing, {"items": []}), (listing, [None])]
+        for field, invalid in [("id", True), ("created_at", None), ("status", []),
+                               ("sha", "")]:
+            cases.append((listing, [pipeline(3) | {field: invalid}]))
+        job = {"id": 31, "name": "frontend", "status": "success"}
+        for field, invalid in [("id", []), ("id", 2**63), ("name", None), ("status", " "), ("status", "failed ")]:
+            cases.append((path, [job | {field: invalid}]))
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                responses = red_responses()
+                responses[key] = value
+                fake = Fake(responses)
+                self.assertEqual(w.run(fake.deps(self.state)), 1)
+                self.assertEqual(fake.work_calls, [])
+
+    def test_pipeline_evidence_uses_the_configured_project_and_numeric_id(self):
+        responses = red_responses()
+        listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
+        responses[listing][0]["web_url"] = "https://gıt.coreso.eu/broken\0\ud800"
+        fake = Fake(responses)
+        self.assertEqual(w.run(fake.deps(self.state)), 0)
+        expected = f"https://{w.GITLAB_HOST}/{w.PROJECT}/-/pipelines/3"
+        self.assertEqual(arg(fake.upserts()[0], "--evidence"), "Pipeline=" + expected)
+        self.assertEqual(arg(fake.notes()[0], "--link"), expected)
+        self.assertIn(expected, (self.state / "reports" / "3.md").read_text())
+
+    def test_malformed_history_entries_preserve_todays_failure(self):
+        responses = red_responses()
+        listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
+        responses[listing].insert(1, None)
+        responses[listing].insert(2, pipeline(9) | {"status": None})
+        responses[f"{API}/pipelines/9/jobs?per_page=100"] = []
+        responses[f"{API}/pipelines/1/jobs?per_page=100"] = [None]
+        fake = Fake(responses)
+        self.assertEqual(w.run(fake.deps(self.state)), 0)
+        [up] = fake.upserts()
+        self.assertIn("4 Frontend-Testfehler", arg(up, "--blocked-reason"))
+        report = (self.state / "reports" / "3.md").read_text()
+        self.assertIn("3 nicht lesbar, Vergleich unvollständig", report)
+        self.assertIn("auch in 1 früheren", report)
+
     def test_unreadable_before_the_final_hour_reports_nothing(self):
         fake = Fake({})
         fake.hour = 5

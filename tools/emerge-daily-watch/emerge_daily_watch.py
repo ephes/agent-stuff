@@ -45,6 +45,10 @@ HISTORY = 7  # earlier scheduled pipelines compared against
 FINAL_HOUR = 7  # from this local hour on, an unreadable pipeline is reported
 # "manual": the pipeline waits on a manual job; its frontend jobs are judged as they are.
 FINISHED = {"success", "failed", "canceled", "skipped", "manual"}
+GITLAB_STATUSES = FINISHED | {
+    "canceling", "created", "pending", "preparing", "running", "scheduled",
+    "waiting_for_callback", "waiting_for_resource",
+}
 CACHE_VERSION = 3  # bump when parse_trace changes, so cached results are read again
 SUMMARY = (
     "Der nächtliche Testlauf von emerge wird jeden Morgen automatisch geprüft. "
@@ -205,6 +209,27 @@ def _job_failures(deps: Deps, job: dict) -> tuple[list[Failure], str]:
     return failures, totals
 
 
+def _check_text(value, context: str) -> None:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ReadError(f"{context}: expected nonempty text without NUL")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ReadError(f"{context}: invalid Unicode") from exc
+
+
+def _check_entry(entry, context: str, *text_fields: str) -> None:
+    if not isinstance(entry, dict):
+        raise ReadError(f"{context}: expected an object")
+    if type(entry.get("id")) is not int or not 0 < entry["id"] < 2**63:
+        raise ReadError(f"{context}: expected a positive 64-bit integer id")
+    for field in text_fields:
+        value = entry.get(field)
+        _check_text(value, f"{context}.{field}")
+        if field == "status" and value not in GITLAB_STATUSES:
+            raise ReadError(f"{context}: unknown GitLab status")
+
+
 def _jobs(deps: Deps, pipeline_id: int) -> list[dict]:
     page_size = 100
     max_pages = 50
@@ -217,10 +242,12 @@ def _jobs(deps: Deps, pipeline_id: int) -> list[dict]:
         page = _json(deps, path)
         if not isinstance(page, list):
             raise ReadError(f"{path}: expected a list of jobs")
-        new = [job for job in page if job.get("id") not in seen]
+        for index, job in enumerate(page):
+            _check_entry(job, f"{path}: job[{index}]", "name", "status")
+        new = [job for job in page if job["id"] not in seen]
         if len(page) >= page_size and not new:
             raise ReadError(f"{path}: page repeats earlier jobs")
-        seen.update(job.get("id") for job in new)
+        seen.update(job["id"] for job in new)
         jobs.extend(new)
         if len(page) < page_size:
             return jobs
@@ -286,14 +313,15 @@ def examine(deps: Deps, pipelines: list[dict], jobs: list[dict]) -> Outcome:
     if not any(_frontend(j) for j in jobs):
         unfinished.append("keine Frontend-Jobs in der Pipeline")
     out = Outcome(latest, list(merged.values()), fe_jobs, unparsed, unfinished, be)
-    for earlier in pipelines[1:HISTORY + 1]:
+    for index, earlier in enumerate(pipelines[1:HISTORY + 1], start=1):
         try:
+            _check_entry(earlier, f"pipeline[{index}]", "status")
             seen: set[str] = set()
             for job in _jobs(deps, earlier["id"]):
                 if _frontend(job) and job.get("status") == "failed":
                     seen.update(f.test for f in _job_failures(deps, job)[0])
         except ReadError as exc:
-            print(f"history: pipeline {earlier['id']} unreadable: {exc}", file=sys.stderr)
+            print(f"history: pipeline[{index}] unreadable: {exc}", file=sys.stderr)
             out.history_unreadable += 1
             continue
         out.history_read += 1
@@ -412,6 +440,10 @@ def _note_exists(deps: Deps, text: str) -> bool | None:
         return None
 
 
+def _pipeline_url(pipeline_id: int) -> str:
+    return f"https://{GITLAB_HOST}/{PROJECT}/-/pipelines/{pipeline_id}"
+
+
 def publish(deps: Deps, rec_path: Path, rec: dict, *, upsert: bool = True) -> str | None:
     """Write the item, then the note, the note at most once per outcome revision.
 
@@ -473,9 +505,13 @@ def run(deps: Deps, dry_run: bool = False) -> int:
     now = deps.now()
     try:
         pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
+        if not isinstance(pipelines, list):
+            raise ReadError("expected a list of scheduled pipelines")
         if not pipelines:
             raise ReadError("no scheduled pipeline listed")
         latest = pipelines[0]
+        _check_entry(latest, "latest pipeline", "status", "created_at", "sha")
+        latest["web_url"] = _pipeline_url(latest["id"])
         jobs = _jobs(deps, latest["id"])
         rec_path = _record(state, latest["id"])
         rec = None if dry_run else _read_json(rec_path)

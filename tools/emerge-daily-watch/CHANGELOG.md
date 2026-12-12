@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Malformed pipeline and job entries now follow the usual read-error handling.
+  An unreadable current listing raises one alert per day from 07:00 local time.
+  An unreadable historical run leaves today's failures visible.
+  Reports, item evidence and notes link to the configured project and pipeline
+  ID even when GitLab omits the URL.
+
 - Read all pages of pipeline jobs. Frontend jobs after the first 100 now
   count toward readiness, failure reports, recurrence and later status
   updates. An unreadable page in the current pipeline triggers the usual
