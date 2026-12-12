@@ -3,6 +3,7 @@ synthetic old coordination directory, local bare remotes and a recording fake cl
 import hashlib
 import json
 import os
+import resource
 import shutil
 import sys
 import tempfile
@@ -385,6 +386,30 @@ class RollbackTests(ImportBase):
         self.assertEqual(1, self.run_cli(client, "impl-r9-demo", apply=True)[0])
         self.assertEqual(local_head, git("rev-parse", "HEAD", cwd=clone))
         self.assertNotIn("impl-r9-demo", (self.coord / "codex/parked.txt").read_text())
+
+    def test_stashed_work_remains_unpublished(self):
+        client, _ = self.stored()
+        clone = self.interrupt(client)
+        tracked = clone / git("ls-files", cwd=clone).splitlines()[0]
+        tracked.write_text("operator edit\n")
+        git("stash", "-q", cwd=clone)
+        self.assertEqual(1, self.run_cli(client, "impl-r9-demo", apply=True)[0])
+        self.assertTrue(git("stash", "list", cwd=clone))
+        self.assertNotIn("impl-r9-demo", (self.coord / "codex/parked.txt").read_text())
+
+    def test_partial_parked_row_is_undone(self):
+        parked = self.tmp / "rows.txt"
+        parked.write_text("first\tdemo\tb")
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (parked.stat().st_size + 5, hard))
+        try:
+            with self.assertRaises(OSError):
+                rollback.append_row(parked, "second\tdemo\tb")
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        self.assertEqual("first\tdemo\tb", parked.read_text())
+        rollback.append_row(parked, "second\tdemo\tb")
+        self.assertEqual("first\tdemo\tb\nsecond\tdemo\tb\n", parked.read_text())
 
     def test_changed_attempt_or_report_remains_unpublished(self):
         client, _ = self.stored()

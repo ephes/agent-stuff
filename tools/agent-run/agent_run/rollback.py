@@ -76,7 +76,26 @@ def identity(steps):
 
 
 def local_refs(clone):
-    return handoff.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", cwd=clone).stdout
+    return handoff.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/stash",
+                       cwd=clone).stdout
+
+
+def append_row(path, row):
+    """Append ``row`` in one write; undo a partial one (full disk), which a retry would take for the entry.
+    Not a file replacement: that could drop a row another writer appends meanwhile."""
+    data = (row + "\n").encode()
+    with open(path, "a+b", buffering=0) as fh:
+        start = fh.seek(0, os.SEEK_END)
+        if start:
+            fh.seek(start - 1)
+            if fh.read(1) != b"\n":
+                data = b"\n" + data
+        written = fh.write(data)
+        if written != len(data):
+            if os.fstat(fh.fileno()).st_size == start + written:
+                fh.truncate(start)
+            raise OSError(f"{path}: incomplete write, row not added")
+        os.fsync(fh.fileno())
 
 
 def check_partial(steps, *, complete=False):
@@ -136,10 +155,7 @@ def restore(client, name, steps, log=print):
         if not path.exists():
             store.atomic_write(path, data)
     check_partial(steps, complete=True)
-    with open(steps["parked"], "a", encoding="utf-8") as fh:
-        fh.write(steps["parked_line"] + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
+    append_row(steps["parked"], steps["parked_line"])
     log(f"restored {name}: {clone} {branch} {head[:12]}; parked line appended")
 
 
