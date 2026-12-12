@@ -474,6 +474,24 @@ class CycleTests(Base):
                 self.assertEqual(report["stalled_seconds"], stalled)
                 self.assertEqual(tg.read_json(self.state / "state.json")["band_max"], NOW + maximum)
 
+    def test_a_rejected_band_time_is_no_progress_when_the_clock_catches_up(self) -> None:
+        self.set_status(RUNNING)
+        for offset, band_offset, valid, stalled in (
+            (0, -5, True, 0),
+            (300, 7200, False, 300),
+            (600, 7200, False, 600),
+            (6900, 7200, True, 6900),
+            (7200, 7200, True, 7200),
+            (7500, 7450, True, 0),
+        ):
+            with self.subTest(offset=offset):
+                (self.tmp / "band").write_text(str(NOW + band_offset))
+                with mock.patch.object(time, "time", return_value=NOW + offset):
+                    self.assertEqual(self.run_check(), 0)
+                report = self.sent()
+                self.assertIs(report["cross_check_ok"], valid)
+                self.assertEqual(report["stalled_seconds"], stalled)
+
     def test_a_failed_band_read_fails_the_cross_check_only_while_running(self) -> None:
         (self.tmp / "band.fail").write_text("")
         self.assertEqual(self.run_check(), 0)
