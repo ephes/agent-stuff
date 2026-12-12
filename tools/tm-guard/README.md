@@ -76,7 +76,9 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
 5. **Progress tracking** (`state.json`): a running backup makes progress
    when the phase, a counter, the percent, `Stopping` or
    `DateOfStateChange` changes, or a band write is newer than the newest one
-   seen in the current backup generation. The band baseline is reset when a
+   seen in the current backup generation. Each optional counter keeps its last observed value across gaps for comparison.
+   The report shows a missing measurement as null. The first observation of a
+   counter sets its baseline. The stall timer and all baselines reset when a
    backup starts after confirmed idle or when the `tmutil` destination UUID
    changes. The first band timestamp sets the baseline. Byte and file counts are kept as exact integers from zero up to (but
    excluding) 10¹⁶. Fractional and out-of-range counts are unavailable.
