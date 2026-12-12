@@ -334,7 +334,7 @@ def prompt(pack: dict[str, Any], items: list[dict[str, str]], launchd: dict[str,
         BRIEF.read_text().replace("__MAX_ROUNDS__", str(MAX_ROUNDS)).replace("__MAX_QUERIES__", str(MAX_ROUND_QUERIES))
         + "\n\n## Evidence pack (macmini, deterministic)\n\n```json\n"
         + json.dumps(pack, ensure_ascii=False, sort_keys=True)
-        + "\n```\n\n## Studio launchd jobs (runs in the last 24 h, last exit)\n\n```json\n"
+        + "\n```\n\n## Studio launchd jobs (runs since the last completed daily investigation, last exit)\n\n```json\n"
         + json.dumps(launchd, ensure_ascii=False, sort_keys=True)
         + "\n```\n\n## Known ledger items (open, or changed in the last three weeks)\n\n```json\n"
         + json.dumps(items, ensure_ascii=False)
@@ -1010,10 +1010,8 @@ def deliver() -> bool:
     return not unconfirmed
 
 
-def launchd_window(jobs: list[dict[str, Any]], state: Path, now: float, *, keep: bool = True) -> dict[str, Any]:
-    """Runs per job since the last daily run (stored in ``launchd-daily.json``)."""
-
-    path = state / "launchd-daily.json"
+def launchd_window(jobs: list[dict[str, Any]], path: Path, now: float) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the window for investigation and the sample to save once it completes."""
     try:
         previous = json.loads(path.read_text())
     except (OSError, ValueError):
@@ -1024,11 +1022,9 @@ def launchd_window(jobs: list[dict[str, Any]], state: Path, now: float, *, keep:
         for job in jobs
         if job["label"] in runs and (job["runs"] - runs[job["label"]] > 0 or job["last_exit"] not in ("0", "(never exited)"))
     ]
-    if keep:
-        # Jobs that could not be sampled keep their last good counter.
-        merged = {**runs, **{job["label"]: job["runs"] for job in jobs}}
-        write_atomic(path, json.dumps({"epoch": int(now), "runs": merged}))
-    return {"since": previous.get("epoch"), "jobs": window}
+    # Jobs that could not be sampled keep their last good counter.
+    merged = {**runs, **{job["label"]: job["runs"] for job in jobs}}
+    return {"since": previous.get("epoch"), "jobs": window}, {"epoch": int(now), "runs": merged}
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1068,11 +1064,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         hints = [str(h) for h in day.get("hints", []) if isinstance(h, str)]
         if day.get("format") != DAY_FORMAT:
             hints += [form for slug in done_today for form in (slug, slug.removeprefix(SLUG_PREFIX))]
+        baseline_path = state / "launchd-daily.json"
+        completed_sample = None
         try:
             pack = fetch_pack(today)
             items = work_items()
-            launchd = launchd_window(launchd_jobs(), state, now, keep=not args.dry_run)
+            launchd, sample = launchd_window(launchd_jobs(), baseline_path, now)
             answer = investigate(prompt(pack, known_items(items, now), launchd), report)
+            if not answer.get("incomplete"):
+                completed_sample = sample
         except Skipped as reason:
             result.update(status="skipped", detail=str(reason))
             result["message"] = f"⚠️ Obs-Triage {german_date(today)} übersprungen: {reason}"
@@ -1178,6 +1178,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(result["message"] or "(no message)")
             return 0
         outbox_put(result)
+        if completed_sample is not None:
+            write_atomic(baseline_path, json.dumps(completed_sample))
         return 0 if deliver() else 1
 
 
