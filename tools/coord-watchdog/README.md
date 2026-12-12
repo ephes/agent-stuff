@@ -20,7 +20,7 @@ tools/coord-watchdog/bin/coord-watchdog restart-feeder  # the diagnosis run's on
 
 Output: one tab-separated line per finding, `key<TAB>kind<TAB>detail`
 (`-v` adds `# info` lines). Exit 0 no findings, 1 findings, 2 bad
-configuration, 3 another check holds the lock.
+configuration or unreadable/invalid state, 3 another check holds the lock.
 
 ## Checks
 
@@ -277,6 +277,17 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `notifications.log` | every owner notification |
 | `diag-<stamp>/` | one diagnosis run |
 | `lock` | `flock` against overlapping cycles |
+
+Only a missing state file starts an empty history. On a read error, invalid JSON or a
+malformed escalation, cursor or outbox, the affected job names the file on stderr
+and exits 2 before running checks or sending notes. The file stays untouched.
+The regular check and daily duties remain independent. A failed regular check still
+schedules due daily work, and a failed daily read leaves the regular check's results
+in place. A detached child's errors appear in `daily.log`.
+
+The next cycle retries automatically. For a persistent error, check permissions or
+repair the named file from a known good copy, preserving pending notes, cursors and
+escalation stages. Deleting it would discard that history.
 
 ## Studio install
 

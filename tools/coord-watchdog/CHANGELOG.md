@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve pending notes, cursors and escalation stages on state read errors.
+  The affected job reports the file and exits 2. The other job can still run.
+
 - Return the primary watchdog role to `studio` when the work app marks `watchdog_primary` inactive.
 
 - The `waiter-stopped` finding says that a waiter stopped in the middle of an attempt keeps the

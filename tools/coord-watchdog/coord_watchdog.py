@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import json
+import math
 import os
 import re
 import shlex
@@ -1465,11 +1466,73 @@ def restart_feeder(cfg: Config) -> int:
 # ---------------------------------------------------------------- main
 
 
+def valid_state(state: object, *, daily_file: bool) -> bool:
+    """Check the persisted structures before a cycle can act on partial or mistyped data."""
+    def number(value) -> bool:
+        return type(value) in (int, float) and math.isfinite(value)
+
+    if not isinstance(state, dict):
+        return False
+    if daily_file:
+        if "findings" in state or "workers" in state or "diag" in state:
+            return False
+        for name, cursor in (("harness_problems", "seen"), ("lock_audit", "known")):
+            duty = state.get(name, {})
+            if not isinstance(duty, dict) or not isinstance(duty.get(cursor, {}), dict):
+                return False
+            if not isinstance(duty.get("error_notified", False), bool):
+                return False
+            if not all(number(duty.get(k, 0)) for k in ("first", "last_run", "retry_at")):
+                return False
+            if not all(number(t) for t in duty.get(cursor, {}).values()):
+                return False
+        box = state.get("outbox", [])
+        return isinstance(box, list) and all(
+            isinstance(n, dict) and isinstance(n.get("title"), str) and isinstance(n.get("body"), str)
+            and number(n.get("retry_at", 0)) and isinstance(n.get("logged", False), bool)
+            and isinstance(n.get("noted", False), bool) for n in box)
+
+    if "outbox" in state or "harness_problems" in state or "lock_audit" in state:
+        return False
+    if not all(number(state.get(k, 0)) for k in ("since", "workapp_since", "load_high_since",
+                                                "swap_high_since", "last_check", "last_diag_start")):
+        return False
+    findings = state.get("findings", {})
+    if not isinstance(findings, dict) or not all(
+            isinstance(f, dict) and number(f.get("first_seen")) and isinstance(f.get("notified"), bool)
+            and "diag" in f and isinstance(f["diag"], (str, type(None))) for f in findings.values()):
+        return False
+    workers = state.get("workers", {})
+    if not isinstance(workers, dict) or not all(
+            isinstance(w, dict) and number(w.get("progress_at")) and number(w.get("cpu", 0))
+            and number(w.get("cpu_acc", 0)) for w in workers.values()):
+        return False
+    waiters = state.get("stopped_waiters", {})
+    if not isinstance(waiters, dict) or not all(number(t) for t in waiters.values()):
+        return False
+    diag = state.get("diag")
+    return diag is None or (
+        isinstance(diag, dict) and isinstance(diag.get("id"), str) and isinstance(diag.get("dir"), str)
+        and number(diag.get("started")) and isinstance(diag.get("done", False), bool)
+        and isinstance(diag.get("keys"), list) and all(isinstance(k, str) for k in diag["keys"]))
+
+
+class StateError(Exception):
+    pass
+
+
 def load_state(path: Path) -> dict:
     try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
+        state = json.loads(path.read_text(encoding="utf-8"))
+        if not valid_state(state, daily_file=path.name == "daily.json"):
+            raise ValueError
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise StateError(f"cannot read {path}: {exc.strerror or type(exc).__name__}") from exc
+    except (ValueError, RecursionError, OverflowError) as exc:
+        raise StateError(f"invalid state in {path}") from exc
+    return state
 
 
 def save_state(path: Path, state: dict) -> None:
@@ -1486,7 +1549,12 @@ def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
         except OSError:
             print("coord-watchdog: another check is running", file=sys.stderr)
             return 3
-        rc = check_locked(cfg, args)
+        try:
+            rc = check_locked(cfg, args)
+        except StateError as exc:
+            # The daily state is independent and may still have a delivery due.
+            print(f"coord-watchdog: {exc}", file=sys.stderr)
+            rc = 2
     on_daily_host = cfg.host == cfg.s("DAILY_HOST").lower()
     if not args.dry_run and on_daily_host and daily_due(cfg, load_state(cfg.state_dir / "daily.json"), cfg.now()):
         if cfg.b("DAILY_DETACH"):
@@ -1582,11 +1650,15 @@ def main(argv: list[str] | None = None) -> int:
         return diag_run(cfg, Path(args.run_dir))
     if args.cmd == "restart-feeder":
         return restart_feeder(cfg)
-    if args.cmd == "daily":
-        if cfg.host != cfg.s("DAILY_HOST").lower():
-            print(f"coord-watchdog: daily duties run only on {cfg.s('DAILY_HOST')}", file=sys.stderr)
-            return 1
-        cfg.state_dir.mkdir(parents=True, exist_ok=True)
-        run_daily(cfg, cfg.now())
-        return 0
-    return cmd_check(cfg, args)
+    try:
+        if args.cmd == "daily":
+            if cfg.host != cfg.s("DAILY_HOST").lower():
+                print(f"coord-watchdog: daily duties run only on {cfg.s('DAILY_HOST')}", file=sys.stderr)
+                return 1
+            cfg.state_dir.mkdir(parents=True, exist_ok=True)
+            run_daily(cfg, cfg.now())
+            return 0
+        return cmd_check(cfg, args)
+    except StateError as exc:
+        print(f"coord-watchdog: {exc}", file=sys.stderr)
+        return 2

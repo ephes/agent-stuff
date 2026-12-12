@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -1070,6 +1070,71 @@ class DailyTest(unittest.TestCase):
         with mock.patch.dict(os.environ, dict(self.env, CW_NOW=str(now), **(extra or {}))), redirect_stdout(out):
             rc = cw.main(["check"])
         return rc
+
+    def test_state_read_failure_and_recovery(self):
+        directory = self.tmp / "state"
+        directory.mkdir()
+        regular, daily = directory / "state.json", directory / "daily.json"
+        finding = {"first_seen": T0 - 3600, "diag": "disabled", "notified": True}
+        result = cw.CheckResult()
+        result.add("incident", "test", "still open")
+        note = {"title": "pending", "body": "deliver once"}
+        self.env.update(CW_NOW=str(T0), CW_LOCK_AUDIT_INTERVAL_MIN="0", CW_PROBLEMS_INTERVAL_MIN="0")
+        read = Path.read_text
+        for broken, command, fail_at in [(regular, "check", 1), (daily, "check", 1),
+                                         (daily, "check", 2), (daily, "daily", 1)]:
+            with self.subTest(file=broken.name, command=command, fail_at=fail_at):
+                self.calls.write_text("")
+                cw.save_state(regular, {"findings": {"incident": finding}})
+                cw.save_state(daily, {"outbox": [note], "harness_problems": {"seen": {"a": T0}}})
+                original = broken.read_bytes()
+                reads = 0
+
+                def fail_once(path, *args, broken=broken, fail_at=fail_at, **kwargs):
+                    nonlocal reads
+                    if path == broken:
+                        reads += 1
+                        if reads == fail_at:
+                            raise OSError("temporary failure")
+                    return read(path, *args, **kwargs)
+
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, self.env), redirect_stderr(err), redirect_stdout(io.StringIO()), \
+                        mock.patch.object(cw, "run_checks", return_value=result) as checks, \
+                        mock.patch.object(cw, "notify") as notify, mock.patch.object(Path, "read_text", fail_once):
+                    self.assertEqual(2, cw.main([command]))
+                    self.assertIn(str(broken), err.getvalue())
+                    self.assertEqual(original, broken.read_bytes())
+                    self.assertEqual(int(broken == regular), len(self.notes()))
+                    self.assertEqual(int(command == "check" and broken == daily), checks.call_count)
+                    self.assertEqual(1, cw.main(["check"]))
+                    notify.assert_not_called()
+                self.assertEqual(1, len(self.notes()))
+                self.assertEqual({"a": T0}, cw.load_state(daily)["harness_problems"]["seen"])
+                self.assertNotIn("outbox", cw.load_state(daily))
+                recovered = cw.load_state(regular)["findings"]["incident"]
+                for key, value in finding.items():
+                    self.assertEqual(value, recovered[key])
+
+    def test_invalid_state_stops_before_checks_or_delivery(self):
+        directory = self.tmp / "state"
+        directory.mkdir()
+        for command, name, invalid in [("check", "state.json", b'{"findings": []}'),
+                                       ("daily", "daily.json", b'{"outbox": [null]}')]:
+            path = directory / name
+            for raw in (b'{"private":', b'[]', b'\xff', invalid):
+                with self.subTest(command=command, raw=raw):
+                    path.write_bytes(raw)
+                    err = io.StringIO()
+                    with mock.patch.dict(os.environ, self.env), redirect_stderr(err), \
+                            mock.patch.object(cw, "run_checks") as checks, mock.patch.object(cw, "daily") as duties:
+                        args = ["check", "--dry-run"] if command == "check" else ["daily"]
+                        self.assertEqual(2, cw.main(args))
+                        checks.assert_not_called()
+                        duties.assert_not_called()
+                    self.assertIn(str(path), err.getvalue())
+                    self.assertNotIn("private", err.getvalue())
+                    self.assertEqual(raw, path.read_bytes())
 
     def notes(self):
         """The work-app notes of the calls log (a note may span several lines)."""
