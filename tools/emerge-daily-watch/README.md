@@ -46,8 +46,8 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    even while the pipeline still runs: the frontend jobs end about 04:50, the
    backend jobs keep the pipeline running until about 06:30 (CET, measured
    24.–30.11.2026). Then the backend list in the report is provisional. A
-   frontend job still running or pending, or no frontend job yet: stop; the
-   next run looks again (`manual`, waiting on a manual job, counts as
+   frontend job still running or pending with both required jobs present
+   waits for the next check (`manual`, waiting on a manual job, counts as
    finished). A note an older
    pipeline still owes (item written, note not) is completed first, without
    touching the item. Already handled (`handled/<pipeline id>.json` in the

@@ -167,6 +167,32 @@ class Run(unittest.TestCase):
                 self.assertEqual([arg(up, "--stage") for up in fake.upserts()], ["installed"])
                 self.assertEqual(len(fake.notes()), 1)
 
+    def test_pipeline_created_while_reading_the_listing(self):
+        responses = red_responses("success")
+        listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
+        responses[listing][0]["created_at"] = "2026-11-30T06:00:01Z"
+        responses[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("success", "success")
+        fake = Fake(responses)
+        deps = fake.deps(self.state)
+        deps.now = lambda: dt.datetime(2026, 11, 30, 7, 0, int(listing in fake.glab_calls), tzinfo=w.STUDIO)
+        self.assertEqual(w.run(deps), 0)
+        self.assertEqual([arg(up, "--stage") for up in fake.upserts()], ["installed"])
+
+    def test_missing_night_completes_yesterdays_pending_note(self):
+        fake = Fake(red_responses())
+        codes = iter([0, 1])
+        fake.work = lambda args: (fake.work_calls.append(args), next(codes), "", "")[1:]
+        self.assertEqual(w.run(fake.deps(self.state)), 1)
+        nextday = Fake(red_responses())
+        nextday.day = dt.date(2026, 12, 1)
+        nextday.hour = 7
+        for _ in range(2):
+            self.assertEqual(w.run(nextday.deps(self.state)), 0)
+        self.assertEqual(len(nextday.notes()), 1)
+        self.assertIn("Daily-Run 3", nextday.notes()[0][2])
+        self.assertEqual([arg(up, "--stage") for up in nextday.upserts()], ["blocked"])
+        self.assertIn("2026-12-01", arg(nextday.upserts()[0], "--blocked-reason"))
+
     def test_static_only_then_late_jobs(self):
         responses = red_responses("running")
         path = f"{API}/pipelines/3/jobs?per_page=100"

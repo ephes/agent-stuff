@@ -478,7 +478,7 @@ def publish(deps: Deps, rec_path: Path, rec: dict, *, upsert: bool = True) -> st
     return None
 
 
-def _complete_older_notes(deps: Deps, latest_id: int) -> None:
+def _complete_older_notes(deps: Deps, latest_id: int | None) -> None:
     for path in sorted((deps.state_dir / "handled").glob("*.json")):
         if path.stem == str(latest_id):
             continue
@@ -488,8 +488,11 @@ def _complete_older_notes(deps: Deps, latest_id: int) -> None:
             print(f"older pipeline {path.stem}: {err or 'note completed'}")
 
 
-def _missing(deps: Deps, now: dt.datetime, reason: str, dry_run: bool) -> int:
+def _missing(deps: Deps, now: dt.datetime, reason: str, dry_run: bool,
+             pipeline_id: int | None = None) -> int:
     print(reason)
+    if not dry_run:
+        _complete_older_notes(deps, pipeline_id)
     if now.hour < FINAL_HOUR or dry_run:
         return 0
     active = deps.state_dir / "alert-active"
@@ -510,14 +513,17 @@ def _missing(deps: Deps, now: dt.datetime, reason: str, dry_run: bool) -> int:
 def run(deps: Deps, dry_run: bool = False) -> int:
     state = deps.state_dir
     state.mkdir(parents=True, exist_ok=True)
-    now = deps.now().astimezone(STUDIO)
-    scheduled = dt.datetime.combine(now.date(), SCHEDULE_UTC, dt.timezone.utc)
-    if now < scheduled:
-        print(f"{now:%FT%T} waiting for today's scheduled pipeline")
-        return 0
-    missing_run = f"Nachtlauf vom {scheduled:%F} (03:13 UTC) fehlt"
     try:
-        pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
+        try:
+            pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
+        finally:
+            # GitLab may have created the expected run while answering this request.
+            now = deps.now().astimezone(STUDIO)
+        scheduled = dt.datetime.combine(now.date(), SCHEDULE_UTC, dt.timezone.utc)
+        if now < scheduled:
+            print(f"{now:%FT%T} waiting for today's scheduled pipeline")
+            return 0
+        missing_run = f"Nachtlauf vom {scheduled:%F} ({scheduled:%H:%M} UTC) fehlt"
         if not isinstance(pipelines, list):
             raise ReadError("expected a list of scheduled pipelines")
         if not pipelines:
@@ -539,12 +545,12 @@ def run(deps: Deps, dry_run: bool = False) -> int:
         rec_path = _record(state, latest["id"])
         rec = None if dry_run else _read_json(rec_path)
         handled = isinstance(rec, dict) and bool(rec.get("fields")) and bool(rec.get("line"))
-        if not dry_run:
-            _complete_older_notes(deps, latest["id"])
         missing = REQUIRED_JOBS.difference(j["name"] for j in jobs)
         if missing:
             reason = f"Nachtlauf vom {scheduled:%F}, Pipeline {latest['id']}: Fehlende Jobs: " + ", ".join(sorted(missing))
-            return _missing(deps, now, reason, dry_run)
+            return _missing(deps, now, reason, dry_run, latest["id"])
+        if not dry_run:
+            _complete_older_notes(deps, latest["id"])
         ready = all(j["status"] in FINISHED for j in jobs if _frontend(j))
         signature = frontend_signature(jobs)
         # A record without a signature, or one whose frontend jobs changed
