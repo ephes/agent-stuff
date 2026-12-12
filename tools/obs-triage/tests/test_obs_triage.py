@@ -119,6 +119,20 @@ class RunTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             return ot.main(["run", *args])
 
+    def test_an_unreadable_outbox_stops_the_day_before_investigation_or_reservations(self) -> None:
+        stubs = Stubs(self.root, answer={"findings": [finding("one")], "known": [], "note": ""})
+        state = self.root / "state"
+        (state / "days").mkdir(parents=True)
+        day = state / "days" / f"{TODAY}.json"
+        existing = '{"attempted": ["previous"]}'
+        day.write_text(existing)
+        outbox = state / "undelivered.json"
+        outbox.write_text('{"waiting":[]}')
+        self.assertEqual(self.run_with(stubs), 1)
+        self.assertFalse((self.root / "claude-args.log").exists())
+        self.assertEqual(day.read_text(), existing)
+        self.assertEqual(outbox.read_text(), '{"waiting":[]}')
+
     def test_a_quiet_day_sends_nothing_but_records_the_triage(self) -> None:
         stubs = Stubs(self.root)
 
