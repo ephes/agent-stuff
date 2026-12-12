@@ -368,7 +368,7 @@ def check_handoffs(jobs, ws_base=None, workdir=None, proof=False):
         if ref.returncode == 1 and not ref.stderr:
             reason = f"no branch {job.branch} in {clone}"
             try:
-                empty = handoff.empty_handoff(clone, clean=True, reason=reason)
+                empty = handoff.empty_handoff(clone, reason)
             except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
                 job.unresolved.append(f"could not check local commits in {clone}: {exc}")
                 continue
@@ -388,7 +388,7 @@ def check_handoffs(jobs, ws_base=None, workdir=None, proof=False):
             continue
         try:
             info = handoff.prepare_bundle(clone, job.branch, workdir / f"{job.name}.bundle", fetch=False)
-        except handoff.HandoffError as exc:
+        except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
             job.unresolved.append(f"bundle of {clone}: {exc}")
             continue
         if info["state"] == "none":

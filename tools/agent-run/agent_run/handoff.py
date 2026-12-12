@@ -116,17 +116,21 @@ def scan_objects(clone, head, base):
     return findings
 
 
-def empty_handoff(clone, clean, reason):
-    """Release a clone only after accounting for HEAD and all local branch tips."""
-    walk = git("rev-list", "-1", "HEAD", "--branches", "--not", "--remotes", "--", cwd=clone)
+def empty_handoff(clone, reason):
+    """Release a clone only after accounting for HEAD, all local branch tips and the working tree."""
+    walk = git("--no-replace-objects", "rev-list", "-1", "HEAD", "--branches", "--not", "--remotes",
+               "--", cwd=clone)
     commit = walk.stdout.strip()
     if commit:
         return dict(state="blocked", clone=str(clone), reason=f"local commit {commit} in {clone}")
     if walk.stderr:
         # Git can skip a broken ref with a warning and still exit successfully.
         raise HandoffError(f"could not verify all refs in {clone}")
-    if not clean:
+    status = git("status", "--porcelain", "--untracked-files=all", cwd=clone)
+    if status.stdout.strip():
         return dict(state="blocked", clone=str(clone), reason=f"uncommitted changes in {clone}")
+    if status.stderr:  # e.g. a directory git could not open: its files are missing from the listing
+        raise HandoffError(f"could not read the whole working tree of {clone}")
     return dict(state="none", reason=reason)
 
 
@@ -136,7 +140,7 @@ def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True):
     clean = not git("status", "--porcelain", "--untracked-files=all", cwd=clone).stdout.strip()
     branch_ref = git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=clone, check=False)
     if branch_ref.returncode == 1 and not branch_ref.stderr:
-        return empty_handoff(clone, clean, f"no branch {branch}, nothing committed")
+        return empty_handoff(clone, f"no branch {branch}, nothing committed")
     if branch_ref.returncode:
         raise HandoffError(f"could not read branch {branch} in {clone}")
     if fetch:
@@ -148,7 +152,7 @@ def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True):
     info = {"branch": branch, "base_branch": base_branch, "head": head, "base": base,
             "commits": count, "clean": clean, "clone": str(clone)}
     if count == 0:
-        return {**info, **empty_handoff(clone, clean, "no commits beyond the integration branch")}
+        return {**info, **empty_handoff(clone, "no commits beyond the integration branch")}
     findings = scan_objects(clone, head, base)
     if findings:
         return dict(info, state="blocked", reason="secret check: " + "; ".join(
