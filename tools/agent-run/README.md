@@ -422,8 +422,8 @@ download the bundle (hash and head checked), a fresh clone of the remote at
 run's brief), `codex/<job>.out` (its report plus `## Runner closeout` with HANDOFF/CLONE lines) and,
 last, the `codex/parked.txt` line. It refuses when the job is already parked, merged or dropped,
 or existing files conflict. After an interruption, repeat the same command with the same paths.
-It reuses a clone marked for that verified bundle attempt and workspace, checks its origin, local
-branches and clean checkout, then fills in missing files. The report comes from the bundle's
+It reuses a clone marked for that verified bundle attempt and workspace, checks its origin, local refs
+(branches, stash, tags) and clean checkout, then fills in missing files. The report comes from the bundle's
 attempt. An unmarked clone (including one left by an older version) requires manual inspection.
 Nothing in the work app changes. Dry run by default.
 

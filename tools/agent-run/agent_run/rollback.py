@@ -76,8 +76,9 @@ def identity(steps):
 
 
 def local_refs(clone):
-    return handoff.git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/stash",
-                       cwd=clone).stdout
+    """Every ref that can hold local work (branches, stash, tags, notes); a fetch may move refs/remotes."""
+    refs = handoff.git("for-each-ref", "--format=%(refname) %(objectname)", cwd=clone).stdout
+    return "".join(line for line in refs.splitlines(True) if not line.startswith("refs/remotes/"))
 
 
 def append_row(path, row):

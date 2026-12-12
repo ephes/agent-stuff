@@ -397,6 +397,16 @@ class RollbackTests(ImportBase):
         self.assertTrue(git("stash", "list", cwd=clone))
         self.assertNotIn("impl-r9-demo", (self.coord / "codex/parked.txt").read_text())
 
+    def test_tagged_work_remains_unpublished(self):
+        client, _ = self.stored()
+        clone = self.interrupt(client)
+        before = git("rev-parse", "HEAD", cwd=clone)
+        git("commit", "--allow-empty", "-qm", "local work", cwd=clone)
+        git("tag", "keep", cwd=clone)
+        git("reset", "-q", "--hard", before, cwd=clone)
+        self.assertEqual(1, self.run_cli(client, "impl-r9-demo", apply=True)[0])
+        self.assertNotIn("impl-r9-demo", (self.coord / "codex/parked.txt").read_text())
+
     def test_partial_parked_row_is_undone(self):
         parked = self.tmp / "rows.txt"
         parked.write_text("first\tdemo\tb")
