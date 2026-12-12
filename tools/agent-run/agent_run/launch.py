@@ -147,7 +147,8 @@ def clerk_closing(run, bundle, meta, review, prior):
     ]
     for p in prior or []:
         lines.append(
-            f"- A previous clerk attempt recorded the intent {p.get('sha')} (deploy target"
+            f"- A previous clerk attempt recorded the intent {p.get('sha')} (branch"
+            f" {p.get('branch') or 'unknown'}, deploy target"
             f" {p.get('deploy_target') or 'none'}); it is {'ALREADY' if p.get('pushed') else 'NOT'}"
             " on the remote. If it is there, do not integrate again: check the deploy state,"
             " record `agent-run intent` with the same sha and then `agent-run integrated`.")

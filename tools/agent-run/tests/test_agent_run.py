@@ -1140,15 +1140,17 @@ class DeliverTests(Base):
         self.assertFalse(adir.exists())
         self.assertEqual([], list(adir.parent.glob(".gc-*")))
 
-    def test_prior_intents_ignore_attempts_gc_took_out_of_the_spool(self):
-        rdir = store.state_dir() / "clerk-run"
-        for aid, branch in ((".gc-00000000000000000000000000000001", "staging"),
-                            ("00000000000000000000000000000002", "main")):
-            (rdir / aid).mkdir(parents=True)
-            store.journal_append(rdir / aid / "journal.jsonl",
-                                 {"type": "intent", "sha": "abc", "branch": branch})
-        prior = runner._prior_intents("clerk-run", "current", [{"sha": "abc"}])
-        self.assertEqual([{"sha": "abc", "branch": "main"}], prior)
+    def test_prior_intents_read_only_the_matching_attempt_journal(self):
+        old, matching = "1" * 32, "2" * 32
+        sha = "a" * 40
+        for aid, branch in ((old, "staging"), (matching, "main")):
+            adir = store.attempt_dir("clerk-run", aid)
+            store.journal_append(adir / "journal.jsonl", {"type": "intent", "sha": sha,
+                                 "deploy_target": "site", "branch": branch})
+        intent = {"sha": sha, "deploy_target": "site"}
+        prior = runner._prior_intents("clerk-run", "current", [
+            {"attempt_id": aid, "intent": intent} for aid in (matching, "3" * 32)])
+        self.assertEqual([dict(intent, branch="main"), intent], prior)
 
     def test_gc_reports_an_attempt_it_could_not_delete(self):
         adir = self._fake_attempt("stuck", "ended")
@@ -1484,7 +1486,7 @@ class ClerkTests(Base):
         head = git("rev-parse", "main", cwd=bare)
         self.st.add_run(name="merge-job1", kind="clerk", parent="job1", repo="ephes/demo",
                         integrates=True, brief="FAKE: touch $HOME/clerk-ran\n",
-                        intents=[{"sha": head, "deploy_target": ""}])
+                        intents=[{"attempt_id": "1" * 32, "intent": {"sha": head, "deploy_target": ""}}])
         self.st.runs["job1"]["handoff_state"] = "integrating"
         self.st.runs["job1"]["handoff_clerk"] = "merge-job1"
         r = self.agent_run("merge-job1")
@@ -1493,6 +1495,37 @@ class ClerkTests(Base):
         body = self.st.finish_bodies[-1]
         self.assertEqual(head, body["merge_sha"])
         self.assertFalse(body["model_ran"])
+
+        self.assertIn("branch: unknown", body["report"])
+
+    def test_restart_passes_outstanding_deploy_and_journal_branch_to_clerk(self):
+        self.stored_handoff()
+        head = git("rev-parse", "main", cwd=self.tmp / "remotes/ephes/demo.git")
+        run = "merge-job1"
+        adir = store.attempt_dir(run, "1" * 32)
+        intent = {"sha": head, "deploy_target": "site"}
+        store.journal_append(adir / "journal.jsonl", dict(intent, type="intent", branch="main"))
+        self.st.add_run(name=run, kind="clerk", parent="job1", repo="ephes/demo", integrates=True,
+                        brief="FAKE: true\n", intents=[
+                            {"attempt_id": "2" * 32, "intent": dict(intent, deploy_target="")},
+                            {"attempt_id": adir.name, "intent": intent}])
+        self.agent_run(run)
+        brief, = adir.parent.glob("*/brief.md")
+        self.assertIn(f"{head} (branch main, deploy target site); it is ALREADY", brief.read_text())
+        self.assertTrue(self.st.finish_bodies[-1]["model_ran"])
+
+    def test_restart_with_unreadable_open_intent_keeps_handoff(self):
+        self.stored_handoff()
+        head = git("rev-parse", "main", cwd=self.tmp / "remotes/ephes/demo.git")
+        self.st.add_run(name="merge-job1", kind="clerk", parent="job1", repo="ephes/demo",
+                        integrates=True, intents=[{"attempt_id": "1" * 32, "intent": {"sha": head}}])
+        r = self.agent_run("merge-job1")
+        self.assertEqual(4, r.returncode, r.stderr)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("failed", body["state"])
+        self.assertFalse(body["model_ran"])
+        self.assertIn("earlier integration unclear", body["report"])
+        self.assertEqual("integrating", self.st.runs["job1"]["handoff_state"])
 
     def test_intent_fails_closed_without_app(self):
         adir = store.attempt_dir("m", "2" * 8 + "-0000-4000-8000-" + "2" * 12)
