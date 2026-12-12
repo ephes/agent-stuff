@@ -1492,7 +1492,8 @@ def valid_state(state: object, *, daily_file: bool) -> bool:
             and number(n.get("retry_at", 0)) and isinstance(n.get("logged", False), bool)
             and isinstance(n.get("noted", False), bool) for n in box)
 
-    if "outbox" in state or "harness_problems" in state or "lock_audit" in state:
+    # Older checks stored both duty cursors alongside findings in state.json.
+    if "outbox" in state or ("findings" not in state and ("harness_problems" in state or "lock_audit" in state)):
         return False
     if not all(number(state.get(k, 0)) for k in ("since", "workapp_since", "load_high_since",
                                                 "swap_high_since", "last_check", "last_diag_start")):

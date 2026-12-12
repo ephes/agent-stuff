@@ -1116,6 +1116,16 @@ class DailyTest(unittest.TestCase):
                 for key, value in finding.items():
                     self.assertEqual(value, recovered[key])
 
+    def test_regular_state_retains_cursors_from_before_daily_split(self):
+        directory = self.tmp / "state"
+        directory.mkdir()
+        path = directory / "state.json"
+        legacy = {"harness_problems": {"seen": {"old": T0}}, "lock_audit": {"known": {}}}
+        cw.save_state(path, {"findings": {}, **legacy})
+        self.assertEqual(0, self.run_check())
+        for key, cursor in legacy.items():
+            self.assertEqual(cursor, cw.load_state(path)[key])
+
     def test_invalid_state_stops_before_checks_or_delivery(self):
         directory = self.tmp / "state"
         directory.mkdir()
@@ -1133,7 +1143,7 @@ class DailyTest(unittest.TestCase):
                         checks.assert_not_called()
                         duties.assert_not_called()
                     self.assertIn(str(path), err.getvalue())
-                    self.assertNotIn("private", err.getvalue())
+                    self.assertNotIn("private", err.getvalue().replace(str(path), ""))
                     self.assertEqual(raw, path.read_bytes())
 
     def notes(self):
