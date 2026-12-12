@@ -35,8 +35,8 @@ and source locations must be nonblank strings.
 A misspelled package array (even alongside valid records), a table of the wrong type or an
 incomplete registry record gives
 exit 2 and a file-specific error. The audit sends no packages from that file and continues with
-other inputs. An empty Cargo workspace may contain only its format version. An empty uv workspace
-may contain only its version, optional revision and Python requirement. A valid local-only project completes with exit 0 and zero queryable packages.
+other inputs. Workspaces without members can omit the package array. Cargo can still record unused
+patches, and uv can still record resolver options and environment markers. A valid local-only project completes with exit 0 and zero queryable packages.
 
 ## Offline preview
 

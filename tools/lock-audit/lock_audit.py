@@ -173,10 +173,12 @@ def parse_uv(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if type(data.get("version")) is not int or data["version"] != 1:
         raise AuditError("expected uv lockfile version 1")
-    # uv writes only these header fields for a workspace with no members.
-    if (data.keys() <= {"version", "revision", "requires-python"}
-            and isinstance(data.get("requires-python"), str) and data["requires-python"].strip()
-            and type(data.get("revision", 0)) is int):
+    # An empty workspace may still record resolver options and environment markers.
+    metadata_types = {"version": int, "revision": int, "requires-python": str, "requires-preview-features": list,
+                      "resolution-markers": list, "supported-markers": list, "required-markers": list,
+                      "conflicts": list, "options": dict, "manifest": dict}
+    if (all(type(v) is metadata_types.get(k) for k, v in data.items())
+            and data.get("requires-python", "").strip()):
         return []
     if "package" in data and "distribution" in data:
         raise AuditError("both package and distribution tables are present")
@@ -242,8 +244,9 @@ def parse_cargo(text: str, label: str) -> list[Package]:
     data = tomllib.loads(text)
     if "version" in data and (type(data["version"]) is not int or data["version"] not in (1, 2, 3, 4)):
         raise AuditError("unsupported Cargo lockfile version")
-    if data.keys() == {"version"}:
-        return []  # Cargo workspace with no members
+    metadata_types = {"version": int, "metadata": dict, "patch": dict}
+    if "version" in data and all(type(v) is metadata_types.get(k) for k, v in data.items()):
+        return []  # Cargo workspace with no members, possibly with unused patches
     if "package" in data:
         pkgs = package_tables(data, "package")
     elif isinstance(data.get("root"), dict) and not data["root"].get("dependencies") and data.keys() <= {
