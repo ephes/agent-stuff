@@ -189,6 +189,15 @@ class TrackTests(unittest.TestCase):
         self.assertEqual(stalled, 5400)
         self.assertEqual(state["band_max"], NOW + 3000)
 
+    def test_an_old_future_maximum_is_rebased_without_claiming_progress(self) -> None:
+        state, _ = tg.track(None, "ok", self.fields(), NOW, NOW)
+        state["band_max"] = NOW + 7200  # persisted by an older probe
+        # Even if the clock has since caught up, the maximum was invalid at its poll.
+        state, stalled = tg.track(state, "timeout", {}, NOW + 7190, NOW + 7200)
+        self.assertEqual((state["band_max"], state["progress_epoch"], stalled), (NOW + 7190, NOW, 7200))
+        _, stalled = tg.track(state, "timeout", {}, NOW + 7210, NOW + 7220)
+        self.assertEqual(stalled, 0)
+
     def test_a_backup_that_just_started_counts_from_now(self) -> None:
         state, _ = tg.track(None, "ok", {"running": False}, NOW, NOW)
         state, stalled = tg.track(state, "ok", self.fields(), NOW, NOW + 7200)
@@ -440,6 +449,30 @@ class CycleTests(Base):
                 with mock.patch.object(time, "time", return_value=NOW + offset):
                     self.assertEqual(self.run_check(), 0)
                 self.assertEqual(self.sent()["stalled_seconds"], stalled)
+
+    def test_future_band_fails_the_cross_check_and_later_writes_still_count(self) -> None:
+        self.set_status(RUNNING)
+        for offset, band_offset, valid, maximum, stalled in (
+            (0, -5, True, -5, 0),
+            (10, 90000, False, -5, 10),
+            (20, 19, True, 19, 0),
+            (30, 29, True, 29, 0),
+            (40, 29, True, 29, 10),
+            (50, 350, True, 350, 0),     # server ahead by one probe interval
+            (60, 361, False, 350, 10),
+        ):
+            with self.subTest(offset=offset):
+                (self.tmp / "band").write_text(str(NOW + band_offset))
+                with mock.patch.object(time, "time", return_value=NOW + offset):
+                    self.assertEqual(self.run_check(), 0)
+                report = self.sent()
+                self.assertEqual(report["band_check"], "ok" if valid else "failed")
+                self.assertIs(report["cross_check_ok"], valid)
+                self.assertEqual(report["band_newest_epoch"], NOW + band_offset if valid else None)
+                if not valid:
+                    self.assertIn("future", report["band_detail"])
+                self.assertEqual(report["stalled_seconds"], stalled)
+                self.assertEqual(tg.read_json(self.state / "state.json")["band_max"], NOW + maximum)
 
     def test_a_failed_band_read_fails_the_cross_check_only_while_running(self) -> None:
         (self.tmp / "band.fail").write_text("")

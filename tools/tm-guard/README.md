@@ -72,7 +72,9 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
    (one quoted string: root's shell on fractal is fish; GNU `timeout` sends
    SIGKILL to the whole pipeline's process group on the server after 50 s,
    even when the SSH client is gone). A thinning or
-   deletion phase shows no byte counter but writes bands.
+   deletion phase shows no byte counter but writes bands. A timestamp more than
+   five minutes ahead of the local probe epoch fails the cross-check and is
+   reported as null. The tolerance allows for probe duration and clock skew.
 5. **Progress tracking** (`state.json`): a running backup makes progress
    when the phase, a counter, the percent, `Stopping` or
    `DateOfStateChange` changes, or a band write is newer than the newest one
@@ -82,7 +84,9 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
    a first phase, state-change date or `Stopping` = true counts as
    progress. The stall timer and all baselines reset when a backup starts
    after confirmed idle or when the `tmutil` destination UUID changes. The
-   first band timestamp sets the baseline. The report shows missing numeric
+   first band timestamp sets the baseline. If an older probe stored a
+   maximum more than five minutes ahead of its poll, the next plausible band
+   write sets a fresh baseline and the stall timer keeps counting. The report shows missing numeric
    measurements as null and, with a readable status, a missing or invalid
    stopping flag as false. Byte and file counts are kept as exact integers
    from zero up to (but excluding) 10¹⁶. Fractional and out-of-range counts
