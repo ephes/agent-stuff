@@ -79,10 +79,10 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
    seen in the current backup generation. For comparison, the probe keeps
    the last observed counters, phase, state-change date and stopping flag
    across gaps. The first observation of a counter only sets its baseline;
-   a first phase, state-change date or `Stopping` counts as progress. The
-   stall timer and all baselines reset when a backup starts after confirmed
-   idle or when the `tmutil` destination UUID changes. The first band
-   timestamp sets the baseline. The report shows missing numeric
+   a first phase, state-change date or `Stopping` = true counts as
+   progress. The stall timer and all baselines reset when a backup starts
+   after confirmed idle or when the `tmutil` destination UUID changes. The
+   first band timestamp sets the baseline. The report shows missing numeric
    measurements as null and, with a readable status, a missing or invalid
    stopping flag as false. Byte and file counts are kept as exact integers
    from zero up to (but excluding) 10¹⁶. Fractional and out-of-range counts

@@ -550,7 +550,7 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
     """The new progress state and ``stalled_seconds``.
 
     Progress is a change between observed field values, the first phase,
-    state-change date or ``Stopping`` seen, or a band write newer than the
+    state-change date or ``Stopping`` = true seen, or a band write newer than the
     newest seen for this backup generation. A backup that was not running
     last time starts counting now. While ``tmutil`` does not answer, the
     count carries on from the last known progress (the tmutil rule alerts
