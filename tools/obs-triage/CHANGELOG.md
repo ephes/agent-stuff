@@ -7,6 +7,10 @@
   valid neighbors can still be delivered and acknowledged. A live run with an
   unreadable outbox exits before consuming model quota or daily item slots.
 
+- Daily triage retains launchd start counts across failed or incomplete
+  investigations. A completed investigation advances the window even when
+  its digest is still waiting for delivery.
+
 - A finding whose slug names a credential word (`key`, `token`, `password`, ...)
   or holds a key-shaped piece is no longer dropped as "bad slug": the slug, only
   a local deduplication hint, is replaced by a neutral one (`neutral_slug`: the
