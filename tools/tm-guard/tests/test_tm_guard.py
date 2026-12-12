@@ -421,6 +421,26 @@ class CycleTests(Base):
                 self.assertEqual(report["bytes"], status["Progress"].get("bytes"))
                 self.assertEqual(report["stalled_seconds"], stalled)
 
+    def test_a_first_status_signal_is_progress_but_a_first_counter_is_not(self) -> None:
+        bare = {"Running": 1, "DestinationID": RUNNING["DestinationID"]}
+        for offset, seen, stalled in (
+            (0, {}, 0),
+            (7200, {}, 7200),
+            (10800, {"Progress": {"bytes": 1000}}, 10800),
+            (14400, {"Stopping": False}, 14400),
+            (18000, {"DateOfStateChange": datetime(2026, 11, 20, 15, 0, 0)}, 0),
+            (18300, {"BackupPhase": "Copying"}, 0),
+            (18600, {"Stopping": True}, 0),
+            (18900, {}, 300),
+            (19200, {"BackupPhase": "Copying", "Stopping": True}, 600),
+        ):
+            with self.subTest(offset=offset):
+                self.set_status({**bare, **seen})
+                (self.tmp / "band").write_text(f"{NOW}\n")
+                with mock.patch.object(time, "time", return_value=NOW + offset):
+                    self.assertEqual(self.run_check(), 0)
+                self.assertEqual(self.sent()["stalled_seconds"], stalled)
+
     def test_a_failed_band_read_fails_the_cross_check_only_while_running(self) -> None:
         (self.tmp / "band.fail").write_text("")
         self.assertEqual(self.run_check(), 0)

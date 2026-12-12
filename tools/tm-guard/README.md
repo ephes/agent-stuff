@@ -76,14 +76,17 @@ summary, and every failure). State: `~/.local/state/tm-guard/`.
 5. **Progress tracking** (`state.json`): a running backup makes progress
    when the phase, a counter, the percent, `Stopping` or
    `DateOfStateChange` changes, or a band write is newer than the newest one
-   seen in the current backup generation. For comparison, the probe keeps the last observed counters, phase,
-   state-change date and stopping flag across gaps.
-   The report shows missing numeric measurements as null. With a readable
-   status, it reports a missing or invalid stopping flag as false. The first observation of a
-   counter sets its baseline. The stall timer and all baselines reset when a
-   backup starts after confirmed idle or when the `tmutil` destination UUID
-   changes. The first band timestamp sets the baseline. Byte and file counts are kept as exact integers from zero up to (but
-   excluding) 10¹⁶. Fractional and out-of-range counts are unavailable.
+   seen in the current backup generation. For comparison, the probe keeps
+   the last observed counters, phase, state-change date and stopping flag
+   across gaps. The first observation of a counter only sets its baseline;
+   a first phase, state-change date or `Stopping` counts as progress. The
+   stall timer and all baselines reset when a backup starts after confirmed
+   idle or when the `tmutil` destination UUID changes. The first band
+   timestamp sets the baseline. The report shows missing numeric
+   measurements as null and, with a readable status, a missing or invalid
+   stopping flag as false. Byte and file counts are kept as exact integers
+   from zero up to (but excluding) 10¹⁶. Fractional and out-of-range counts
+   are unavailable.
    `stalled_seconds` is the time since the last progress (0
    when no backup runs; a backup that was not running in the previous cycle
    starts at 0). While `tmutil` does not answer, the count carries on from

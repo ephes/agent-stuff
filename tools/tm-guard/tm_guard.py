@@ -543,12 +543,14 @@ def read_bands() -> tuple[str, str, int | None]:
 # -- progress --------------------------------------------------------------------------------------
 
 FINGERPRINT = ("phase", "percent", "bytes", "files", "total_bytes", "total_files", "state_changed", "stopping")
+STATUS_SIGNALS = ("phase", "state_changed", "stopping")
 
 
 def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, now: int) -> tuple[dict[str, Any], int]:
     """The new progress state and ``stalled_seconds``.
 
-    Progress is a change between observed field values or a band write newer than the
+    Progress is a change between observed field values, the first phase,
+    state-change date or ``Stopping`` seen, or a band write newer than the
     newest seen for this backup generation. A backup that was not running
     last time starts counting now. While ``tmutil`` does not answer, the
     count carries on from the last known progress (the tmutil rule alerts
@@ -583,10 +585,14 @@ def track(previous: Any, tmutil: str, fields: dict[str, Any], band: int | None, 
         if not running_now or not running or not isinstance(fingerprint, list) or len(fingerprint) != len(FINGERPRINT):
             progress_epoch = now
         else:
-            for index, (last, current) in enumerate(zip(fingerprint, new_fingerprint)):
+            for index, (key, last, current) in enumerate(zip(FINGERPRINT, fingerprint, new_fingerprint)):
                 if current in (None, ""):
                     new_fingerprint[index] = last
-                elif last not in (None, "") and current != last:
+                elif last in (None, ""):
+                    # A counter's first value is only its baseline; a first status signal is news.
+                    if key in STATUS_SIGNALS and current is not False:
+                        progress_epoch = now
+                elif current != last:
                     progress_epoch = now
         running, fingerprint = running_now, new_fingerprint
     if band is not None and (seen is None or band > seen):
