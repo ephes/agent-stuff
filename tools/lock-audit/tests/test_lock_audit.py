@@ -243,9 +243,12 @@ class TomlStructureTest(Base):
     def test_empty_workspaces_and_misspelled_tables(self):
         headers = {"Cargo.lock": "version = 4\n",
                    "uv.lock": "version = 1\nrevision = 5\nrequires-python = '>=3.12'\n"}
+        metadata = {"Cargo.lock": ("[[patch.unused]]\nname = 'unused'\nversion = '1.0.0'\n"),
+                    "uv.lock": ('supported-markers = ["sys_platform == \'linux\'"]\n'
+                                '[options]\nresolution-mode = "lowest"\n[manifest.dependency-groups]\ndev = []\n')}
         for filename, header in headers.items():
             path = self.tmp / filename
-            for extra, code in (("", 0), ("[[packag]]\nname = 'demo'\n", 2)):
+            for extra, code in (("", 0), (metadata[filename], 0), ("[[packag]]\nname = 'demo'\n", 2)):
                 path.write_text(header + extra)
                 for flags in ((), ("--preview",)):
                     with self.subTest(filename=filename, extra=extra, flags=flags):
