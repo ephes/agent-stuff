@@ -274,11 +274,18 @@ def _prior_intents(name, current_aid, open_intents):
             raise ValueError(f"missing or invalid deploy target for attempt {aid}")
         item = {"sha": sha, "deploy_target": target}
         journal = store.state_dir() / name / aid / "journal.jsonl"
+        # A retry can correct the branch. Prefer the latest acknowledged proposal;
+        # the server record also survives a crash before the local acknowledgement.
+        proposed = acknowledged = None
         for rec in store.read_journal(journal):
-            if (isinstance(rec, dict) and rec.get("type") == "intent" and rec.get("sha") == sha
-                    and rec.get("deploy_target") == (target or "none") and rec.get("branch")):
-                item["branch"] = rec["branch"]
-                break
+            if not isinstance(rec, dict) or rec.get("sha") != sha:
+                continue
+            if rec.get("type") == "intent":
+                proposed = rec.get("branch") if rec.get("deploy_target") == (target or "none") else None
+            elif rec.get("type") == "intent_accepted" and proposed:
+                acknowledged = proposed
+        if acknowledged or proposed:
+            item["branch"] = acknowledged or proposed
         prior.append(item)
     return prior
 
