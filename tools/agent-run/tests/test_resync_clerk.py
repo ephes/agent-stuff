@@ -67,7 +67,10 @@ class ClerkRestoreTests(unittest.TestCase):
         self.client.finish.assert_called_once_with(self.aid, runner.finish_payload(self.att, self.result))
 
     def test_acknowledgement_of_an_older_runner(self):
-        self.journal(self.proposal, self.proposal, self.old_ack)
+        # A proposal after the acknowledgement was refused: the server keeps one intent per attempt.
+        self.journal(self.proposal, self.proposal, self.old_ack, dict(self.proposal, deploy_target="none"))
+        journal = store.read_journal(self.adir / "journal.jsonl")
+        self.assertEqual({"site"}, {i["deploy_target"] for i in runner.accepted_intents(journal)})
         self.assertEqual(1, ticks.resync(self.client))
         self.client.intent.assert_called_once_with(self.aid, self.sha, "site")
 
@@ -86,8 +89,9 @@ class ClerkRestoreTests(unittest.TestCase):
                         (dict(self.proposal, prior=True), self.ack),
                         (dict(self.proposal, sha="c" * 40), self.ack),
                         (self.proposal, dict(self.ack, deploy_target="other")),
-                        (dict(self.proposal, deploy_target="other"), self.proposal, self.old_ack),
-                        (self.proposal, self.old_ack, dict(self.proposal, deploy_target="other"))]:
+                        (dict(self.proposal, deploy_target="other"), self.ack, self.proposal),
+                        (dict(self.proposal, deploy_target=["site"]), dict(self.ack, deploy_target=["site"])),
+                        (dict(self.proposal, deploy_target="other"), self.proposal, self.old_ack)]:
             with self.subTest(entries=entries), redirect_stderr(io.StringIO()) as log:
                 self.journal(*entries)
                 self.assertEqual(0, ticks.resync(self.client))

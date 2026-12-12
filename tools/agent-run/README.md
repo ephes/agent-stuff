@@ -299,7 +299,9 @@ launch and leaves the handoff open for reconciliation.
 - `deliver` (LaunchAgent every 5 min, both hosts): sends every `result.json` without
   `delivered.json` whose runner is gone (a live runner delivers itself; one deliverer per
   attempt via `<attempt>/.deliver.lock`; bundle upload and fetch proof first, resumable), exactly once (a repeat
-  `finish` is a server replay; a refusal is recorded in `delivered.json` and logged). An attempt
+  `finish` is a server replay; a refusal is recorded in `delivered.json` and logged, except for a
+  clerk merge `resync` is restoring: it stays pending until a later `resync` finds the attempt
+  ended in the app). An attempt
   without result whose runner (pid **and** start time) is gone **and** whose process group is
   empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it

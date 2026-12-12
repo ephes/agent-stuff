@@ -164,29 +164,15 @@ def _restore_clerk_intent(client, adir, att, integration):
         raise ValueError("invalid result SHA")
     if not isinstance(target, str):
         raise ValueError("no deploy target in the result")
-    proposed, accepted = set(), set()  # deploy targets of this SHA
-    unbound = False
-    for entry in store.read_journal(adir / "journal.jsonl"):
-        if not isinstance(entry, dict):
-            raise ValueError("invalid journal entry")
-        kind = entry.get("type")
-        if kind == "intent" and entry.get("sha") == sha:
-            if entry.get("prior"):
-                raise ValueError("the intent refers to an earlier attempt")
-            proposed.add(entry.get("deploy_target"))
-        elif kind == "intent_accepted":
-            # The server keeps one intent per attempt: an acknowledgement of anything else conflicts.
-            if entry.get("sha") != sha or not proposed:
-                raise ValueError("acknowledgement differs from the proposed intent")
-            if "deploy_target" in entry:
-                accepted.add(entry["deploy_target"])
-            else:
-                unbound = True  # older runners did not journal the acknowledged target
-    if unbound and not accepted:
-        if len(proposed) > 1:
-            raise ValueError("the acknowledgement does not name one of several proposed deploy targets")
-        accepted = proposed
-    if accepted != {target}:
+    journal = store.read_journal(adir / "journal.jsonl")
+    if not all(isinstance(entry, dict) for entry in journal):
+        raise ValueError("invalid journal entry")
+    if any(e.get("type") == "intent_accepted" and e.get("sha") != sha for e in journal):
+        raise ValueError("the journal acknowledges another SHA")  # the server keeps one per attempt
+    accepted = accepted_intents(journal)
+    if any(i.get("prior") for i in accepted):
+        raise ValueError("the intent refers to an earlier attempt")
+    if not accepted or any(i.get("deploy_target") != target for i in accepted):
         raise ValueError("no acknowledged intent for the result SHA and deploy target")
     client.intent(aid, sha, target)
 
@@ -339,12 +325,19 @@ def _prior_intents(name, current_aid, open_intents):
 
 
 def accepted_intents(journal):
-    """Intents the work app accepted (an ``intent_accepted`` line follows the ``intent`` line). The
-    acknowledgement names the deploy target; one written by an older runner names only the SHA."""
-    acks = [r for r in journal if r.get("type") == "intent_accepted"]
-    return [r for r in journal if r.get("type") == "intent" and any(
-        a.get("sha") == r.get("sha") and a.get("deploy_target", r.get("deploy_target")) == r.get("deploy_target")
-        for a in acks)]
+    """Intents the work app accepted: proposals an ``intent_accepted`` line follows. The line names the
+    deploy target; one of an older runner does not and counts only if one target was proposed until then."""
+    proposed, accepted = [], []
+    for rec in journal:
+        if rec.get("type") == "intent":
+            proposed.append(rec)
+        elif rec.get("type") == "intent_accepted":
+            same = [p for p in proposed if p.get("sha") == rec.get("sha")]
+            if "deploy_target" in rec:
+                same = [p for p in same if p.get("deploy_target") == rec["deploy_target"]]
+            if all(p.get("deploy_target") == same[0].get("deploy_target") for p in same):
+                accepted += [p for p in same if p not in accepted]
+    return accepted
 
 
 def _clerk_setup(client, run, aid, adir, open_intents):
