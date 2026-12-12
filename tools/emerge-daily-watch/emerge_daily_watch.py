@@ -34,6 +34,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 PROJECT = "it/dd/dev/apps/python/emerge/emerge"
 API_PROJECT = "projects/" + urllib.parse.quote(PROJECT, safe="")
@@ -42,7 +43,10 @@ PROXY = "socks5://127.0.0.1:21443"
 ITEM = "emerge-daily-run"
 AGENT = "emerge-daily-watch"
 HISTORY = 7  # earlier scheduled pipelines compared against
-FINAL_HOUR = 7  # from this local hour on, an unreadable pipeline is reported
+STUDIO = ZoneInfo("Europe/Berlin")
+SCHEDULE_UTC = dt.time(3, 13)
+FINAL_HOUR = 7  # Studio local time
+REQUIRED_JOBS = {"frontend-daily-full-test", "frontend-random-order-test"}
 # "manual": the pipeline waits on a manual job; its frontend jobs are judged as they are.
 FINISHED = {"success", "failed", "canceled", "skipped", "manual"}
 GITLAB_STATUSES = FINISHED | {
@@ -310,8 +314,6 @@ def examine(deps: Deps, pipelines: list[dict], jobs: list[dict]) -> Outcome:
             unparsed.append(name)
         for f in failures:
             merged.setdefault(f.test, Failure(f.test, f.reason, kind=f.kind)).jobs.append(name)
-    if not any(_frontend(j) for j in jobs):
-        unfinished.append("keine Frontend-Jobs in der Pipeline")
     out = Outcome(latest, list(merged.values()), fe_jobs, unparsed, unfinished, be)
     for index, earlier in enumerate(pipelines[1:HISTORY + 1], start=1):
         try:
@@ -486,31 +488,52 @@ def _complete_older_notes(deps: Deps, latest_id: int) -> None:
             print(f"older pipeline {path.stem}: {err or 'note completed'}")
 
 
-def _ready(latest: dict, jobs: list[dict]) -> bool:
-    """Every frontend job in a final state, judged on the jobs themselves.
-
-    The backend jobs keep the pipeline running until about 06:30, the
-    frontend jobs end about 04:50. A finished pipeline without frontend jobs
-    is ready too (reported as not run through).
-    """
-    fe = [j for j in jobs if _frontend(j)]
-    if not fe:
-        return latest.get("status") in FINISHED
-    return all(j.get("status") in FINISHED for j in fe)
+def _missing(deps: Deps, now: dt.datetime, reason: str, dry_run: bool) -> int:
+    print(reason)
+    if now.hour < FINAL_HOUR or dry_run:
+        return 0
+    active = deps.state_dir / "alert-active"
+    if active.exists() and active.read_text() == reason:
+        return 0
+    # Keep an uncertain write recoverable and retry it until acknowledged.
+    _write_atomic(active, "Nachtlauf: ausstehend")
+    err = _upsert(deps, ["--stage", "blocked", "--owner", "claude",
+                         "--blocked-reason", reason, "--next-action",
+                         "GitLab-Zeitplan und Frontend-Testjobs prüfen, dann den Wächter erneut starten"])
+    if err:
+        print(err, file=sys.stderr)
+        return 1
+    _write_atomic(active, reason)
+    return 0
 
 
 def run(deps: Deps, dry_run: bool = False) -> int:
     state = deps.state_dir
     state.mkdir(parents=True, exist_ok=True)
-    now = deps.now()
+    now = deps.now().astimezone(STUDIO)
+    scheduled = dt.datetime.combine(now.date(), SCHEDULE_UTC, dt.timezone.utc)
+    if now < scheduled:
+        print(f"{now:%FT%T} waiting for today's scheduled pipeline")
+        return 0
+    missing_run = f"Nachtlauf vom {scheduled:%F} (03:13 UTC) fehlt"
     try:
         pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
         if not isinstance(pipelines, list):
             raise ReadError("expected a list of scheduled pipelines")
         if not pipelines:
-            raise ReadError("no scheduled pipeline listed")
+            return _missing(deps, now, missing_run, dry_run)
         latest = pipelines[0]
         _check_entry(latest, "latest pipeline", "status", "created_at", "sha")
+        try:
+            created = dt.datetime.fromisoformat(latest["created_at"].replace("Z", "+00:00"))
+            if created.tzinfo is None:
+                raise ValueError
+            created = created.astimezone(dt.timezone.utc)
+        except (ValueError, OverflowError) as exc:
+            raise ReadError("latest pipeline: invalid created_at timestamp") from exc
+        if not scheduled <= created <= now:
+            return _missing(deps, now, missing_run, dry_run)
+        latest["created_at"] = created.isoformat()
         latest["web_url"] = _pipeline_url(latest["id"])
         jobs = _jobs(deps, latest["id"])
         rec_path = _record(state, latest["id"])
@@ -518,12 +541,17 @@ def run(deps: Deps, dry_run: bool = False) -> int:
         handled = isinstance(rec, dict) and bool(rec.get("fields")) and bool(rec.get("line"))
         if not dry_run:
             _complete_older_notes(deps, latest["id"])
-        ready = _ready(latest, jobs)
+        missing = REQUIRED_JOBS.difference(j["name"] for j in jobs)
+        if missing:
+            reason = f"Nachtlauf vom {scheduled:%F}, Pipeline {latest['id']}: Fehlende Jobs: " + ", ".join(sorted(missing))
+            return _missing(deps, now, reason, dry_run)
+        ready = all(j["status"] in FINISHED for j in jobs if _frontend(j))
         signature = frontend_signature(jobs)
         # A record without a signature, or one whose frontend jobs changed
         # state since (a manual job started later, a retry), is stale.
         current = handled and rec.get("fe_sig") == signature
-        if handled and (state / "alert-active").exists() and (current or not ready):
+        active = state / "alert-active"
+        if handled and active.exists() and (current or (not ready and not active.read_text().startswith("Nachtlauf"))):
             # An unreadable alert overwrote this pipeline's outcome: restore it
             # while it is still the best known one (also while a retry runs).
             rec["upserted"] = False
@@ -546,7 +574,12 @@ def run(deps: Deps, dry_run: bool = False) -> int:
         if now.hour >= FINAL_HOUR and not marker.exists() and not dry_run:
             # Before the upsert: should it land but the run stop or time out,
             # a later readable run still restores the outcome.
-            (state / "alert-active").write_text(f"{now:%FT%T}\n")
+            active = state / "alert-active"
+            # A read error cannot resolve an earlier missing-run/job alert.
+            if not active.exists() or not active.read_text().startswith("Nachtlauf"):
+                _write_atomic(active, "unreadable")
+            else:
+                _write_atomic(active, "Nachtlauf: ausstehend")
             err = _upsert(deps, ["--stage", "blocked", "--owner", "claude",
                                  "--blocked-reason",
                                  f"Pipeline nicht lesbar ({now:%F %H:%M}): {str(exc)[:200]}",
@@ -601,5 +634,5 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             print("another run holds the lock", file=sys.stderr)
             return 1
-        deps = Deps(_glab, _work, lambda: dt.datetime.now(), state)
+        deps = Deps(_glab, _work, lambda: dt.datetime.now(STUDIO), state)
         return run(deps, dry_run=a.dry_run)

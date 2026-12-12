@@ -21,6 +21,10 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    (`glab api projects/<id>/pipelines?source=schedule`, with
    `GITLAB_HOST=git.coreso.eu` — outside a checkout glab would ask gitlab.com —
    and `HTTPS_PROXY=socks5://127.0.0.1:21443`).
+   Expect today's 03:13 UTC run (04:13 in Berlin in winter, 05:13 in
+   summer). Before that time the watcher waits. An empty listing or a newest
+   pipeline created outside the interval from the scheduled start to now
+   counts as a missing run. A timestamp without a readable offset is a read error.
 2. Read the newest pipeline's jobs in pages of 100 until a short or empty
    page confirms the list is complete. Use all pages to check frontend job
    states and detect changes since the previous report. If any page cannot
@@ -32,6 +36,12 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    be published count as unreadable. The pipeline link is built from the
    configured GitLab project and the numeric pipeline ID. Extra GitLab
    fields are ignored.
+   Both `frontend-daily-full-test` and `frontend-random-order-test` must
+   appear by name. Until 07:00 Berlin time a missing run or job waits.
+   From 07:00 the watcher blocks the item with the expected date or missing
+   job names. Repeated checks of the same absence leave the item alone.
+   A late pipeline with both jobs resumes normal reporting once its
+   frontend jobs have finished.
    The newest pipeline is judged as soon as all its frontend jobs have finished,
    even while the pipeline still runs: the frontend jobs end about 04:50, the
    backend jobs keep the pipeline running until about 06:30 (CET, measured
@@ -57,7 +67,7 @@ tools/emerge-daily-watch/bin/emerge-daily-watch run --dry-run  # print the repor
    and the totals line. The same test failing in both frontend jobs is one
    entry. A failed frontend job without recognised tests still counts (read
    its log). A frontend job that neither passed nor failed (canceled, skipped,
-   manual), or a pipeline without frontend jobs, is "nicht durchgelaufen",
+   manual), is "nicht durchgelaufen",
    never green.
 4. Read every job page for each of the 7 preceding scheduled pipelines to
    classify a failed test as "neu" or "auch in N früheren". If a job page or

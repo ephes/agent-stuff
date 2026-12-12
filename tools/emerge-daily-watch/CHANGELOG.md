@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Require today’s scheduled pipeline and both nightly frontend tests. From
+  07:00 Berlin time, a missing run or job blocks the item until a late
+  frontend result arrives. Repeated checks deduplicate the alert.
+
 - Malformed pipeline and job entries now follow the usual read-error handling.
   An unreadable current listing raises one alert per day from 07:00 local time.
   An unreadable historical run leaves today's failures visible.

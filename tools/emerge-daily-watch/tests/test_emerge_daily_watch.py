@@ -47,6 +47,7 @@ class Fake:
         self.glab_calls: list[str] = []
         self.work_calls: list[list[str]] = []
         self.work_code = 0
+        self.day = dt.date(2026, 11, 30)
         self.hour = 5
 
     def glab(self, path: str) -> str:
@@ -67,7 +68,7 @@ class Fake:
         return self.work_code, "", "boom" if self.work_code else ""
 
     def deps(self, state: Path) -> w.Deps:
-        return w.Deps(self.glab, self.work, lambda: dt.datetime(2026, 11, 30, self.hour, 0), state)
+        return w.Deps(self.glab, self.work, lambda: dt.datetime.combine(self.day, dt.time(self.hour), w.STUDIO), state)
 
     def upserts(self) -> list[list[str]]:
         return [c for c in self.work_calls if c[0] == "upsert"]
@@ -131,6 +132,70 @@ class Run(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_only_the_scheduled_run_can_recover_a_missing_night(self):
+        listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        for day in (dt.date(2026, 6, 15), dt.date(2026, 12, 15)):
+            with self.subTest(day=day):
+                state = self.state / day.isoformat()
+                for old in ([], [pipeline(2, "success", str(day - dt.timedelta(days=1)))]):
+                    fake = Fake({listing: old})
+                    fake.day = day
+                    deps = fake.deps(state)
+                    fake.hour = 6
+                    self.assertEqual(w.run(deps), 0)
+                    self.assertEqual(fake.work_calls, [])
+                    fake.hour = 7
+                    self.assertEqual(w.run(deps), 0)
+                    self.assertEqual(fake.glab_calls, [listing, listing])
+                    if not old:
+                        [alert] = fake.upserts()
+                        self.assertIn(str(day), arg(alert, "--blocked-reason"))
+                        self.assertEqual(arg(alert, "--stage"), "blocked")
+                    else:
+                        self.assertEqual(fake.work_calls, [])
+                latest = pipeline(3, "running", str(day))
+                fake.responses[listing] = [latest]
+                latest["created_at"] = f"{day}T03:12:59Z"
+                self.assertEqual(w.run(deps), 0)
+                self.assertEqual(fake.work_calls, [])
+                latest["created_at"] = f"{day}T05:13:04+02:00"
+                fake.responses[path] = self._jobs("success", "success")
+                fake.responses[path].append({"id": 40, "name": "backend", "status": "running"})
+                for _ in range(2):
+                    self.assertEqual(w.run(deps), 0)
+                self.assertEqual([arg(up, "--stage") for up in fake.upserts()], ["installed"])
+                self.assertEqual(len(fake.notes()), 1)
+
+    def test_static_only_then_late_jobs(self):
+        responses = red_responses("running")
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        jobs = responses[path] = [{"id": 34, "name": "frontend-check-static", "status": "success"}]
+        fake = Fake(responses)
+        deps = fake.deps(self.state)
+        self.assertEqual(w.run(deps), 0)
+        self.assertEqual(fake.work_calls, [])
+        fake.hour = 7
+        for _ in range(2):
+            self.assertEqual(w.run(deps), 0)
+        [alert] = fake.upserts()
+        reason = arg(alert, "--blocked-reason")
+        self.assertIn("frontend-daily-full-test", reason)
+        self.assertIn("frontend-random-order-test", reason)
+        jobs.extend(self._jobs("success"))
+        self.assertEqual(w.run(deps), 0)
+        reason = arg(fake.upserts()[-1], "--blocked-reason")
+        self.assertNotIn("frontend-daily-full-test", reason)
+        self.assertIn("frontend-random-order-test", reason)
+        jobs.append({"id": 32, "name": "frontend-random-order-test", "status": "running"})
+        self.assertEqual(w.run(deps), 0)
+        self.assertEqual(len(fake.upserts()), 2)
+        jobs[-1]["status"] = "success"
+        for _ in range(2):
+            self.assertEqual(w.run(deps), 0)
+        self.assertEqual([arg(up, "--stage") for up in fake.upserts()], ["blocked", "blocked", "installed"])
+        self.assertEqual(len(fake.notes()), 1)
+
     def test_exactly_100_jobs_needs_an_empty_second_page(self):
         path = f"{API}/pipelines/3/jobs?per_page=100"
         jobs = full_job_page(300)
@@ -170,8 +235,9 @@ class Run(unittest.TestCase):
         earlier = f"{API}/pipelines/2/jobs?per_page=100"
         responses[current] = full_job_page(300)
         responses[earlier] = full_job_page(150)
-        last_job = {"id": 31, "name": "frontend-last", "status": "running"}
-        responses[current + "&page=2"] = [last_job]
+        last_job = {"id": 39, "name": "frontend-last", "status": "running"}
+        responses[current + "&page=2"] = [last_job, *self._jobs("success", "success")]
+        responses[f"{API}/jobs/39/trace"] = TRACE_RED
         responses[earlier + "&page=2"] = [{"id": 21, "name": "frontend-last", "status": "failed"}]
         fake = Fake(responses)
         self.assertEqual(w.run(fake.deps(self.state)), 0)
@@ -260,6 +326,7 @@ class Run(unittest.TestCase):
         responses = red_responses("running")
         responses[f"{API}/pipelines/3/jobs?per_page=100"] = [
             {"id": 31, "name": "frontend-daily-full-test", "status": "success"},
+            {"id": 32, "name": "frontend-random-order-test", "status": "success"},
             {"id": 36, "name": "backend-daily-full-test 2/4", "status": "running"}]
         fake = Fake(responses)
         w.run(fake.deps(self.state))
@@ -269,6 +336,7 @@ class Run(unittest.TestCase):
         responses = red_responses()
         responses[f"{API}/pipelines/3/jobs?per_page=100"] = [
             {"id": 31, "name": "frontend-daily-full-test", "status": "success"},
+            {"id": 32, "name": "frontend-random-order-test", "status": "success"},
             {"id": 33, "name": "backend-daily-full-test 1/4", "status": "failed"}]
         fake = Fake(responses)
         self.assertEqual(w.run(fake.deps(self.state)), 0)
@@ -281,7 +349,8 @@ class Run(unittest.TestCase):
     def test_a_job_without_recognised_tests_still_blocks(self):
         responses = red_responses()
         responses[f"{API}/pipelines/3/jobs?per_page=100"] = [
-            {"id": 35, "name": "frontend-daily-full-test", "status": "failed"}]
+            {"id": 35, "name": "frontend-daily-full-test", "status": "failed"},
+            {"id": 32, "name": "frontend-random-order-test", "status": "success"}]
         responses[f"{API}/jobs/35/trace"] = "ERROR: Job failed: exit code 137\n"
         fake = Fake(responses)
         w.run(fake.deps(self.state))
@@ -328,7 +397,7 @@ class Run(unittest.TestCase):
         listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
         path = f"{API}/pipelines/3/jobs?per_page=100"
         cases = [(listing, {"items": []}), (listing, [None])]
-        for field, invalid in [("id", True), ("created_at", None), ("status", []),
+        for field, invalid in [("id", True), ("created_at", None), ("created_at", "2026-11-30"), ("status", []),
                                ("sha", "")]:
             cases.append((listing, [pipeline(3) | {field: invalid}]))
         job = {"id": 31, "name": "frontend", "status": "success"}
@@ -486,8 +555,10 @@ class Run(unittest.TestCase):
         listing = f"{API}/pipelines?source=schedule&per_page={w.HISTORY + 1}"
         responses[listing] = [pipeline(4, day="2026-12-01")] + responses[listing]
         responses[f"{API}/pipelines/4/jobs?per_page=100"] = [
-            {"id": 41, "name": "frontend-daily-full-test", "status": "success"}]
+            {"id": 41, "name": "frontend-daily-full-test", "status": "success"},
+            {"id": 32, "name": "frontend-random-order-test", "status": "success"}]
         nextday = Fake(responses)
+        nextday.day = dt.date(2026, 12, 1)
         self.assertEqual(w.run(nextday.deps(self.state)), 0)
         [up] = nextday.upserts()
         self.assertEqual(arg(up, "--stage"), "installed")
@@ -497,7 +568,8 @@ class Run(unittest.TestCase):
     def test_a_manual_pipeline_reports_its_unfinished_frontend_job(self):
         responses = red_responses("manual")
         responses[f"{API}/pipelines/3/jobs?per_page=100"] = [
-            {"id": 31, "name": "frontend-daily-full-test", "status": "manual"}]
+            {"id": 31, "name": "frontend-daily-full-test", "status": "manual"},
+            {"id": 32, "name": "frontend-random-order-test", "status": "success"}]
         fake = Fake(responses)
         w.run(fake.deps(self.state))
         [up] = fake.upserts()
@@ -517,11 +589,13 @@ class Run(unittest.TestCase):
     def test_a_frontend_job_that_changes_state_later_is_judged_again(self):
         responses = red_responses()
         responses[f"{API}/pipelines/3/jobs?per_page=100"] = [
-            {"id": 31, "name": "frontend-daily-full-test", "status": "manual"}]
+            {"id": 31, "name": "frontend-daily-full-test", "status": "manual"},
+            {"id": 32, "name": "frontend-random-order-test", "status": "success"}]
         w.run(Fake(responses).deps(self.state))
         later = red_responses()
         later[f"{API}/pipelines/3/jobs?per_page=100"] = [
-            {"id": 31, "name": "frontend-daily-full-test", "status": "success"}]
+            {"id": 31, "name": "frontend-daily-full-test", "status": "success"},
+            {"id": 32, "name": "frontend-random-order-test", "status": "success"}]
         fake = Fake(later)
         self.assertEqual(w.run(fake.deps(self.state)), 0)
         [up] = fake.upserts()
@@ -559,13 +633,13 @@ class Run(unittest.TestCase):
 
     def test_a_stale_outcomes_unsent_note_never_holds_up_the_current_outcome(self):
         first = red_responses()
-        first[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("manual")
+        first[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("manual", "success")
         fake = Fake(first)
         codes = iter([0, 1])
         fake.work = lambda args: (fake.work_calls.append(args), next(codes), "", "")[1:]
         w.run(fake.deps(self.state))
         later = red_responses()
-        later[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("success")
+        later[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("success", "success")
         again = Fake(later)
         # Even a notes listing that proves nothing does not block the update.
         again.work = lambda args: (again.work_calls.append(args), 0,
@@ -591,7 +665,7 @@ class Run(unittest.TestCase):
         states = [("manual",), ("success",), ("failed",)]
         for st in states:
             r = red_responses()
-            r[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs(*st)
+            r[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs(*st, "success")
             w.run(Fake(r).deps(self.state))
         self.assertEqual(len(LEDGER_NOTES), 3)
         self.assertEqual(len(set(LEDGER_NOTES)), 3)
@@ -599,7 +673,7 @@ class Run(unittest.TestCase):
 
     def test_a_finished_pipeline_with_a_frontend_retry_running_waits(self):
         r = red_responses("success")
-        r[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("running")
+        r[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("running", "success")
         fake = Fake(r)
         self.assertEqual(w.run(fake.deps(self.state)), 0)
         self.assertEqual(fake.work_calls, [])
@@ -620,7 +694,7 @@ class Run(unittest.TestCase):
         outage.hour = 7
         w.run(outage.deps(self.state))
         r = red_responses()
-        r[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("running")
+        r[f"{API}/pipelines/3/jobs?per_page=100"] = self._jobs("running", "success")
         back = Fake(r)
         back.hour = 9
         self.assertEqual(w.run(back.deps(self.state)), 0)
