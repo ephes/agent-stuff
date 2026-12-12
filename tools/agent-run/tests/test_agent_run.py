@@ -1504,7 +1504,11 @@ class ClerkTests(Base):
         run = "merge-job1"
         adir = store.attempt_dir(run, "1" * 32)
         intent = {"sha": head, "deploy_target": "site"}
-        store.journal_append(adir / "journal.jsonl", dict(intent, type="intent", branch="main"))
+        journal = adir / "journal.jsonl"
+        store.journal_append(journal, dict(intent, type="intent", branch="master"))
+        store.journal_append(journal, dict(intent, type="intent", branch="main"))
+        store.journal_append(journal, {"type": "intent_accepted", "sha": head})
+        store.journal_append(journal, dict(intent, type="intent", branch="unacknowledged"))
         self.st.add_run(name=run, kind="clerk", parent="job1", repo="ephes/demo", integrates=True,
                         brief="FAKE: true\n", intents=[
                             {"attempt_id": "2" * 32, "intent": dict(intent, deploy_target="")},
