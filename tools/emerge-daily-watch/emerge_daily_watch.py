@@ -488,11 +488,23 @@ def _complete_older_notes(deps: Deps, latest_id: int | None) -> None:
             print(f"older pipeline {path.stem}: {err or 'note completed'}")
 
 
-def _missing(deps: Deps, now: dt.datetime, reason: str, dry_run: bool,
+class DayChanged(Exception):
+    """The evidence belongs to a day that ended while it was being read."""
+
+
+def _decision_time(deps: Deps, day: dt.date) -> dt.datetime:
+    now = deps.now().astimezone(STUDIO)
+    if now.date() != day:
+        raise DayChanged
+    return now
+
+
+def _missing(deps: Deps, day: dt.date, reason: str, dry_run: bool,
              pipeline_id: int | None = None) -> int:
     print(reason)
     if not dry_run:
         _complete_older_notes(deps, pipeline_id)
+    now = _decision_time(deps, day)
     if now.hour < FINAL_HOUR or dry_run:
         return 0
     active = deps.state_dir / "alert-active"
@@ -522,14 +534,11 @@ def run(deps: Deps, dry_run: bool = False) -> int:
     try:
         pipelines = _json(deps, f"{API_PROJECT}/pipelines?source=schedule&per_page={HISTORY + 1}")
         # A late run can be created while GitLab is answering the request.
-        now = deps.now().astimezone(STUDIO)
-        if now.date() != scheduled.date():
-            print(f"{now:%FT%T} listing crossed midnight; waiting for the next scheduled run")
-            return 0
+        now = _decision_time(deps, scheduled.date())
         if not isinstance(pipelines, list):
             raise ReadError("expected a list of scheduled pipelines")
         if not pipelines:
-            return _missing(deps, now, missing_run, dry_run)
+            return _missing(deps, scheduled.date(), missing_run, dry_run)
         latest = pipelines[0]
         _check_entry(latest, "latest pipeline", "status", "created_at", "sha")
         try:
@@ -540,7 +549,7 @@ def run(deps: Deps, dry_run: bool = False) -> int:
         except (ValueError, OverflowError) as exc:
             raise ReadError("latest pipeline: invalid created_at timestamp") from exc
         if not scheduled <= created <= now:
-            return _missing(deps, now, missing_run, dry_run)
+            return _missing(deps, scheduled.date(), missing_run, dry_run)
         latest["created_at"] = created.isoformat()
         latest["web_url"] = _pipeline_url(latest["id"])
         jobs = _jobs(deps, latest["id"])
@@ -550,7 +559,7 @@ def run(deps: Deps, dry_run: bool = False) -> int:
         missing = REQUIRED_JOBS.difference(j["name"] for j in jobs)
         if missing:
             reason = f"Nachtlauf vom {scheduled:%F}, Pipeline {latest['id']}: Fehlende Jobs: " + ", ".join(sorted(missing))
-            return _missing(deps, now, reason, dry_run, latest["id"])
+            return _missing(deps, scheduled.date(), reason, dry_run, latest["id"])
         if not dry_run:
             _complete_older_notes(deps, latest["id"])
         ready = all(j["status"] in FINISHED for j in jobs if _frontend(j))
@@ -559,6 +568,7 @@ def run(deps: Deps, dry_run: bool = False) -> int:
         # state since (a manual job started later, a retry), is stale.
         current = handled and rec.get("fe_sig") == signature
         active = state / "alert-active"
+        now = _decision_time(deps, scheduled.date())
         if handled and active.exists() and (current or (not ready and not active.read_text().startswith("Nachtlauf"))):
             # An unreadable alert overwrote this pipeline's outcome: restore it
             # while it is still the best known one (also while a retry runs).
@@ -576,6 +586,10 @@ def run(deps: Deps, dry_run: bool = False) -> int:
             print(f"{now:%FT%T} pipeline {latest['id']} handled; {err or 'nothing to do'}")
             return 1 if err else 0
         out = examine(deps, pipelines, jobs)
+        now = _decision_time(deps, scheduled.date())
+    except DayChanged:
+        print("The scheduled day ended during the check; waiting for the next scheduled run")
+        return 0
     except ReadError as exc:
         now = deps.now().astimezone(STUDIO)
         print(f"{now:%FT%T} read failed: {exc}", file=sys.stderr)

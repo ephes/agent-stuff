@@ -185,6 +185,29 @@ class Run(unittest.TestCase):
         self.assertEqual(len(fake.glab_calls), 1)
         self.assertEqual(fake.work_calls, [])
 
+    def test_midnight_during_job_or_trace_reads_discards_the_outcome(self):
+        for path in (f"{API}/pipelines/3/jobs?per_page=100", f"{API}/jobs/31/trace"):
+            with self.subTest(path=path):
+                fake = Fake(red_responses())
+                deps = fake.deps(self.state)
+                before = dt.datetime(2026, 11, 30, 23, 59, 59, tzinfo=w.STUDIO)
+                deps.now = lambda: before + dt.timedelta(seconds=2 if path in fake.glab_calls else 0)
+                self.assertEqual(w.run(deps), 0)
+                self.assertIn(path, fake.glab_calls)
+                self.assertEqual(fake.work_calls, [])
+
+    def test_jobs_returning_at_the_deadline_alert_for_a_missing_job(self):
+        path = f"{API}/pipelines/3/jobs?per_page=100"
+        responses = red_responses()
+        responses[path] = self._jobs("success")
+        fake = Fake(responses)
+        deps = fake.deps(self.state)
+        before = dt.datetime(2026, 11, 30, 6, 59, 59, tzinfo=w.STUDIO)
+        deps.now = lambda: before + dt.timedelta(seconds=2 if path in fake.glab_calls else 0)
+        self.assertEqual(w.run(deps), 0)
+        [alert] = fake.upserts()
+        self.assertIn("frontend-random-order-test", arg(alert, "--blocked-reason"))
+
     def test_listing_that_fails_at_the_deadline_alerts(self):
         fake = Fake({})
         deps = fake.deps(self.state)
