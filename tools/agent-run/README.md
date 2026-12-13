@@ -321,9 +321,10 @@ still stops the pass.
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
   starts up to `AGENT_RUN_SPAWN_MAX` queued runs assigned to this host per tick (default 3),
   even on the host without an active scheduler. Locked runs and runs refused locally in the
-  past 10 minutes are skipped without using a slot. When listing assigned runs finds the work app
-  unreachable (network, timeout, 5xx) it tries once more at once (atlas, 2026-12-04, 08 and 09: a
-  placed run otherwise waited a whole tick).
+  past 10 minutes are skipped without using a slot. If a network error, timeout, 5xx response or incomplete
+  list prevents the runner from reading assigned runs, `deliver` repeats the lookup once immediately.
+  Each lookup may itself restart once if the list changes. If both lookups fail, assigned runs
+  wait for a later tick.
 - `resync` (only in the restore window: the work app refuses it with 409 unless dispatch is paused,
   see work-ledger `docs/runs-restore.md`): for each local attempt of the last 14 days that the server had started, sends the run
   (the run record of the start answer; the server compares only kind and item of a run it still
@@ -353,17 +354,17 @@ still stops the pass.
 
 `schedule` (LaunchAgent every minute) does nothing unless the flag `scheduler_host` (default
 `studio`) names this host. An expired `scheduler_host` returns scheduling to `studio`.
-Both planning commands read each filtered run list through its final page before acting on that
-list. If the total changes, the row count disagrees, or a run appears twice, the runner discards
-the list and reads it once more from page one. Invalid pages, repeated cursors, or a continuation
-after 200 pages stop the command. A later invocation starts fresh.
-
 Under a local lock it creates `merge-<job>` clerk runs for stored
 handoffs without a clerk (brief from `coordination/templates/clerk.md`), assigns queued
 implement/clerk runs that need the other host (`assign`), and spawns `agent-run <name>` detached
 for at most 3 queued runs per tick that fit here, skipping runs whose start was blocked here in
 the last 10 minutes (blocked runs must not starve the others). Admission, limits (6 implement, 4 clerks, one
 integration per repo) and the quota decision are the server's, in `start`.
+
+Both planning commands read each filtered run list through its final page before acting on that
+list. If the total changes, the row count disagrees, or a run appears twice, the runner discards
+the list and reads it once more from page one. Invalid pages, repeated cursors, or a continuation
+after 200 pages stop the command. A later invocation starts fresh.
 
 `plan-round <scout>` creates one implement run per repo of a finished scout. Use
 `--dry-run` to see which runs it would create. A fenced `bundles` block in the run report
