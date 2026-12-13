@@ -100,7 +100,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     rows = [r for r in rows if str(r.get(k)) == v]
             return self._send(200, {"runs": [dict(r, brief=None) for r in rows],
-                                    "count": len(rows), "next_cursor": None})
+                                    "count": len(rows), "truncated": False, "next_cursor": None})
         if path == "/api/runs" and method == "POST":
             unknown = sorted(set(body) - CREATE_FIELDS)
             if unknown:  # as the server: unknown fields are a validation error

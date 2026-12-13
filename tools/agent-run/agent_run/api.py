@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+MAX_RUN_PAGES = 200
 TIMEOUT = 30
 MAX_BUNDLE = 50 * 1024 * 1024
 
@@ -36,6 +37,10 @@ class ApiError(Exception):
 
 class Unreachable(Exception):
     """No usable answer (network, timeout, 5xx): the call may be retried with the same payload."""
+
+
+class _RunListChanged(Unreachable):
+    """Page counts or run identities no longer describe one complete result."""
 
 
 class DownloadInterrupted(Unreachable):
@@ -148,16 +153,49 @@ class Client:
         return resp.get("run", resp)
 
     def list_runs(self, **filters):
-        query = urllib.parse.urlencode({k: v for k, v in filters.items() if v is not None})
-        out, cursor = [], None
-        for _ in range(200):
-            q = query + (f"&cursor={urllib.parse.quote(cursor)}" if cursor else "")
-            page = self.call("GET", f"/api/runs?{q}")
-            out.extend(page.get("runs", []))
+        query = {k: v for k, v in filters.items() if v is not None}
+        try:
+            return self._run_pages(query)
+        except _RunListChanged:
+            return self._run_pages(query)
+
+    def _run_pages(self, filters):
+        query = dict(filters)
+        rows, names, cursors = [], set(), set()
+        total = None
+        for _ in range(MAX_RUN_PAGES):
+            page = self.call("GET", "/api/runs?" + urllib.parse.urlencode(query))
+            if not isinstance(page, dict) or not isinstance(page.get("runs"), list):
+                raise Unreachable("invalid runs page")
+            batch, count, truncated = page["runs"], page.get("count"), page.get("truncated")
+            if type(count) is not int or count < 0 or type(truncated) is not bool:
+                raise Unreachable("invalid runs page count or truncation flag")
             cursor = page.get("next_cursor")
-            if not cursor:
-                break
-        return out
+            if truncated:
+                if not batch or not isinstance(cursor, str) or not cursor:
+                    raise Unreachable("truncated runs page without rows or continuation")
+                if cursor in cursors:
+                    raise Unreachable("repeated runs cursor")
+                cursors.add(cursor)
+                query["cursor"] = cursor
+            elif "next_cursor" not in page or cursor is not None:
+                raise Unreachable("invalid final runs cursor")
+
+            if total is not None and count != total:
+                raise _RunListChanged("runs count changed during pagination")
+            total = count
+            for row in batch:
+                if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
+                    raise Unreachable("invalid run in list")
+                if row["name"] in names:
+                    raise _RunListChanged("duplicate run during pagination")
+                names.add(row["name"])
+            rows.extend(batch)
+            if (truncated and len(rows) >= count) or (not truncated and len(rows) != count):
+                raise _RunListChanged("runs count does not match pagination")
+            if not truncated:
+                return rows
+        raise Unreachable("runs page limit reached")
 
     def create_run(self, payload):
         resp = self.call("POST", "/api/runs", payload)

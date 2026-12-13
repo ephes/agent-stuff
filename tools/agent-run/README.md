@@ -353,6 +353,11 @@ still stops the pass.
 
 `schedule` (LaunchAgent every minute) does nothing unless the flag `scheduler_host` (default
 `studio`) names this host. An expired `scheduler_host` returns scheduling to `studio`.
+Both planning commands read each filtered run list through its final page before acting on that
+list. If the total changes, the row count disagrees, or a run appears twice, the runner discards
+the list and reads it once more from page one. Invalid pages, repeated cursors, or a continuation
+after 200 pages stop the command. A later invocation starts fresh.
+
 Under a local lock it creates `merge-<job>` clerk runs for stored
 handoffs without a clerk (brief from `coordination/templates/clerk.md`), assigns queued
 implement/clerk runs that need the other host (`assign`), and spawns `agent-run <name>` detached

@@ -1852,6 +1852,10 @@ class ClerkTests(Base):
         for old in ("clean review round", "last round is clean", "clean last round", "last clean round"):
             self.assertNotIn(old, brief)
 
+def runs_page(rows, count, cursor=None):
+    return {"runs": rows, "count": count, "truncated": cursor is not None, "next_cursor": cursor}
+
+
 class ScheduleTests(Base):
     def test_other_scheduler_host_does_nothing(self):
         self.st.flags = [{"name": "scheduler_host", "value": "atlas", "active": True, "expires_at": None}]
@@ -1926,6 +1930,47 @@ class ScheduleTests(Base):
         self.assertEqual([], again)
         self.assertEqual(4, len(skipped2))
 
+    def test_plan_round_requires_complete_occupancy(self):
+        self.st.add_run(name="scout7", kind="scout", state="finished",
+                        report="```bundles\nbusy\tA\nfree\tB\n```")
+        first = runs_page([{"name": "one", "repo": "ephes/other"}], 2, "c1")
+        last = runs_page([{"name": "two", "repo": "ephes/busy"}], 2)
+        for pages in ([first, first], [dict(first, next_cursor=None)]):
+            with self.subTest(pages=pages), mock.patch.object(
+                self.client, "call", side_effect=[{"run": self.st.runs["scout7"]}, *pages]
+            ) as call, mock.patch.object(self.client, "create_run") as create:
+                with self.assertRaises(api.Unreachable):
+                    schedule.plan_round(self.client, "scout7")
+                create.assert_not_called()
+                self.assertEqual(len(pages) + 1, call.call_count)
+        real_call = self.client.call
+
+        def paged(method, path, payload=None):
+            if path.startswith("/api/runs?kind=implement&state=queued"):
+                return last if "&cursor=c1" in path else first
+            return real_call(method, path, payload)
+
+        with mock.patch.object(self.client, "call", side_effect=paged):
+            created, skipped = schedule.plan_round(self.client, "scout7")
+        self.assertEqual(["impl-r7-free"], created)
+        self.assertEqual(["busy (open implement run or handoff)"], skipped)
+
+    def test_scheduler_acts_only_on_complete_queue(self):
+        first = runs_page([{"name": "one"}], 2, "c1")
+        last = runs_page([{"name": "two"}], 2)
+        empty = runs_page([], 0)
+        prefix = [{"flags": []}, empty, empty]  # flags, stored handoffs, queued clerks
+        with mock.patch.object(ticks, "spawn") as spawn:
+            for pages in ([first, first], [dict(first, next_cursor=None)]):
+                with self.subTest(pages=pages), mock.patch.object(
+                    self.client, "call", side_effect=prefix + pages
+                ), self.assertRaises(api.Unreachable):
+                    schedule.schedule(self.client, host="studio")
+                spawn.assert_not_called()
+            with mock.patch.object(self.client, "call", side_effect=prefix + [first, last]):
+                done = schedule.schedule(self.client, host="studio")
+            self.assertEqual(["one", "two"], done["spawned"])
+
     def test_named_rounds_share_a_repo(self):
         names = ["scout-ak-1211-day", "scout-al-1211-day"]
         for scout, rank in zip(names, ["AK1", "AL1"]):
@@ -1994,6 +2039,30 @@ class ScheduleTests(Base):
 
 
 class ApiTests(unittest.TestCase):
+    def test_list_restarts_on_drift_with_original_filters(self):
+        client = api.Client("https://example.org", "t")
+        first = runs_page([{"name": "old"}], 2, "a+/=")
+        for end in (runs_page([], 1), runs_page([], 2), runs_page([{"name": "old"}], 2)):
+            with self.subTest(end=end), mock.patch.object(
+                client, "call", side_effect=[first, end, runs_page([{"name": "new"}], 1)]
+            ) as call:
+                self.assertEqual([{"name": "new"}], client.list_runs(active=1))
+                self.assertEqual([mock.call("GET", "/api/runs?active=1"),
+                                  mock.call("GET", "/api/runs?active=1&cursor=a%2B%2F%3D"),
+                                  mock.call("GET", "/api/runs?active=1")], call.call_args_list)
+
+    def test_list_refuses_persistent_drift_limit_and_invalid_pages(self):
+        client = api.Client("https://example.org", "t")
+        short = runs_page([], 1)
+        first = runs_page([{"name": "a"}], 3, "c1")
+        for pages, error in (([short, short], "count"), ([first, runs_page([{"name": "b"}], 3, "c2")], "limit"),
+                             ([None], "page"), ([dict(first, count=True)], "count"),
+                             ([dict(first, truncated=1)], "flag"), ([dict(first, runs={})], "page"),
+                             ([dict(first, truncated=False)], "cursor"), ([runs_page([{}], 1)], "run")):
+            with self.subTest(pages=pages), mock.patch.object(client, "call", side_effect=pages), \
+                    mock.patch.object(api, "MAX_RUN_PAGES", 2), self.assertRaisesRegex(api.Unreachable, error):
+                client.list_runs()
+
     def test_partial_download_cleanup(self):
         client = api.Client("https://example.org", "t")
         with tempfile.TemporaryDirectory() as directory:
