@@ -573,7 +573,8 @@ class RunTests(Base):
         self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.3-astra",
                             "effort": "high"}
         argv_file = self.tmp / "argv"
-        self.st.add_run(name="astra", account="codex", model="gpt-6.3-astra", effort="high",
+        # A nonempty admission wins even when the attempt names different settings.
+        self.st.add_run(name="astra", account="codex", model="gpt-6.2-sol", effort="medium",
                         brief="FAKE: true\n")
         result = self.agent_run("astra", FAKE_ARGV_FILE=str(argv_file))
         self.assertEqual(0, result.returncode, result.stderr)

@@ -75,12 +75,12 @@ before the start; 75 lock held or start blocked; 78 local precheck failed.
 
 ### Launch (as `katharina/run.sh` and `codex/run.sh` did)
 
-The work app chooses pool, account, model and effort at `start` (`dispatch`); the runner uses
-exactly that. An empty `dispatch` model or effort is taken from the start answer's `attempt` (the
-run's own `--model`/`--effort`; the reservation behind `dispatch` leaves a worker's effort empty).
-To opt in to Astra for hard work, create the run with `--model gpt-6.3-astra --effort high`.
-For Codex, if both app fields for a setting are empty, the first 15 lines of the brief can
-supply `codex-model: gpt-6.3-astra` or `codex-effort: high` for that setting.
+The work app chooses pool, account, model and effort at `start`. The runner takes each model
+and effort value from `dispatch` first, even if the `attempt` or brief specifies another value.
+It fills gaps from `attempt`. For Codex, if both app fields for a setting are empty, the first
+15 lines of the brief can supply `codex-model: gpt-6.3-astra` or `codex-effort: high`.
+To opt in to Astra for hard work, request `--model gpt-6.3-astra --effort high` when creating
+the run and verify `codex model=gpt-6.3-astra effort=high` in the runner's start log.
 The start log line names what was used, e.g. `claude pool=claude model=claude-opus-5-5
 effort=medium`; `effort=-` means no `--effort` was passed (the provider's default).
 

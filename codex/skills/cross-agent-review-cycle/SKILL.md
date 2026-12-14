@@ -83,9 +83,10 @@ first review verdict) and stay cheap where the work is mechanical.
 - Top tiers (Claude Fable, Astra) are opt-in per run, chosen
   deliberately and recorded, never a resting default. Astra for a Codex
   implementer uses `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
-  or `work run create … --model gpt-6.3-astra --effort high`. If the runner
-  receives no model or effort from the work app, the corresponding brief headers
-  are `codex-model: gpt-6.3-astra` and `codex-effort: high`. Astra never reviews.
+  or requests `--model gpt-6.3-astra --effort high` on `work run create`. The
+  runner uses the work app's admitted values. Verify `codex model=gpt-6.3-astra
+  effort=high` in the start log. The brief headers `codex-model: gpt-6.3-astra`
+  and `codex-effort: high` supply settings omitted by the app. Astra never reviews.
 - OpenAI model floor (owner 2026-11-18): no OpenAI model older than GPT-6.2 in
   any role. The harnesses refuse such ids before anything runs;
   `tools/model-floor` reports any left in active configuration.

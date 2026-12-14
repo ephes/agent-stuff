@@ -88,7 +88,8 @@ Periodic coordinator check (coordinator-start) v1.1.
   brief headers are `codex-model: gpt-6.3-astra` and `codex-effort: high`.
   The rollback copy of `run.sh` needs `gpt-6.3-astra` added to its worker
   allowlist before it can launch those briefs. Its existing `gpt-6.2-astra`
-  opt-in remains available. `feeder.sh` starts jobs from `queue.txt` (up to `MAX`,
+  opt-in remains available and ids below GPT-6.2 are refused. `feeder.sh`
+  starts jobs from `queue.txt` (up to `MAX`,
   quota guard first; stop with `touch stop.flag`); `autoround.sh` refills the
   queue from scout rounds with the merge-backlog brake, one open branch per
   repo and the empty-round stop (`multi-agent-coordination`, **Quota

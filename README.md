@@ -259,7 +259,9 @@ Routine Codex implementation and scout runs use `gpt-6.2-sol` at medium.
 For design or architecture, hard debugging, difficult implementations or
 escalation after repeated Criticals, opt in per job to `gpt-6.3-astra` at high
 (owner 2026-12-14). Use `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
-or set `--model gpt-6.3-astra --effort high` when creating a work-app run.
+or request `--model gpt-6.3-astra --effort high` when creating a work-app run.
+For a work-app run, verify the admitted model and effort in the start log.
+See the [launch reference](tools/agent-run/README.md#launch-as-katharinarunsh-and-codexrunsh-did).
 The worker launcher also accepts `gpt-6.2-astra`. All review paths refuse Astra.
 `codex-review-loop` and `pi-review-loop` refuse every id below 6.2 before
 anything runs. [`tools/model-floor`](tools/model-floor/README.md)
