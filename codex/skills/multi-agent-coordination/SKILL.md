@@ -106,9 +106,9 @@ instead of this section.
 - **Split work** roughly evenly between the Claude and Codex subscriptions.
   Codex workers run `gpt-6.2-sol` at `medium`; their review is the relay above.
 - **OpenAI model floor** (owner 2026-11-18): nothing below GPT-6.2 in any
-  role (`cross-agent-review-cycle`, **Models and effort**). `gpt-6.2-astra`
-  at `high` is a recorded opt-in for hard problems, selected with a
-  `codex-model: gpt-6.2-astra` line in the brief; it never reviews.
+  role (`cross-agent-review-cycle`, **Models and effort**). `gpt-6.3-astra`
+  at `high` is the preferred recorded opt-in for hard problems. Select it with
+  `work run create … --model gpt-6.3-astra --effort high`. Astra never reviews.
 
 ## Campaign setup
 
@@ -118,7 +118,7 @@ campaign's values, because workers see nothing else.
 | Setting | Default | Example: client frontend deep cleanup (owner, 2026-11-11) |
 |---------|---------|-----------------------------------------------------------|
 | Codex worker | `gpt-6.2-sol` at `medium` | effort `high` |
-| Codex model for hard problems | `gpt-6.2-astra` at `high`, opt-in per job, recorded | same |
+| Codex model for hard problems | `gpt-6.3-astra` at `high`, opt-in per job, recorded | same |
 | Claude worker effort | `high` | - |
 | Review of Codex work | `claude-review-loop --model claude-opus-5-5 --effort high`; an agent-run Codex run gets it through `agent-run review` (runner pool `AGENT_RUN_RELAY_CLAUDE_POOL`, default `claude`) | same |
 | Escalation model | `claude-fable-5-2` at `high`, account per `cross-agent-review-cycle` **Hard-case escalation** (default: the second Claude account) | same |
@@ -449,7 +449,7 @@ add-on) and:
 - **Effort**: name the implementer's effort (Claude `high`, Codex `gpt-6.2-sol`
   at `medium`, or the campaign's value). A slice that hits an **Effort
   escalation** trigger (`cross-agent-review-cycle`) is re-dispatched one step
-  up (`max` / `high`; a Codex worker at `high` moves to `gpt-6.2-astra` at
+  up (`max` / `high`; a Codex worker at `high` moves to `gpt-6.3-astra` at
   `high`) with the instruction to treat the design as the finding; record it on
   the item. The coordinator may instead re-dispatch with a changed design and a
   fresh `--slice-id`; the next slice starts at the default again.

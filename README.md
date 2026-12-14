@@ -120,6 +120,8 @@ The synthetic tmux sampler suite runs explicitly with
 `cd codex/skills/tmux-transient-ui-verify && python3.14 -m unittest discover -s tests`.
 It exercises both sampler copies without live panes or prompt sends. The workflow
 is unchanged under the owner’s no-new-Actions policy; run this suite locally.
+The tmux reviewer model guard has its own check with Fish and a fake Codex
+binary (`cd codex/skills/cross-agent-review-cycle && python3.14 -m unittest discover -s tests`).
 
 ## Repo structure
 
@@ -246,18 +248,21 @@ The canonical policy, handoffs and `pi-review-loop` all require Pi
 2026-11-18. A required Pi gate needs Pi's OpenAI Codex subscription login and
 a Pi model catalog that lists `gpt-6.2-sol`; when either is missing the gate
 is blocked, without a model/provider substitution. Codex implementers run
-`gpt-6.2-sol` at medium; `gpt-6.2-astra` is the opt-in choice for hard
-problems.
+`gpt-6.2-sol` at medium for routine worker runs. `gpt-6.3-astra` at high is
+the preferred opt-in for hard implementation work.
 
 ## OpenAI model floor
 
 Owner rule (2026-11-18): no OpenAI model older than GPT-6.2 is used anywhere
-in the agent tooling. Reviews run `gpt-6.2-sol` at high, Codex implementation
-and scouts `gpt-6.2-sol` at medium, and `gpt-6.2-astra` (selected per job with
-`codex exec -m gpt-6.2-astra -c model_reasoning_effort=high`) is reserved for
-hard problems: design and architecture, repeated Criticals after the effort
-step, hard debugging. `codex-review-loop` and `pi-review-loop` refuse every id
-below 6.2 before anything runs. [`tools/model-floor`](tools/model-floor/README.md)
+in the agent tooling. The default Codex reviewer is `gpt-6.2-sol` at high.
+Routine Codex implementation and scout runs use `gpt-6.2-sol` at medium.
+For design or architecture, hard debugging, difficult implementations or
+escalation after repeated Criticals, opt in per job to `gpt-6.3-astra` at high
+(owner 2026-12-14). Use `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
+or set `--model gpt-6.3-astra --effort high` when creating a work-app run.
+The worker launcher also accepts `gpt-6.2-astra`. All review paths refuse Astra.
+`codex-review-loop` and `pi-review-loop` refuse every id below 6.2 before
+anything runs. [`tools/model-floor`](tools/model-floor/README.md)
 fails when such an id appears outside history (`CHANGELOG*`, `docs/archive/`,
 `docs/plans/`, `docs/specs/`, `docs/review-cycle-log.md` and the globs in
 `.model-floor-allow`); its suite runs the check over this repository.

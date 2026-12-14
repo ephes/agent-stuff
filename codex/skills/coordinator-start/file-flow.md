@@ -84,9 +84,11 @@ Periodic coordinator check (coordinator-start) v1.1.
 
 - Codex (ws-work-planning `coordination/codex/`): `run.sh <brief>` runs one
   Codex job from `<brief>.md` plus `COMMON.md` on `gpt-6.2-sol` at `medium`
-  (a `codex-model: gpt-6.2-astra` or `codex-effort: high` line in the brief
-  selects Astra or more effort; anything below GPT-6.2 is refused) and appends
-  a runner closeout to `<brief>.out`; `feeder.sh` starts jobs from `queue.txt` (up to `MAX`,
+  and appends a runner closeout to `<brief>.out`. For hard work the preferred
+  brief headers are `codex-model: gpt-6.3-astra` and `codex-effort: high`.
+  The rollback copy of `run.sh` needs `gpt-6.3-astra` added to its worker
+  allowlist before it can launch those briefs. Its existing `gpt-6.2-astra`
+  opt-in remains available. `feeder.sh` starts jobs from `queue.txt` (up to `MAX`,
   quota guard first; stop with `touch stop.flag`); `autoround.sh` refills the
   queue from scout rounds with the merge-backlog brake, one open branch per
   repo and the empty-round stop (`multi-agent-coordination`, **Quota

@@ -252,6 +252,14 @@ class TestModelFloor(unittest.TestCase):
         self.assertFalse(model.below_floor(model.DEFAULT_MODEL))
         self.assertEqual(model.gpt_version(model.DEFAULT_MODEL), (6, 2))
 
+    def test_astra_is_refused_before_pi_runs(self):
+        for candidate in ("openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.3-astra"):
+            with self.subTest(model=candidate):
+                with mock.patch("pi_review_loop.model.subprocess.run") as run:
+                    with self.assertRaisesRegex(model.PiUnavailable, r"use openai-codex/gpt-6\.2-sol only"):
+                        model.ensure_model_available(candidate)
+                    run.assert_not_called()
+
     def test_every_id_below_the_floor_is_refused_before_pi_runs(self):
         for old in self.PRE_62:
             with self.subTest(model=old):

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The file-flow reference names `gpt-6.3-astra` at high for hard Codex work and records
+  the legacy runner allowlist update needed before using that model after a rollback.
 - A slice parked under the old round rule is re-dispatched with the current review rule in its
   brief (`cross-agent-review-cycle`, **Review Until Diminishing Returns**, owner 2026-12-10),
   no longer with "review until clean".

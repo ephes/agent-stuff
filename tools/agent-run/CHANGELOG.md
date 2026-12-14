@@ -13,6 +13,7 @@
   so it can be retried after repair. In that case `resync` reports the count and exits 1.
 
 - Accept `gpt-6.3-astra` as a Codex worker model next to `gpt-6.2-sol` and `gpt-6.2-astra`.
+  The launch reference shows the work-app opt-in and when brief headers supply the model and effort.
 
 - Restore a merged clerk's confirmed integration intent before redelivering its finish after
   a work-app restore. Insufficient or conflicting journal evidence leaves delivery pending.

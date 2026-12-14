@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `gpt-6.3-astra` at high is the preferred per-run opt-in for hard Codex implementation work
+  (owner 2026-12-14). The coordination skills and launcher docs show how to select it in a
+  work-app run or with brief headers. Regression tests cover worker selection and rejection of
+  both Astra versions by the Codex, Pi and tmux review paths.
 - Decisions carry a brief (owner 2026-12-11: "was sind C, D, E und F?"): an item can have up to five
   decisions, each with context, options with explanation, pros and cons, a recommendation and links,
   answered one by one on its own decision page in the work app. `work-ledger` (**Items**) says how to

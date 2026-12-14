@@ -331,12 +331,6 @@ class TestCliPreflight(unittest.TestCase):
     def tearDown(self):
         self.fx.cleanup()
 
-    def test_another_model_is_refused_before_anything_runs(self):
-        proc, result, run_dir = self.fx.run("clean", "--model", "gpt-6.2-astra")
-        self.assertEqual(proc.returncode, 2)
-        self.assertIn("only gpt-6.2-sol", proc.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.fx.home, "last-argv.json")))
-
     def test_a_model_below_gpt_6_2_is_refused_before_anything_runs(self):
         for old in ("gpt-6.1-sol", "gpt-6-sol"):  # model-floor: allow
             with self.subTest(model=old):
@@ -347,11 +341,14 @@ class TestCliPreflight(unittest.TestCase):
                 self.assertFalse(os.path.exists(
                     os.path.join(self.fx.home, "last-argv.json")))
 
-    def test_gpt_6_2_astra_is_not_a_review_model(self):
-        proc, result, _ = self.fx.run("clean", "--model", "gpt-6.2-astra")
-        self.assertEqual(proc.returncode, 2)
-        self.assertIn("only gpt-6.2-sol", proc.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.fx.home, "last-argv.json")))
+    def test_astra_is_refused_before_anything_runs(self):
+        for model in ("gpt-6.2-astra", "gpt-6.3-astra"):
+            with self.subTest(model=model):
+                proc, result, _ = self.fx.run("clean", "--model", model)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("only gpt-6.2-sol", proc.stderr)
+                self.assertEqual(result["state"], "INVALID")
+                self.assertFalse(os.path.exists(os.path.join(self.fx.home, "last-argv.json")))
 
     def test_an_unlisted_effort_is_refused_before_anything_runs(self):
         proc, result, _ = self.fx.run("clean", "--effort", "low")

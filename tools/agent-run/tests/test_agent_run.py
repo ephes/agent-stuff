@@ -563,9 +563,23 @@ class RunTests(Base):
     def test_codex_model_floor(self):
         with self.assertRaises(launch.LaunchRefused):
             launch.codex_model({"brief": "codex-model: other-model\n"}, {})
-        self.assertEqual(("gpt-6.2-astra", "high"), launch.codex_model(
-            {"brief": "codex-model: gpt-6.2-astra\ncodex-effort: high\n"}, {}))
+        for model in ("gpt-6.2-astra", "gpt-6.3-astra"):
+            with self.subTest(model=model):
+                self.assertEqual((model, "high"), launch.codex_model(
+                    {"brief": f"codex-model: {model}\ncodex-effort: high\n"}, {}))
         self.assertEqual(("gpt-6.3-astra", "medium"), launch.codex_model({}, {"model": "gpt-6.3-astra"}))
+
+    def test_codex_worker_launches_astra_from_dispatch(self):
+        self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.3-astra",
+                            "effort": "high"}
+        argv_file = self.tmp / "argv"
+        self.st.add_run(name="astra", account="codex", model="gpt-6.3-astra", effort="high",
+                        brief="FAKE: true\n")
+        result = self.agent_run("astra", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, result.returncode, result.stderr)
+        argv = argv_file.read_text().splitlines()
+        self.assertEqual("gpt-6.3-astra", argv[argv.index("-m") + 1])
+        self.assertIn("model_reasoning_effort=high", argv)
 
     def test_atlas_token_shim(self):
         home = self.tmp / "home"

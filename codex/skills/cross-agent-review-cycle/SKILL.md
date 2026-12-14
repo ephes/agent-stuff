@@ -74,17 +74,18 @@ first review verdict) and stay cheap where the work is mechanical.
 | Reviewer, first round | `claude-opus-5-5` (Claude) / `gpt-6.2-sol` (Codex, Pi) | never; this is already the primary reviewer |
 | Reviewer, delta rounds | one tier below the primary is allowed | the round verifies a Critical repair, or the cheaper tier's findings cannot be adjudicated |
 | Escalation model | `claude-fable-5-2` at `high`, only on a **Hard-case escalation** trigger | never; last step |
-| Hard-problem implementer (Codex) | `gpt-6.2-astra` at `high`, only for design or architecture work, a component that keeps producing new Criticals after the effort step, or a defect whose cause a real attempt did not find | never; next is **Hard-case escalation** |
+| Hard-problem implementer (Codex) | `gpt-6.3-astra` at `high`, for design or architecture, difficult implementations, a component that keeps producing new Criticals after the effort step, or a defect whose cause a real attempt did not find | never; next is **Hard-case escalation** |
 
 - `REVIEWER_MODEL` is read by this skill. `ORCHESTRATOR_MODEL`,
   `IMPLEMENTER_MODEL`, `REVIEWER_MODEL_DELTA`, `ESCALATION_MODEL` and
   `ESCALATION_CONFIG_DIR` are conventions the driver applies when it builds
   commands; a campaign brief may set them.
-- Top tiers (Claude Fable, `gpt-6.2-astra`) are opt-in per run, chosen
+- Top tiers (Claude Fable, Astra) are opt-in per run, chosen
   deliberately and recorded, never a resting default. Astra for a Codex
-  implementer: `codex exec -m gpt-6.2-astra -c model_reasoning_effort=high`
-  (in the runner: a `codex-model: gpt-6.2-astra` line in the brief). Astra
-  never reviews; both review harnesses pin `gpt-6.2-sol`.
+  implementer uses `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
+  or `work run create … --model gpt-6.3-astra --effort high`. If the runner
+  receives no model or effort from the work app, the corresponding brief headers
+  are `codex-model: gpt-6.3-astra` and `codex-effort: high`. Astra never reviews.
 - OpenAI model floor (owner 2026-11-18): no OpenAI model older than GPT-6.2 in
   any role. The harnesses refuse such ids before anything runs;
   `tools/model-floor` reports any left in active configuration.
@@ -247,7 +248,7 @@ expensive.
 - Step: Claude implementers `high` → `max`; Codex `gpt-6.2-sol` `medium` →
   `high`; a Codex implementer already at `high` whose component still produces
   new Criticals, or whose failure is a design question, moves to
-  `gpt-6.2-astra` at `high`. Re-dispatch or resume with the instruction to find
+  `gpt-6.3-astra` at `high`. Re-dispatch or resume with the instruction to find
   the root cause and treat the design as the finding (replace or simplify the
   mechanism rather than patch, and switch to a simpler design itself if new
   holes appear).
