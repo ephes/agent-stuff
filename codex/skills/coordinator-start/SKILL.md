@@ -80,11 +80,13 @@ handle worker results; scheduled checks fire between turns.
 ## Periodic check prompt (work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v4 (work app).
+Periodic coordinator check (coordinator-start) v5 (work app).
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
 0. Heartbeat: work heartbeat coordinator --note "periodic check" (coord-watchdog reports it after 45 minutes
-   without one; never send it without running this check).
+   without one; never send it without running this check). It also prints "pacing: <pool>: pool behind, N slots
+   free" for each pool where too little work runs: start up to N more workers on that pool from the mandate's
+   next work this check (work usage pacing for the details; work usage recommend still admits each launch).
 1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas. Otherwise read
    ~/.local/state/usage-collect/latest.txt on the host ("stale" = /usage printed no windows, e.g. HTTP 429, and the
    cached reading was sent with its older observed_at, or not sent when no newer) and report by hand from this

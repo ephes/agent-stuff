@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Quota pacing (owner 2026-12-15: end each Claude window near 99 %, never above 100 %): the work app's reserve
+  is 1 point plus a measured unreserved-usage band (work-ledger `docs/quota-aware-dispatch.md`);
+  `multi-agent-coordination` rule 3 says so, and the `coordinator-start` work-app prompt (v5) acts on the
+  `pool behind, N slots free` lines that `work heartbeat coordinator` now prints.
 - `codex-review-loop` records the reviewed checkout in the Codex session transcript
   (`--source-path`, default: the worktree root of `--repo`; agent-run's review relay passes the worker's clone), so
   daybook keeps reviews of excluded project folders out of the session store (ops-meta

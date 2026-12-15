@@ -281,7 +281,7 @@ Codex. Read fresh usage first.
    passed means a new window; `codex-quota-guard` (the hard limit) decides
    right before each start.
 3. Keep only pools whose remaining weekly % minus what running workers will
-   still use minus a ~5 % reserve covers the task (Claude: about 1 % of the
+   still use minus a ~1 % reserve and the measured unreserved usage covers the task (Claude: about 1 % of the
    weekly window per hour per implementation-heavy Opus worker, so ~3 %/h is
    about three workers; workers that mostly wait on reviews cost less, so
    measure before scaling up; Codex:

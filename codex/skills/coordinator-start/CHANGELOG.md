@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Work-app prompt v5: `work heartbeat coordinator` now prints `pacing: <pool>: pool behind, N slots free`
+  for pools that leave worker slots free (work-ledger, 2026-12-15); step 0 tells the coordinator to fill
+  them from the mandate's next work. Replace a stored v4 job.
 - The file-flow reference names `gpt-6.3-astra` at high for hard Codex work and records
   the legacy runner allowlist update needed before using that model after a rollback.
 - A slice parked under the old round rule is re-dispatched with the current review rule in its
