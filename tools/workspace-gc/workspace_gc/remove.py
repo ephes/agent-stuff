@@ -336,17 +336,24 @@ def remove_checkout(co: Checkout, roots: list[str], main_roots: list[str],
             _delete_clone(co.path, expected, bool(unlockable))
             return f"removed clone {co.path}" + _bundled_note(bundled)
     except Refused as exc:
-        if bundled is not None:
-            raise Refused(f"{exc}; bundle kept at {bundled.path}") from exc
-        raise
+        raise Refused(f"{exc}{_kept_note(bundled)}") from exc
     except GitError as exc:
-        raise Refused(str(exc) + _bundled_note(bundled, "; bundle kept at ")) from exc
+        raise Refused(f"{exc}{_kept_note(bundled)}") from exc
     except OSError as exc:
-        raise Refused(f"delete failed: {exc}" + _bundled_note(bundled, "; bundle kept at ")) from exc
+        raise Refused(f"delete failed: {exc}{_kept_note(bundled)}") from exc
 
 
-def _bundled_note(bundled: archive.Bundle | None, prefix: str = "; bundled to ") -> str:
-    return f"{prefix}{bundled.path}" if bundled is not None else ""
+def _bundled_note(bundled: archive.Bundle | None) -> str:
+    return f"; bundled to {bundled.path}" if bundled is not None else ""
+
+
+def _kept_note(bundled: archive.Bundle | None) -> str:
+    """Where the bundle of a refused removal is, said only while it is the
+    verified file."""
+    if bundled is None:
+        return ""
+    unsafe = bundled.still_safe()
+    return f"; {unsafe}" if unsafe else f"; bundle kept at {bundled.path}"
 
 
 def prune(repo: str) -> list[str]:

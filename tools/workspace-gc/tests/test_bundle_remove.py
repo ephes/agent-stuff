@@ -203,6 +203,28 @@ class TestBundleRemove(GitFixture):
         b = archive.write(wt, self.ws, "worktree", head, self.archive)
         self.assertEqual(b.refs, {"HEAD": head, "refs/heads/item\u2028": head})
 
+    def test_nested_symlink_into_the_checkout_refused_in_dry_run_and_apply(self):
+        cl = self.clone(self.url, "ws-cl")
+        self.commit(cl, msg="unpushed")
+        bundles = os.path.join(self.archive, self.day, "bundles")
+        os.makedirs(bundles)
+        os.symlink(os.path.join(cl, ".git"), os.path.join(bundles, "ws-cl"))
+        for args in (("remove",), ("remove", "--apply")):
+            code, out = self.cli(*args, "--bundle", "--archive-dir", self.archive, cl)
+            self.assertEqual(code, 1, out)
+            self.assertIn("lies inside", out)
+        self.assertTrue(os.path.isdir(cl))
+
+    def test_bundle_swapped_for_a_symlink_is_not_safe(self):
+        wt = self.worktree(self.main, "ws-item", "item")
+        head = self.commit(wt, msg="unpushed")
+        b = archive.write(wt, self.ws, "worktree", head, self.archive)
+        self.assertEqual(b.still_safe(), "")
+        moved = os.path.join(wt, "moved.bundle")
+        os.rename(b.path, moved)
+        os.symlink(moved, b.path)
+        self.assertIn("was replaced", b.still_safe())
+
 
 class TestLooseRootFiles(GitFixture):
     def test_loose_files_in_a_root_are_never_touched(self):

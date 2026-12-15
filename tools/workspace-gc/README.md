@@ -266,8 +266,11 @@ would lose to a full git bundle in the local archive:
 
 - path: `~/workspaces-archive/<YYYYMMDD>/bundles/<path below the root>.bundle`
   (`--archive-dir DIR` or `$WORKSPACE_GC_ARCHIVE_DIR` replace
-  `~/workspaces-archive`; a directory inside a root is refused), with a
-  `.refs.txt` next to it (`<ref> <sha>` per line, the checkout path in the
+  `~/workspaces-archive`). A destination that resolves into the checkout, a
+  root or a main root is refused, in the dry run as well, before anything is
+  created; the check compares file identities (device and inode of every
+  ancestor), so a symlink or a case alias cannot get around it. A
+  `.refs.txt` lies next to it (`<ref> <sha>` per line, the checkout path in the
   first line). An existing bundle is never overwritten; another bundle of the
   same path on the same day is `.2.bundle`, `.3.bundle`, ...;
 - content: HEAD, and for a clone every local branch and tag; for a linked
@@ -275,14 +278,20 @@ would lose to a full git bundle in the local archive:
   branches). The bundle has no prerequisites, so it restores without the
   network remote;
 - verified before it is moved into place: `git bundle verify` in a fresh
-  empty repository, a fetch of every bundled ref there (every object is read
-  and connected), and the bundled refs equal the checkout's.
+  empty repository of the same object format, a fetch of every bundled ref
+  there (every object is read and connected), and the bundled refs equal the
+  checkout's. The bundle's directory and every directory above it are synced
+  before the checkout is touched.
 
 Then the usual re-checks of a removal run (network remote, in-use sources,
 ownership, refs unchanged), except that commits on no network branch or tag
 no longer refuse it as long as the checkout's refs are exactly the bundled
-ones. If a re-check refuses, the checkout stays and the bundle stays too (the
-message names it). Without `--bundle` a class B checkout is refused as
+ones (missing remote tips still refuse: containment unknown). Right before the
+deletion, after the last local scan, the refs are compared with the bundle
+once more, and the bundle must still be the verified regular file (same
+inode, no symlink) outside the checkout and the roots. If a re-check refuses,
+the checkout stays and the bundle stays too (the message names it, or says
+that it is no longer the verified file). Without `--bundle` a class B checkout is refused as
 before; the dry run (`remove --bundle <path>`) names the bundle path and
 writes nothing. The scheduled job never bundles: class B stays until an agent
 or the owner decides it can go.

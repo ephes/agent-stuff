@@ -8,7 +8,9 @@
   (`--archive-dir`, `$WORKSPACE_GC_ARCHIVE_DIR`), then removes the checkout
   while its refs are still exactly the bundled ones. Nothing is pushed, an
   existing bundle is never overwritten, and a refused removal keeps the
-  bundle. Class B is now called "removable after bundle" in the report, the
+  bundle. A destination inside the checkout, a root or a main root is refused
+  (by file identity, in the dry run too), and right before the deletion the
+  refs and the bundle file are checked once more. Class B is now called "removable after bundle" in the report, the
   summary line and the work item; the README says never to push archive
   branches (the 2026-12-15 cleanup pushed 592 of them and set off failing CI).
 - Loose files directly in a root (such as `~/workspaces/common-template-brief.md`)

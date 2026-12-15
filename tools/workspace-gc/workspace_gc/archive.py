@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -48,8 +49,8 @@ class Bundle:
         """'' while the bundle is the file that was written and verified and
         still lies outside the checkout and the roots; else why not."""
         try:
-            st = os.stat(self.path)
-            if (st.st_dev, st.st_ino) != self.identity:
+            st = os.lstat(self.path)
+            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != self.identity:
                 return f"bundle {self.path} was replaced"
             check_destination(os.path.dirname(self.path), self.forbidden)
         except (OSError, BundleError) as exc:
@@ -67,6 +68,15 @@ def default_root() -> str:
 
 def bundle_dir(archive_root: str, day: str | None = None) -> str:
     return os.path.join(archive_root, day or time.strftime("%Y%m%d"), "bundles")
+
+
+def bundle_base(archive_root: str, path: str, root: str, day: str | None = None) -> str:
+    """The bundle path of checkout `path` without `.bundle`; the dry run and
+    the write use the same one."""
+    rel = os.path.relpath(path, root)
+    if rel.startswith("..") or os.path.isabs(rel) or rel == ".":
+        raise BundleError(f"{path} is not below {root}")
+    return os.path.join(bundle_dir(archive_root, day), rel)
 
 
 def local_refs(path: str, kind: str) -> dict[str, str]:
@@ -165,16 +175,15 @@ def check_destination(dest_dir: str, forbidden: list[str]) -> None:
             raise BundleError(f"archive directory {dest_dir} lies inside {bad}")
 
 
-def _sync_created(final: str, first_existing: str) -> None:
-    """fsync every directory from the bundle's up to the first one that
-    existed before this write, so no new entry on the way can be lost in a
-    crash."""
-    d = os.path.dirname(final)
-    stop = os.path.abspath(first_existing)
+def _sync_ancestors(final: str) -> None:
+    """fsync the bundle's directory and every directory above it, so no new
+    entry on the way (also one left by an earlier, failed write) can be lost
+    in a crash."""
+    d = os.path.dirname(os.path.abspath(final))
     while True:
         _fsync(d)
-        if d == stop or os.path.dirname(d) == d:
-            break
+        if os.path.dirname(d) == d:
+            return
         d = os.path.dirname(d)
 
 
@@ -193,19 +202,16 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
     directory must not lie inside `path` or any of `forbidden` (the cleanup
     roots), so a symlink in the archive cannot put the bundle where a
     removal deletes it."""
+    base = bundle_base(archive_root, path, root, day)
     rel = os.path.relpath(path, root)
-    if rel.startswith("..") or os.path.isabs(rel) or rel == ".":
-        raise BundleError(f"{path} is not below {root}")
     try:
         refs = local_refs(path, kind)
     except git.GitError as exc:
         raise BundleError(f"cannot read refs: {exc}") from exc
     if refs["HEAD"] != expected_head:
         raise BundleError("HEAD moved since the inventory")
-    base = os.path.join(bundle_dir(archive_root, day), rel)
     forbidden = [path] + list(forbidden or [])
     check_destination(os.path.dirname(base), forbidden)
-    first_existing = _existing_ancestor(os.path.dirname(base))
     try:
         os.makedirs(os.path.dirname(base), exist_ok=True)
     except OSError as exc:
@@ -222,6 +228,8 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
         git.out(["bundle", "create", "-q", tmp, *revs], path, timeout=BUNDLE_TIMEOUT)
         verify(tmp, refs, object_format)
         _fsync(tmp)
+        st = os.lstat(tmp)
+        identity = (st.st_dev, st.st_ino)   # os.link keeps it; checked before deletion
         final = ""
         for n in range(1, MAX_SUFFIX + 1):
             candidate = base + (".bundle" if n == 1 else f".{n}.bundle")
@@ -250,8 +258,11 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
             fh.writelines(f"{name} {obj}\n" for name, obj in refs.items())
             fh.flush()
             os.fsync(fh.fileno())
-        _sync_created(final, first_existing)
+        _sync_ancestors(final)
     except OSError as exc:
         raise BundleError(f"bundle written to {final}, but not its ref list: {exc}") from exc
-    st = os.stat(final)
-    return Bundle(final, refs, (st.st_dev, st.st_ino), forbidden)
+    bundle = Bundle(final, refs, identity, forbidden)
+    unsafe = bundle.still_safe()
+    if unsafe:
+        raise BundleError(unsafe)
+    return bundle

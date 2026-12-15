@@ -495,10 +495,10 @@ def cmd_remove(a, sig, out) -> int:
     desc = f"{rep.short(co.path)} [{co.kind}, class {co.cls}: {inv_mod.CLASS_NAMES[co.cls]}]"
     bundle_to = None
     if co.cls == "B" and a.bundle:
-        bundle_to = os.path.abspath(os.path.expanduser(a.archive_dir or archive.default_root()))
+        bundle_to = os.path.realpath(os.path.expanduser(a.archive_dir or archive.default_root()))
         try:
-            archive.check_destination(archive.bundle_dir(bundle_to),
-                                      [co.path] + roots + _main_roots(a))
+            dest = archive.bundle_base(bundle_to, co.path, co.root)
+            archive.check_destination(os.path.dirname(dest), [co.path] + roots + _main_roots(a))
         except archive.BundleError as exc:
             out.write(f"REFUSED {desc}: {rep.escape(exc)}\n")
             return 1
@@ -514,7 +514,6 @@ def cmd_remove(a, sig, out) -> int:
     if not a.apply:
         verb = "git worktree remove" if co.kind == "worktree" else "guarded delete"
         if bundle_to:
-            dest = os.path.join(archive.bundle_dir(bundle_to), os.path.relpath(co.path, co.root))
             verb = f"a bundle to {rep.short(dest)}.bundle, then {verb}"
         out.write(f"WOULD remove {desc} via {verb}; re-run with --apply\n")
         return 0
