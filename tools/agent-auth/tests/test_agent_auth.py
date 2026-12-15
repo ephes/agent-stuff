@@ -728,6 +728,12 @@ class SetupTest(HappyBase):
         self.assertGreater((self.home / ".config/claude-main/oauth-token").stat().st_mtime, time.time() + 3000)
         self.assertEqual(self.run_cli("receive", "claude-main", "--created", "nan", stdin=TOKEN + "\n")[0], 2)
 
+    def test_fifo_at_the_token_path_does_not_hang(self):
+        path = self.home / ".config/claude-main/oauth-token"
+        path.parent.mkdir(parents=True)
+        os.mkfifo(path, 0o600)
+        self.assertEqual(aa.token_from_file("claude-main"), (None, 0.0))
+
     def test_sync_does_not_hand_on_a_failing_token(self):
         self.setup()
         (self.tmp / "fail").write_text("")

@@ -177,8 +177,10 @@ above 0 and at most 60).
 
 On each host one lock per account (`~/.config/<account>/oauth-token.lock`)
 serializes everything that compares or places that account's token there
-(token file, Happy daemon, vibe daemon, dates file), so two runs at once cannot
-put an older token over a newer one.
+(token file, Happy daemon, the local vibe step; the dates file has a lock of its
+own). Not covered: two `setup`s of the same account started at once from
+different hosts or terminals, whose ssh steps can then interleave on a peer;
+run one `setup` at a time (once a year, by the owner).
 
 ## Owner steps
 

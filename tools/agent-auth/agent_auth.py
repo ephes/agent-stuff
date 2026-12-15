@@ -466,8 +466,26 @@ def cmd_store(args) -> int:
 # ---------------------------------------------------------------- note
 
 
+@contextlib.contextmanager
+def dates_lock():
+    """Read-modify-write of the dates file, shared by both accounts."""
+    path = dates_file()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def note_date(name: str, created: dt.date, fp: str | None = None, days: int | None = None,
               ts: float | None = None) -> None:
+    with dates_lock():
+        _note_date(name, created, fp, days, ts)
+
+
+def _note_date(name: str, created: dt.date, fp: str | None, days: int | None, ts: float | None) -> None:
     data = read_dates()
     entry = {"created": created.isoformat(), "days": token_days() if days is None else days}
     if fp:
@@ -497,10 +515,11 @@ def cmd_note(args) -> int:
     if args.timestamp is not None and not 0 < args.timestamp < 1e11:
         print("agent-auth: --timestamp: seconds since 1970", file=sys.stderr)
         return 2
-    data = read_dates()
     if args.remove:
-        data.pop(args.name, None)
-        write_private(dates_file(), json.dumps(data, indent=1, sort_keys=True) + "\n")
+        with dates_lock():
+            data = read_dates()
+            data.pop(args.name, None)
+            write_private(dates_file(), json.dumps(data, indent=1, sort_keys=True) + "\n")
         print(f"{args.name}: removed")
         return 0
     try:
@@ -953,12 +972,15 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
         if old_winch is not None:
             signal.signal(signal.SIGWINCH, old_winch)
     found = screen.tokens()
-    # What stood on the screen at any time since the token screen began (it may be cleared or cut at
-    # exit): the longest run, when every other run is a part of it.
-    candidates = found | screen.seen
-    if candidates:
-        longest = max(candidates, key=len)
-        found = {longest} if all(longest.startswith(t) for t in candidates) else candidates
+    # One token on the final screen: it, or a longer run seen earlier that it begins (its end was cut).
+    # None there (cleared at exit): the longest run seen, when every other is a part of it. Runs seen
+    # mid-redraw that fit neither are ignored.
+    if len(found) == 1:
+        final = next(iter(found))
+        found = {max((t for t in screen.seen | found if t.startswith(final)), key=len)}
+    elif not found and screen.seen:
+        longest = max(screen.seen, key=len)
+        found = {longest} if all(longest.startswith(t) for t in screen.seen) else set(screen.seen)
     if len(found) == 1:
         return found.pop(), "token read"
     if len(found) > 1:
@@ -982,7 +1004,7 @@ def token_from_file(account: str) -> tuple[str | None, float]:
     """The token and its creation time, both through one descriptor."""
     path = home() / ACCOUNTS[account][0]
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # a FIFO must not hang
     except OSError:
         return None, 0.0
     try:
@@ -1239,12 +1261,13 @@ def cmd_receive(args) -> int:
 def distribute(account: str, token: str, created: float, force: bool, vibe: bool) -> list[dict]:
     """Every place of ``account``'s token; ``force`` (a new token) writes even where it seems current."""
     here = this_host()
-    rows = [put_token_file(account, token, created, force)]
-    if rows[0]["status"] == "missing" and force:  # the new token does not work here: it goes nowhere
-        return rows
-    if rows[0]["status"] in ("ok", "unchanged"):  # the daemons follow the token file
-        happy = put_happy(account, token, created, force)
-        rows += [happy] if happy else []
+    with token_lock(account):  # the token file and this user's Happy daemon as one step
+        rows = [put_token_file(account, token, created, force)]
+        if rows[0]["status"] == "missing" and force:  # the new token does not work here: it goes nowhere
+            return rows
+        if rows[0]["status"] in ("ok", "unchanged"):  # the daemons follow the token file
+            happy = put_happy(account, token, created, force)
+            rows += [happy] if happy else []
     vibe_hosts = []
     state = vibe_state(account, token, created, force) if rows[0]["status"] in ("ok", "unchanged") else "absent"
     if state == "needed":
