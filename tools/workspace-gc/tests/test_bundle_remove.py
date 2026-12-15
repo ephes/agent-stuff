@@ -144,6 +144,43 @@ class TestBundleRemove(GitFixture):
         self.assertTrue(second.path.endswith("/ws-item/proj.2.bundle"))
         self.assertTrue(os.path.isfile(second.path[:-len(".bundle")] + ".refs.txt"))
 
+    def test_refs_changed_during_final_scan_refuse(self):
+        cl = self.clone(self.url, "ws-cl")
+        self.commit(cl, msg="unpushed")
+        co = self.by_path(self.build())[cl]
+        real = rm_mod._recheck_local
+
+        def late_branch(*args, **kw):
+            result = real(*args, **kw)
+            if len(args) > 5 or "unlockable" in kw:   # the final scan before deletion
+                sh("git", "branch", "late", "HEAD~1", cwd=cl)
+            return result
+
+        with mock.patch.object(rm_mod, "_recheck_local", side_effect=late_branch):
+            with self.assertRaisesRegex(rm_mod.Refused, "refs changed since they were bundled"):
+                rm_mod.remove_checkout(co, [self.ws], [self.projects], [],
+                                       bundle_to=self.archive)
+        self.assertTrue(os.path.isdir(cl))
+
+    def test_archive_symlinked_into_the_checkout_is_refused(self):
+        cl = self.clone(self.url, "ws-cl")
+        self.commit(cl, msg="unpushed")
+        co = self.by_path(self.build())[cl]
+        os.makedirs(self.archive)
+        os.symlink(os.path.join(cl, ".git"), os.path.join(self.archive, self.day))
+        with self.assertRaisesRegex(rm_mod.Refused, "resolves inside"):
+            rm_mod.remove_checkout(co, [self.ws], [self.projects], [], bundle_to=self.archive)
+        self.assertTrue(os.path.isdir(cl))
+
+    def test_sha256_repository_and_line_separator_in_a_ref_name(self):
+        repo = os.path.join(self.ws, "ws-sha", "proj")
+        sh("git", "init", "-q", "--object-format=sha256", repo)
+        head = self.commit(repo, msg="one")
+        sh("git", "branch", "a\u2028b", cwd=repo)
+        b = archive.write(repo, self.ws, "clone", head, self.archive)
+        self.assertEqual(b.refs["refs/heads/a\u2028b"], head)
+        self.assertEqual(len(head), 64)
+
 
 class TestLooseRootFiles(GitFixture):
     def test_loose_files_in_a_root_are_never_touched(self):

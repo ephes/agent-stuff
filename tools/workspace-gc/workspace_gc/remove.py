@@ -173,7 +173,11 @@ def _recheck_remote(co: Checkout, path: str, real: str, fresh: Inspector, roots:
                              "integration branch"))
     elif count and bundled is not None:
         # Commits on no remote are fine when every ref that holds them is in
-        # the verified bundle, unchanged.
+        # the verified bundle, unchanged. Missing remote tips would make the
+        # checkout class C (containment unknown): keep it then.
+        if missing:
+            raise Refused(f"{count} commit(s) not on a network remote ({missing} remote tip(s) "
+                          "missing locally, containment unknown)")
         if archive.local_refs(path, co.kind) != bundled.refs:
             raise Refused("refs changed since they were bundled to " + bundled.path)
     elif count:
@@ -295,7 +299,8 @@ def remove_checkout(co: Checkout, roots: list[str], main_roots: list[str],
                 raise Refused(f"re-checks ran out of time ({exc})") from exc
             try:
                 with budget.unbounded():
-                    bundled = archive.write(co.path, co.root, co.kind, co.head, bundle_to)
+                    bundled = archive.write(co.path, co.root, co.kind, co.head, bundle_to,
+                                            forbidden=roots + main_roots)
             except archive.BundleError as exc:
                 raise Refused(f"bundle not written: {exc}") from exc
         try:
@@ -314,6 +319,8 @@ def remove_checkout(co: Checkout, roots: list[str], main_roots: list[str],
                 unlockable: list[str] = []
                 _recheck_local(co, roots, main_roots, keep_patterns, regenerable or [],
                                unlockable)
+                if bundled is not None and archive.local_refs(co.path, co.kind) != bundled.refs:
+                    raise Refused("refs changed since they were bundled to " + bundled.path)
         except budget.StepTimeout as exc:
             raise Refused(f"re-checks ran out of time ({exc})") from exc
         with budget.unbounded():

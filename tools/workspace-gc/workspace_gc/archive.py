@@ -63,7 +63,7 @@ def local_refs(path: str, kind: str) -> dict[str, str]:
     refs = {"HEAD": head}
     if kind == "clone":
         for line in git.out(["for-each-ref", "--format=%(refname) %(objectname)",
-                             "refs/heads", "refs/tags"], path).splitlines():
+                             "refs/heads", "refs/tags"], path).split("\n"):
             name, _, obj = line.partition(" ")
             if name and obj:
                 refs[name] = obj
@@ -77,19 +77,21 @@ def local_refs(path: str, kind: str) -> dict[str, str]:
 def _list_heads(bundle: str, cwd: str) -> dict[str, str]:
     heads = {}
     for line in git.out(["bundle", "list-heads", bundle], cwd,
-                        timeout=BUNDLE_TIMEOUT).splitlines():
+                        timeout=BUNDLE_TIMEOUT).split("\n"):
         obj, _, name = line.partition(" ")
         if obj and name:
             heads[name] = obj
     return heads
 
 
-def verify(bundle: str, expected: dict[str, str]) -> None:
+def verify(bundle: str, expected: dict[str, str], object_format: str = "sha1") -> None:
     """Raise BundleError unless `bundle` restores exactly `expected` on its
-    own: checked in a fresh empty repository, every object read once."""
+    own: checked in a fresh empty repository (same object format as the
+    source), every object read once. Git output is split at LF only: a ref
+    name may contain other line separators."""
     scratch = tempfile.mkdtemp(prefix="workspace-gc-bundle-")
     try:
-        git.out(["init", "-q", "--bare", scratch])
+        git.out(["init", "-q", "--bare", f"--object-format={object_format}", scratch])
         git.out(["bundle", "verify", "-q", bundle], scratch, timeout=BUNDLE_TIMEOUT)
         heads = _list_heads(bundle, scratch)
         if heads != expected:
@@ -98,8 +100,10 @@ def verify(bundle: str, expected: dict[str, str]) -> None:
                  "refs/*:refs/bundle/*"], scratch, timeout=BUNDLE_TIMEOUT)
         got = {}
         for line in git.out(["for-each-ref", "--format=%(refname) %(objectname)"],
-                            scratch).splitlines():
+                            scratch).split("\n"):
             name, _, obj = line.partition(" ")
+            if not name:
+                continue
             got["HEAD" if name == "refs/bundle-head" else "refs/" + name[len("refs/bundle/"):]] = obj
         if got != expected:
             raise BundleError(f"refs restored from the bundle differ: {got} != {expected}")
@@ -107,6 +111,18 @@ def verify(bundle: str, expected: dict[str, str]) -> None:
         raise BundleError(f"bundle verification failed: {exc}") from exc
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _sync_dirs(final: str, archive_root: str) -> None:
+    """fsync every directory from the bundle's up to the archive root's
+    parent, so no newly created entry on the way can be lost in a crash."""
+    d = os.path.dirname(final)
+    stop = os.path.dirname(os.path.abspath(archive_root))
+    while True:
+        _fsync(d)
+        if d == stop or os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
 
 
 def _fsync(path: str) -> None:
@@ -118,9 +134,12 @@ def _fsync(path: str) -> None:
 
 
 def write(path: str, root: str, kind: str, expected_head: str, archive_root: str,
-          day: str | None = None) -> Bundle:
+          day: str | None = None, forbidden: list[str] | None = None) -> Bundle:
     """Bundle the checkout at `path` (below `root`) into the archive and
-    return the verified bundle. Raises BundleError."""
+    return the verified bundle. Raises BundleError. The resolved destination
+    directory must not lie inside `path` or any of `forbidden` (the cleanup
+    roots), so a symlink in the archive cannot put the bundle where a
+    removal deletes it."""
     rel = os.path.relpath(path, root)
     if rel.startswith("..") or os.path.isabs(rel) or rel == ".":
         raise BundleError(f"{path} is not below {root}")
@@ -131,13 +150,25 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
     if refs["HEAD"] != expected_head:
         raise BundleError("HEAD moved since the inventory")
     base = os.path.join(bundle_dir(archive_root, day), rel)
-    os.makedirs(os.path.dirname(base), exist_ok=True)
+    try:
+        os.makedirs(os.path.dirname(base), exist_ok=True)
+    except OSError as exc:
+        raise BundleError(f"cannot create the archive directory: {exc}") from exc
+    dest = os.path.realpath(os.path.dirname(base))
+    for bad in [path] + list(forbidden or []):
+        bad = os.path.realpath(bad)
+        if dest == bad or dest.startswith(bad.rstrip(os.sep) + os.sep):
+            raise BundleError(f"archive directory {dest} resolves inside {bad}")
+    try:
+        object_format = git.out(["rev-parse", "--show-object-format"], path).strip() or "sha1"
+    except git.GitError as exc:
+        raise BundleError(f"cannot read the object format: {exc}") from exc
     tmp = os.path.join(os.path.dirname(base),
                        f".{os.path.basename(base)}.tmp-{os.getpid()}.bundle")
     revs = ["HEAD"] + [name for name in refs if name != "HEAD"]
     try:
         git.out(["bundle", "create", "-q", tmp, *revs], path, timeout=BUNDLE_TIMEOUT)
-        verify(tmp, refs)
+        verify(tmp, refs, object_format)
         _fsync(tmp)
         final = ""
         for n in range(1, MAX_SUFFIX + 1):
@@ -166,7 +197,7 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
             fh.writelines(f"{name} {obj}\n" for name, obj in refs.items())
             fh.flush()
             os.fsync(fh.fileno())
-        _fsync(os.path.dirname(final))
+        _sync_dirs(final, archive_root)
     except OSError as exc:
         raise BundleError(f"bundle written to {final}, but not its ref list: {exc}") from exc
     return Bundle(final, refs)
