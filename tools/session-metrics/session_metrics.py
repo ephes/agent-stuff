@@ -50,7 +50,7 @@ PROBLEM_CLASSES = (
 STALE_REVIEW_RULE = re.compile(r"(?<!nicht )bis sauber(?! dauert)|(?<!not )until (the last round is )?clean"
                                r"|nach zwei runden parken", re.I)
 HAND_BLOCK = re.compile(r"^Arbeitsweise:\s*$", re.M)
-BRIEF_KIND = re.compile(r"^brief-kind:[ \t]*(\S*)[ \t]*$", re.M)  # one line, never the next
+BRIEF_KIND = re.compile(r"^brief-kind:([^\n]*)$", re.M)  # one line, never the next
 KNOWN_KINDS = ("report", "code", "deploy")
 # Where agent-run's own additions to a brief begin (tools/agent-run/agent_run/launch.py): only the
 # coordinator's text before them is judged, the runner's overrides quote old rules on purpose.
@@ -130,12 +130,14 @@ def share(part, whole):
 
 
 def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
-    """Per reviewer model: slices whose first round lies in the window, their rounds, Critical plus
-    Warning per round index, clean first rounds, rounds beyond the third, slices that ended with a
-    Critical or Warning, and the share of round-4+ findings on files already flagged before."""
+    """Per reviewer model of a slice's first round (every figure about the same slices: the ones that
+    model opened, with all their rounds): slices whose first round lies in the window, their rounds,
+    Critical plus Warning per round index, first rounds without either, rounds beyond the third,
+    slices that ended with a Critical or Warning, the share of round-4+ findings on files already
+    flagged before, and how many of those rounds another model reviewed."""
     by_model = defaultdict(lambda: {"slices": 0, "rounds": 0, "cw_by_round": defaultdict(list),
                                     "r1_clean": 0, "rounds_after_3": 0, "ended_with_cw": 0,
-                                    "late_findings": 0, "late_on_flagged_files": 0})
+                                    "late_findings": 0, "late_on_flagged_files": 0, "other_model": 0})
     if not ledger.is_dir():
         return {}
     for path in sorted(ledger.glob("*.jsonl")):
@@ -146,11 +148,13 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
         rounds.sort(key=lambda r: instant(r["at"]))
         if not rounds or instant(rounds[0]["at"]) < since:
             continue
-        by_model[str(rounds[0].get("model") or "unknown")]["slices"] += 1  # by its first reviewer
+        first = str(rounds[0].get("model") or "unknown")
+        m = by_model[first]
+        m["slices"] += 1
         flagged = set()
         for index, r in enumerate(rounds, 1):
-            m = by_model[str(r.get("model") or "unknown")]  # a round counts for its own reviewer
             m["rounds"] += 1
+            m["other_model"] += str(r.get("model") or "unknown") != first
             counts = r.get("counts") if isinstance(r.get("counts"), dict) else {}
             cw = sum(count(counts.get(k)) for k in ("Critical", "Warning"))
             m["cw_by_round"][min(index, 6)].append(cw)
@@ -167,12 +171,13 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
             flagged.update(f.get("path") for f in r.get("findings") or [] if isinstance(f, dict))
         last = rounds[-1].get("counts")
         if isinstance(last, dict) and (count(last.get("Critical")) or count(last.get("Warning"))):
-            by_model[str(rounds[-1].get("model") or "unknown")]["ended_with_cw"] += 1
+            m["ended_with_cw"] += 1
     out = {}
     for model, m in sorted(by_model.items()):
         out[model] = {
             "slices": m["slices"], "rounds": m["rounds"],
-            "rounds_per_slice": round(m["rounds"] / m["slices"], 2) if m["slices"] else None,
+            "rounds_per_slice": round(m["rounds"] / m["slices"], 2),
+            "rounds_by_another_model": m["other_model"],
             "critical_warning_per_round": {("6+" if k == 6 else str(k)): round(sum(v) / len(v), 2)
                                            for k, v in sorted(m["cw_by_round"].items())},
             # zero Critical and Warning; a Suggestion-only first round counts too
@@ -202,6 +207,9 @@ def agent_runs(root: Path, since: float, skipped: Counter) -> dict:
         return {}
     for attempt_json in sorted(root.glob("*/*/attempt.json")):
         adir = attempt_json.parent
+        if adir.is_symlink() or adir.parent.is_symlink():  # an alias would count an attempt twice
+            skipped["symlink"] += 1
+            continue
         text = read_text(attempt_json, skipped, root)
         try:
             attempt = json.loads(text) if text else None
@@ -237,9 +245,10 @@ def agent_runs(root: Path, since: float, skipped: Counter) -> dict:
             briefs["count"] += 1
             briefs["lengths"].append(len(brief))
             head = "\n".join(brief.splitlines()[:15])
-            kind = BRIEF_KIND.search(head)
-            if kind:  # only the known kinds become keys: never brief text
-                briefs["with_brief_kind"][kind.group(1) if kind.group(1) in KNOWN_KINDS else "invalid"] += 1
+            kinds = {m.group(1).strip() for m in BRIEF_KIND.finditer(head)}
+            if kinds:  # as agent-run judges them; only the known kinds become keys, never brief text
+                kind = kinds.pop() if len(kinds) == 1 else "invalid"
+                briefs["with_brief_kind"][kind if kind in KNOWN_KINDS else "invalid"] += 1
             briefs["hand_copied_block"] += bool(HAND_BLOCK.search(brief))
             briefs["stale_review_rule"] += bool(STALE_REVIEW_RULE.search(brief))
     return {

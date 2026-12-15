@@ -15,14 +15,14 @@ section):
 
 | Section | Source | Figures |
 |---|---|---|
-| `reviews` | `~/.cache/review-loop/ledger/*.jsonl` (one file per slice, one line per round) | per reviewer model: slices whose first round lies in the window, rounds, rounds per slice, Critical+Warning per round index (1 to 5, 6+), share of first rounds without Critical or Warning, share of rounds after the third, slices whose last round still had a Critical or Warning, share of round-4+ findings on files flagged before |
-| `agent_run` | `~/.local/state/agent-run/<run>/<attempt>/` (`attempt.json`, `result.json`, `brief.md`, `logs/problems.jsonl`) | attempts started in the window by pool, end states, median minutes per provider, harness problems by class (first matching pattern, the classes of the report) and runs with any, briefs: count, median length of the coordinator's part, `brief-kind` headers, hand-copied `Arbeitsweise:` blocks, stale review rules ("bis sauber", "until clean", "nach zwei Runden parken"; negated mentions do not count) |
+| `reviews` | `~/.cache/review-loop/ledger/*.jsonl` (one file per slice, one line per round) | per reviewer model of a slice's first round (every figure about the slices that model opened, with all their rounds; `rounds_by_another_model` says how many of those another model reviewed): slices whose first round lies in the window, rounds, rounds per slice, Critical+Warning per round index (1 to 5, 6+), share of first rounds without Critical or Warning, share of rounds after the third, slices whose last round still had a Critical or Warning, share of round-4+ findings on files flagged before |
+| `agent_run` | `~/.local/state/agent-run/<run>/<attempt>/` (`attempt.json`, `result.json`, `brief.md`, `logs/problems.jsonl`) | attempts started in the window by pool, end states, median minutes per provider, harness problems by class (first matching pattern, the classes of the report) and runs with any, briefs: count, median length of the coordinator's part, `brief-kind` headers (`invalid` for an unknown value or two different headers, as agent-run refuses them), hand-copied `Arbeitsweise:` blocks, stale review rules ("bis sauber", "until clean", "nach zwei Runden parken"; negated mentions do not count) |
 | `heavy_slot` | `~/.cache/heavy-slot/log/*.jsonl` | admissions, give-ups, admissions older than two hours without an end line, median wait, waits over five minutes, slot hours, commands one run started three times or more |
 
 Only the coordinator's part of a brief is judged: the text agent-run appends (runner note,
 closings, working rules, Codex rules) quotes old rules on purpose. The output holds counts and
-ratios only: no brief, report or command text, no paths. Files over 8 MB, symlinks and unreadable
-files are skipped and counted under `skipped_files`.
+ratios only: no brief, report or command text, no paths. Files over 8 MB, unreadable files, symlinked run or attempt folders and files that resolve outside
+their source are skipped and counted under `skipped_files`.
 
 With `--out-dir` it writes `<day>.json` and `latest.json` (mode 600, atomic). The chezmoi
 LaunchAgent `de.wersdoerfer.session-metrics` runs it every Monday at 07:15 on studio and atlas

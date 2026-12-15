@@ -5,7 +5,8 @@
 - Findings of ops-meta `reviews/session-patterns-20261215.md`:
   - `brief-kind: report|code|deploy` in the first 15 lines of a brief appends the working rules
     from `coordination/rules/brief-*.md` to a Claude brief (proposal 2: hand-copied blocks went
-    stale); an unknown kind refuses the start with exit 2; Codex briefs ignore it.
+    stale); an unknown or empty kind or two different headers refuse the start with exit 2
+    (Claude and Codex); only Claude briefs get the rules appended.
   - `tools/guard-projects/bin` is on every worker's PATH: `check-push-remote` works by name
     (47 harness problems).
   - Codex workers get `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` in the workspace and `PREK_HOME` in the shared,

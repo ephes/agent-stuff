@@ -71,9 +71,12 @@ class ReviewTest(Fixture):
                              "counts": {"Critical": 0, "Warning": "many"}})]
         (self.ledger / "mixed.jsonl").write_text("\n".join(lines) + "\n")
         reviews = self.collect()["reviews"]
-        self.assertEqual((reviews["gpt-6.2-sol"]["slices"], reviews["gpt-6.2-sol"]["rounds"]), (1, 1))
-        self.assertEqual(reviews["claude-opus-5-5"]["rounds"], 1)
-        self.assertEqual(reviews["claude-opus-5-5"]["critical_warning_per_round"], {"2": 0.0})
+        # one population per model: the slices it opened, with all their rounds
+        self.assertEqual(list(reviews), ["gpt-6.2-sol"])
+        sol = reviews["gpt-6.2-sol"]
+        self.assertEqual((sol["slices"], sol["rounds"], sol["rounds_per_slice"]), (1, 2, 2.0))
+        self.assertEqual(sol["rounds_by_another_model"], 1)
+        self.assertEqual(sol["critical_warning_per_round"], {"1": 1.0, "2": 0.0})
 
 
 class AgentRunTest(Fixture):
@@ -100,8 +103,18 @@ class AgentRunTest(Fixture):
     def test_an_empty_header_never_exports_the_next_line(self):
         self.attempt("r1", "a1", "claude", "# r1\nbrief-kind:\nprivate-token\n")
         self.attempt("r2", "a2", "claude", "# r2\nbrief-kind: something-else\n")
+        self.attempt("r3", "a3", "claude", "# r3\nbrief-kind: code now\n")
+        self.attempt("r4", "a4", "claude", "# r4\nbrief-kind: code\nbrief-kind: deploy\n")
+        self.attempt("r5", "a5", "claude", "# r5\nbrief-kind:  deploy \n")
         kinds = self.collect()["agent_run"]["briefs"]["with_brief_kind"]
-        self.assertEqual(kinds, {"invalid": 2})
+        self.assertEqual(kinds, {"invalid": 4, "deploy": 1})
+
+    def test_a_symlinked_run_folder_counts_once(self):
+        self.attempt("r1", "a1", "claude", "# r1\n")
+        (self.runs / "alias").symlink_to(self.runs / "r1")
+        report = self.collect()
+        self.assertEqual(report["agent_run"]["attempts"], 1)
+        self.assertEqual(report["skipped_files"], {"symlink": 1})
 
     def test_unconfirmed_start_and_symlinked_folders_are_left_out(self):
         self.attempt("r1", "a1", "claude", "# r1\n")

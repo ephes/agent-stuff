@@ -103,9 +103,10 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
 - **Working rules by brief kind** (Claude only): a `brief-kind: report|code|deploy` line in the
   first 15 lines of the brief appends `coordination/rules/brief-report.md`, `brief-code.md` or
   `brief-code.md` plus `brief-deploy.md` right after the brief (`__W__` filled with
-  `~/workspaces/ws-<name>`), so coordinators write only the task. Any other value refuses the
-  start (exit 2, nothing runs); no header appends nothing. A Codex brief ignores the header: it
-  gets `rules/codex-common.md`.
+  `~/workspaces/ws-<name>`), so coordinators write only the task. Any other value (also an empty
+  one) or two different headers refuse the start (exit 2, nothing runs), for Claude and Codex
+  alike; no header appends nothing. Only Claude briefs get the rules: a Codex brief gets
+  `rules/codex-common.md`.
 - Every brief (Claude and Codex) ends with a `Clock:` line: the attempt's recorded start
   (`started_at`) in UTC, so the worker can pace long steps (the rules' ~10-hour bound) against
   `date -u`.
