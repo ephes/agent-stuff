@@ -203,8 +203,13 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   else: an alarm ends each of the two processes after 10 seconds of writing its line (SIGALRM; a
   wait that no signal interrupts lasts as long as it lasts, and delays nobody), and the first
   child, which never touches the log, has the same alarm. No alarm runs while the second process
-  waits for the command. All of them stay in the caller's process group. A kill of that group
-  (SIGKILL) ends them with the command, and that run then has no end line. What ends a group
+  waits for the command. The first child and the writer stay in the caller's process group, and
+  a kill of that group (SIGKILL) ends them with the command. The second process leaves the group
+  (a session of its own, `setsid`; since 2026-12-15): such a kill ends the command, and the end
+  line is written all the same (102 of 197 heavy-slot runs of Codex workers from 2026-12-10 to
+  15 had none, because Codex cleans up the process group of a command; Claude workers: 3 of
+  1 317). The signal that ended the command is not in the line: the second process is no parent
+  of the command and the kernel tells it only that the command ended. What ends a group
   politely (SIGINT, SIGTERM, SIGHUP, SIGQUIT: Ctrl-C, a tool's time limit, a closed terminal)
   they let pass, from the first child on, so a run that was cut off has both of its lines; the
   writer is done within its 10 seconds, and the second process goes as soon as the command has
@@ -253,8 +258,8 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   command that ends and leaves children with the lock descriptor keeps the slot longer than
   `held_s` says, and `--status` shows that. `held_s` does not count time the host was asleep.
   `held_h` of a day only knows the runs that have an end line: none for a run whose process
-  group was killed, for one that was admitted by a heavy-slot from before this change, or for
-  one that still runs. And a signal to the group in the first instant of an admission, before
+  group was killed before 2026-12-15 (or where a sandbox refuses `setsid`), for one that was
+  admitted by a heavy-slot from before the end line, or for one that still runs. And a signal to the group in the first instant of an admission, before
   the first child has set the polite signals aside, can still cost both lines.
 
 ## Slot width (2026-12-09)

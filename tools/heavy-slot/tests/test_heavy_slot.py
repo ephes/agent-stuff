@@ -1487,7 +1487,24 @@ class LogTest(Fixture):
     def finish(self, p, timeout=30):
         result = super().finish(p, timeout)
         self.assertTrue(self.settled(p.pid), "the log writer is still running")
+        # The process that waits for the command's end has a session of its own (leave_group): an
+        # empty group does not say that it is done, its end line does.
+        self.wait_for(self.every_admission_ended, 5.0)
         return result
+
+    def every_admission_ended(self):
+        events = []
+        for path in sorted(self.folder.glob("*.jsonl")):
+            if not path.is_file():
+                continue
+            for line in path.read_text(errors="replace").splitlines():
+                # a test may have written lines of its own: count what reads as a record
+                for piece in line.split('{"cmd"')[1:]:
+                    try:
+                        events.append(json.loads('{"cmd"' + piece)["event"])
+                    except (ValueError, KeyError, TypeError):
+                        pass
+        return events.count("end") >= events.count("start")
 
     @staticmethod
     def settled(group, timeout=15.0):
@@ -1700,7 +1717,7 @@ class LogTest(Fixture):
         self.assertEqual([end["pid"] for end in self.ends()], [start["pid"] for start in self.records()])
 
     @macos_log
-    def test_a_kill_of_the_command_alone_is_logged_and_a_kill_of_its_group_ends_the_writer(self):
+    def test_a_kill_of_the_command_alone_or_of_its_whole_group_is_logged(self):
         p = self.start("--", "sleep", "30")
         self.admitted()
         os.kill(p.pid, signal.SIGKILL)
@@ -1711,7 +1728,9 @@ class LogTest(Fixture):
         self.admitted(2)
         os.killpg(p.pid, signal.SIGKILL)
         self.assertEqual(self.finish(p)[0], -signal.SIGKILL)
-        self.assertEqual(self.ends(), [end])  # nobody was left to write that end
+        # the process that waits for the end has a session of its own: the group kill missed it
+        self.assertTrue(self.wait_for(lambda: len(self.ends()) == 2), self.ends())
+        self.assertEqual([e["pid"] for e in self.ends()], [s["pid"] for s in self.records()])
 
     @macos_log
     def test_only_an_admission_gets_an_end_line(self):
@@ -2123,6 +2142,9 @@ class LogTest(Fixture):
                 os.chmod(path, 0o600)
                 p = self.start("--dir", str(pool), "--", "true", AGENT_RUN_NAME="next")
                 self.assertEqual(self.finish(p)[0], 0)
+                # the end line comes from a process outside the group (finish() waits for that only
+                # in the default pool)
+                self.wait_for(lambda: path.read_text().count("\n") >= 2)
                 text = path.read_text()
                 self.assertTrue(text.startswith(cut + "{") and text.count("\n") == 2, text)
                 report = json.loads(self.finish(self.start("--dir", str(pool), "--stats", "--json"))[1])

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The end line survives a kill of the command's whole process group (ops-meta
+  `reviews/session-patterns-20261215.md`, proposal 5: 192 of 1 936 admissions from 2026-12-09 to
+  15 had no end line; since the end line exists, 102 of 197 runs of Codex workers lacked it,
+  because Codex kills the process group of a command it ran, and 3 of 1 317 of Claude workers).
+  The process that waits for the command's end now moves into a session of its own (`setsid`)
+  before it waits, so a group SIGKILL ends the command and that process still writes the end
+  line. If a sandbox refuses `setsid`, it stays in the group as before. The line carries no
+  signal: the waiting process is not the command's parent, and the kernel tells it only that the
+  command ended.
+
 - `--exclusive` no longer empties the pool (owner 2026-12-10, after the first night of the
   admission log, ops-meta `reviews/heavy-tests-20261209.md`: 5.7 of the 8.2 hours that callers
   waited were spent behind two exclusive requests; one of them waited 95 minutes on the Studio for

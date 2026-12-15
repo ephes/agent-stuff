@@ -785,6 +785,17 @@ def detach() -> None:
         os.close(null)
 
 
+def leave_group() -> None:
+    """Move the process that waits for the end of the command into a session of its own, so that a
+    kill of the command's process group (SIGKILL from a tool or a sandbox that cleans up after the
+    command) does not take it along: it still sees the command end and writes the end line, then
+    goes. Not possible (a sandbox refuses it): it stays in the group as before."""
+    try:
+        os.setsid()
+    except OSError:
+        pass
+
+
 def note(directory: Path, event: str, **fields) -> None:
     """Record an admission or a give-up in the admission log (macOS only) without waiting for the log.
 
@@ -806,11 +817,14 @@ def note(directory: Path, event: str, **fields) -> None:
     (one ``stat``), and they write below that directory or not at all.
 
     A log that hangs costs that line and nothing else: an alarm ends the first child, and each of
-    the two processes while it writes, after LOG_WRITER_LIMIT seconds (SIGALRM). All of them stay
-    in the caller's process group. A kill of that group ends them at once. What ends the group
-    politely (GROUP_SIGNALS) they let pass, from the first child on, so a run that is cut off has
-    both of its lines; the writer is done within its time limit, and the other process goes as soon
-    as the command has gone. No process to be had, or no list of the descriptors the first child
+    the two processes while it writes, after LOG_WRITER_LIMIT seconds (SIGALRM). The first child and
+    the writer stay in the caller's process group, and a kill of that group ends them at once. What
+    ends the group politely (GROUP_SIGNALS) they let pass, from the first child on, so a run that is
+    cut off has both of its lines; the writer is done within its time limit. The process that waits
+    for the end leaves the group (``leave_group``): a kill of the whole group (Codex cleans up the
+    group of a command it ran this way; 102 of 197 Codex runs on 2026-12-10 to 15 had no end line)
+    ends the command, and the end line is written all the same. It goes as soon as the command has
+    gone. No process to be had, or no list of the descriptors the first child
     inherited: no line."""
     if sys.platform != "darwin":
         return
@@ -831,6 +845,7 @@ def note(directory: Path, event: str, **fields) -> None:
                 end_after(LOG_WRITER_LIMIT)
                 write_line(directory, pool, day, line)
             elif event == "start" and os.fork() == 0:
+                leave_group()
                 log_end(directory, pool, caller, line, admitted)
     except Exception:  # information only: whatever goes wrong here must not stop the command
         pass
