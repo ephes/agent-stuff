@@ -155,6 +155,18 @@ def _recheck_remote(co: Checkout, path: str, real: str, fresh: Inspector, roots:
         if count != co.unpushed or _refs(path) != co.codex_refs:
             raise Refused("branches, tags or commits on no remote changed since the inventory")
         _recheck_codex(co, path, urls, list(dict.fromkeys(alternates + added)), fresh, count)
+    elif co.merged_superseded:
+        if missing:
+            raise Refused(f"{count} commit(s) not on a network remote ({missing} remote tip(s) "
+                          "missing locally, containment unknown)")
+        if count != co.unpushed or (co.kind == "clone" and _refs(path) != co.merged_refs):
+            raise Refused("branches, tags or commits on no remote changed since the inventory")
+        blocker, merged_on = fresh.merged_facts(path, revs, urls,
+                                                list(dict.fromkeys(alternates + added)))
+        if blocker or not merged_on:
+            raise Refused("no longer merged: "
+                          + (blocker or "a file the local commits change differs on the "
+                             "integration branch"))
     elif count:
         why = f"{missing} remote tip(s) missing locally, containment unknown" if missing \
             else (errors[0] if errors else "")

@@ -63,7 +63,7 @@ followed), it records:
   `[same patch on main; same subject as main 335a535]`. The default branch
   comes from `ls-remote --symref`; its objects come from the checkout or the
   scratch fetch. Hints are information for the owner and never change a
-  class;
+  class (the merged-content rule below does its own check);
 - `objects/info/alternates`: which repositories borrow objects from which.
   Every object store below the roots and the main checkouts (`~/projects`) is
   scanned to depth 6, including bare repositories and clones nested in other
@@ -148,10 +148,39 @@ evaluates the same rules again right before removing.
 
 | Class | Meaning | Examples |
 |---|---|---|
-| A | removable | clean, nothing unique, every commit on the network remote, idle; a closed or merged legacy Codex job clone (below) |
+| A | removable | clean, nothing unique, every commit on the network remote, idle; a branch whose work is merged (below); a closed or merged legacy Codex job clone (below) |
 | B | removable after push | like A, but some commits are on no network branch or tag; they are listed |
 | C | needs owner | dirty, stash, device backups, non-regenerable ignored files, hidden index flags, submodules, grafts, read-only or unreadable parts, no or unreachable network remote, containment unknown, keep-listed, not inspectable |
 | D | keep | in use, referenced by an active work item, work item list incomplete or unreadable, recently active (default 48h, `--min-idle-hours`), owns linked worktrees, objects borrowed by another repository, main checkout |
+
+Merged content. A branch merged by rebase, cherry-pick or squash leaves the
+checkout's own commits on no remote branch, although the integration branch
+holds the same files. Such a checkout (clone or worktree, not a Codex job
+clone, which has its own rule below) is class A when every commit on no
+network branch or tag is on HEAD (a clone has no other local branch or tag
+with such commits) and on the remote's default branch (named by its symbolic
+`HEAD` and under `refs/heads/`; a detached remote `HEAD` counts for nothing)
+or on `develop`, every path that HEAD changed since its merge base with that
+branch has exactly HEAD's mode and object id, and is absent where HEAD
+deleted it. The comparison reads the trees (`git ls-tree -r`), so it is
+byte-exact and covers modes, symlinks and gitlinks; no diff, text conversion
+or whitespace rule is involved. Shallow and partial clones are never compared
+(a shallow history can hide the real merge base, a partial clone would fetch
+missing trees into the checkout), nor are path names with a line break or
+that are not UTF-8. The checkout's commits and intermediate states
+are not kept, its resulting files are. Everything else is checked as for any
+class A, including the idle threshold. The reason reads `merged: N local
+commit(s) on no remote branch or tag, and every file they change is identical
+on main`. A branch whose files the integration branch changed again later,
+or a merge that resolved conflicts differently, stays class B. A git error in
+the comparison only means that the rule does not apply; running out of the
+step or run time limit makes the checkout class C ("not inspectable") as for
+any other inspection. The removal re-check repeats the comparison against a
+fresh `ls-remote` (and refuses if the integration branch moved during the
+comparison), requires the same number of commits on no remote (also
+when they have been pushed since) and, for a clone, the same branches and
+tags as at the inventory, and refuses otherwise. (On 2026-12-15, 26 of the 291
+class B checkouts on the Studio had every commit on main with the same patch.)
 
 A work item counts as active unless its stage is `merged`, `installed`,
 `accepted` or `dropped`. A closed item's worktree is reported as a note.

@@ -9,6 +9,7 @@ import shutil
 from tests.helpers import GitFixture, WorkRef, ok_signals, sh
 from workspace_gc import husks, inventory
 from workspace_gc import remove as rm_mod
+from unittest import mock
 
 
 def exclude(repo, *patterns):
@@ -306,6 +307,260 @@ class TestHints(GitFixture):
         self.assertEqual(co.cls, "B", co.reasons)
         self.assertTrue(co.unpushed_hints[0].startswith("hint unavailable"))
 
+
+class TestMergedContent(GitFixture):
+    """A checkout whose commits on no remote are all on HEAD, and whose changed
+    files are all identical on the integration branch (rebase, cherry-pick or
+    squash merge), is class A."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = self.network_repo()
+        self.main = self.main_checkout(self.url)
+
+    def land(self, sha, branch="main", src=None):
+        """Cherry-pick `sha` (from `src`, a clone) onto `branch` of the network
+        repo after another commit."""
+        if src:
+            sh("git", "fetch", "-q", src, sha, cwd=self.main)
+        sh("git", "checkout", "-q", "-B", branch, cwd=self.main)
+        self.commit(self.main, name=f"{branch}-moves.txt", msg=f"{branch} moves on")
+        sh("git", "cherry-pick", sha, cwd=self.main)
+        sh("git", "push", "-q", "origin", branch, cwd=self.main)
+        sh("git", "checkout", "-q", "main", cwd=self.main)
+
+    def test_rebased_worktree_is_A_and_removable(self):
+        wt = self.worktree(self.main, "ws-rb", "rb")
+        sha = self.commit(wt, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha)
+        co = self.by_path(self.build())[wt]
+        self.assertEqual(co.cls, "A", co.reasons)
+        self.assertIn("merged: ", co.reasons[0])
+        self.assertEqual(co.merged_on, "main")
+        code, out = self.cli("remove", "--apply", wt)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(wt))
+
+    def test_patch_on_develop_counts(self):
+        cl = self.clone(self.url, "ws-dev", "proj")
+        sha = self.commit(cl, name="dev.txt", text="dev\n", msg="Dev change")
+        self.land(sha, branch="develop", src=cl)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "A", co.reasons)
+        self.assertEqual(co.merged_on, "develop")
+
+    def test_one_commit_not_on_main_keeps_B(self):
+        wt = self.worktree(self.main, "ws-half", "half")
+        sha = self.commit(wt, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.commit(wt, name="own.txt", text="mine\n", msg="Only here")
+        self.land(sha)
+        co = self.by_path(self.build())[wt]
+        self.assertEqual(co.cls, "B", co.reasons)
+        self.assertEqual(co.merged_on, "")
+
+    def test_squashed_commits_are_A(self):
+        wt = self.worktree(self.main, "ws-sq", "sq")
+        self.commit(wt, name="a.txt", text="a\n", msg="Part one")
+        self.commit(wt, name="b.txt", text="b\n", msg="Part two")
+        sh("git", "merge", "-q", "--squash", "sq", cwd=self.main)
+        sh("git", "commit", "-q", "-m", "Squashed", cwd=self.main)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        co = self.by_path(self.build())[wt]
+        self.assertEqual(co.cls, "A", co.reasons)
+
+    def test_file_changed_again_on_main_keeps_B(self):
+        wt = self.worktree(self.main, "ws-again", "again")
+        sha = self.commit(wt, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha)
+        self.commit(self.main, name="fix.txt", text="fixed better\n", msg="Improve the fix")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        co = self.by_path(self.build())[wt]
+        self.assertEqual(co.cls, "B", co.reasons)
+
+    def test_deleted_file_must_be_gone_on_main(self):
+        self.commit(self.main, name="old.txt", text="old\n", msg="Old file")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        wt = self.worktree(self.main, "ws-del", "del")
+        sh("git", "rm", "-q", "old.txt", cwd=wt)
+        sh("git", "commit", "-q", "-m", "Drop old", cwd=wt)
+        self.commit(self.main, name="other.txt", msg="Unrelated")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        co = self.by_path(self.build())[wt]
+        self.assertEqual(co.cls, "B", co.reasons)
+        sh("git", "rm", "-q", "old.txt", cwd=self.main)
+        sh("git", "commit", "-q", "-m", "Drop old too", cwd=self.main)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        co = self.by_path(self.build())[wt]
+        self.assertEqual(co.cls, "A", co.reasons)
+
+    def test_symbolic_head_outside_branches_does_not_count(self):
+        cl = self.clone(self.url, "ws-sym", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        sh("git", "fetch", "-q", cl, sha, cwd=self.main)
+        sh("git", "checkout", "-q", "-b", "refs/tags/foo", "main", cwd=self.main)
+        self.commit(self.main, name="foo-moves.txt", msg="foo moves on")
+        sh("git", "cherry-pick", sha, cwd=self.main)
+        sh("git", "push", "-q", "origin", "HEAD:refs/heads/refs/tags/foo", cwd=self.main)
+        sh("git", "checkout", "-q", "main", cwd=self.main)
+        bare = os.path.join(self.net, "proj.git")
+        sh("git", "symbolic-ref", "HEAD", "refs/tags/foo", cwd=bare)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "B", co.reasons)
+
+    def test_shallow_clone_is_not_compared(self):
+        self.commit(self.main, name="more.txt", msg="More history")
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        cl = self.clone(self.url, "ws-shallow", "proj")
+        sh("git", "fetch", "-q", "--depth=1", "origin", "main", cwd=cl)
+        sh("git", "reset", "-q", "--hard", "FETCH_HEAD", cwd=cl)
+        self.assertEqual(sh("git", "rev-parse", "--is-shallow-repository", cwd=cl).strip(),
+                         "true")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha, src=cl)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "B", co.reasons)
+        self.assertEqual(co.merged_blocker, "shallow clone")
+
+    def test_partial_clone_is_not_compared(self):
+        cl = self.clone(self.url, "ws-partial", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha, src=cl)
+        sh("git", "config", "remote.origin.promisor", "true", cwd=cl)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "B", co.reasons)
+        self.assertEqual(co.merged_blocker, "partial clone")
+
+    def test_branch_moving_during_the_check_is_refused(self):
+        cl = self.clone(self.url, "ws-move", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha, src=cl)
+        sh("git", "fetch", "-q", "origin", cwd=cl)   # remote tips present locally
+        ins = inventory.Inspector([self.projects], use_cache=False)
+        orig = inventory.Inspector.ls_remote_refs
+        orig_tree = inventory._tree_entries
+        compared = []
+
+        def tree(*a, **k):
+            compared.append(a[1])
+            return orig_tree(*a, **k)
+
+        def moving(this, url):
+            refs, err = orig(this, url)
+            if compared and refs is not None:   # main moves once the trees are read
+                refs = dict(refs, **{"refs/heads/main": "0" * 40})
+            return refs, err
+        with mock.patch.object(inventory.Inspector, "ls_remote_refs", moving), \
+                mock.patch.object(inventory, "_tree_entries", tree):
+            blocker, on = ins.merged_facts(cl, ["HEAD", "--branches", "--tags"],
+                                           [self.url], [])
+        ins.close()
+        self.assertEqual(on, "")
+        self.assertIn("moved", blocker)
+
+    def test_clone_with_unique_side_branch_keeps_B(self):
+        cl = self.clone(self.url, "ws-side", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        sh("git", "checkout", "-q", "-b", "side", cwd=cl)
+        self.commit(cl, name="side.txt", text="side\n", msg="Side work")
+        sh("git", "checkout", "-q", "-", cwd=cl)
+        self.land(sha, src=cl)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "B", co.reasons)
+        self.assertIn("outside HEAD", co.merged_blocker)
+
+    def test_recent_checkout_stays_D(self):
+        wt = self.worktree(self.main, "ws-new", "new")
+        sha = self.commit(wt, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha)
+        co = self.by_path(self.build(min_idle_hours=48))[wt]
+        self.assertEqual(co.cls, "D", co.reasons)
+
+    def test_removal_refused_when_patch_check_fails_again(self):
+        cl = self.clone(self.url, "ws-gone", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha, src=cl)
+        inv = self.build()
+        co = self.by_path(inv)[cl]
+        self.assertEqual(co.cls, "A", co.reasons)
+        with mock.patch.object(inventory.Inspector, "merged_facts",
+                               lambda *a, **k: ("", "")):
+            with self.assertRaises(rm_mod.Refused) as ctx:
+                rm_mod.remove_checkout(co, inv.roots, [self.projects], [],
+                                       signals=ok_signals())
+        self.assertIn("no longer merged", str(ctx.exception))
+        self.assertTrue(os.path.isdir(cl))
+
+    def test_removal_refused_when_clone_gains_a_branch(self):
+        cl = self.clone(self.url, "ws-grow", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha, src=cl)
+        inv = self.build()
+        co = self.by_path(inv)[cl]
+        self.assertEqual(co.cls, "A", co.reasons)
+        sh("git", "branch", "-q", "later", cwd=cl)
+        with self.assertRaises(rm_mod.Refused):
+            rm_mod.remove_checkout(co, inv.roots, [self.projects], [], signals=ok_signals())
+        self.assertTrue(os.path.isdir(cl))
+
+    def test_whitespace_difference_is_not_the_same_patch(self):
+        self.write(self.main, "code.py", "if x:\n    a()\nb()\n")
+        sh("git", "add", "code.py", cwd=self.main)
+        sh("git", "commit", "-q", "-m", "Code", cwd=self.main)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        cl = self.clone(self.url, "ws-ws", "proj")
+        self.write(cl, "code.py", "if x:\n    a()\n    b()\n")
+        sh("git", "commit", "-q", "-am", "Move b into the branch", cwd=cl)
+        # main gets the same change but with b() still outside the branch,
+        # differing from the local commit only in whitespace.
+        self.commit(self.main, name="main-moves.txt", msg="main moves on")
+        self.write(self.main, "code.py", "if x:\n    a()\nb() \n")
+        sh("git", "commit", "-q", "-am", "Touch b", cwd=self.main)
+        sh("git", "push", "-q", "origin", "main", cwd=self.main)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "B", co.reasons)
+
+    def test_patch_only_on_a_detached_remote_head_does_not_count(self):
+        cl = self.clone(self.url, "ws-det", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        sh("git", "fetch", "-q", cl, sha, cwd=self.main)
+        sh("git", "checkout", "-q", "--detach", "main", cwd=self.main)
+        self.commit(self.main, name="det.txt", msg="detached work")
+        sh("git", "cherry-pick", sha, cwd=self.main)
+        bare = os.path.join(self.net, "proj.git")
+        tip = sh("git", "rev-parse", "HEAD", cwd=self.main).strip()
+        sh("git", "push", "-q", "origin", f"{tip}:refs/heads/tmp-det", cwd=self.main)
+        sh("git", "update-ref", "--no-deref", "HEAD", tip, cwd=bare)
+        sh("git", "push", "-q", "origin", "--delete", "tmp-det", cwd=self.main)
+        sh("git", "checkout", "-q", "main", cwd=self.main)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "B", co.reasons)
+
+    def test_patch_check_error_keeps_the_other_rules(self):
+        wt = self.worktree(self.main, "ws-err", "err")
+        self.commit(wt, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        from workspace_gc.git import GitError
+
+        def boom(*a, **k):
+            raise GitError("timed out: git patch-id")
+        with mock.patch.object(inventory.Inspector, "merged_facts", boom):
+            co = self.by_path(self.build(min_idle_hours=48))[wt]
+        self.assertEqual(co.cls, "D", co.reasons)
+        self.assertIn("merged-content check failed", co.merged_blocker)
+        self.assertEqual(co.error, "")
+
+    def test_removal_refused_when_commits_were_pushed_and_a_branch_added(self):
+        cl = self.clone(self.url, "ws-push", "proj")
+        sha = self.commit(cl, name="fix.txt", text="fixed\n", msg="Fix the thing")
+        self.land(sha, src=cl)
+        inv = self.build()
+        co = self.by_path(inv)[cl]
+        self.assertEqual(co.cls, "A", co.reasons)
+        sh("git", "push", "-q", "origin", "HEAD:refs/heads/pushed", cwd=cl)
+        sh("git", "branch", "-q", "later", cwd=cl)
+        with self.assertRaises(rm_mod.Refused) as ctx:
+            rm_mod.remove_checkout(co, inv.roots, [self.projects], [], signals=ok_signals())
+        self.assertIn("changed since the inventory", str(ctx.exception))
+        self.assertTrue(os.path.isdir(cl))
 
 class TestHusks(GitFixture):
     def setUp(self):

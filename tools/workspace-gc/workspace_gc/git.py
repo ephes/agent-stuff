@@ -183,7 +183,9 @@ def ls_remote_refs(url: str, cwd: str | None = None) -> dict[str, str]:
     """{ref name: object name} of every branch and tag on `url`."""
     text = out(["ls-remote", "--heads", "--tags", url], cwd, timeout=LS_REMOTE_TIMEOUT)
     refs = {}
-    for line in text.splitlines():
+    # Records end at LF only: str.splitlines() would also split a ref name at
+    # characters such as U+2028 and shadow a real branch with the fragment.
+    for line in text.split("\n"):
         parts = line.split("\t")
         if len(parts) == 2 and len(parts[0]) >= 40:
             refs[parts[1]] = parts[0]

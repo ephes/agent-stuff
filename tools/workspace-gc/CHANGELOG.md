@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Merged content: a checkout whose commits on no remote branch or tag are all
+  on HEAD, and whose changed files (every path HEAD changed since the merge
+  base) are byte-identical, with the same mode, on the remote's default branch
+  or `develop` (rebase, cherry-pick or squash merges), is class A instead of
+  B, with the usual guards and idle threshold. The comparison reads the trees,
+  not diffs. The removal re-check repeats it against a fresh `ls-remote` and
+  refuses if the commits, or a clone's branches and tags, changed. Codex job
+  clones keep their own rule; a branch whose files changed again on the
+  integration branch stays class B, and shallow or partial clones are not
+  compared.
+- `ls-remote` output (the ref listing and the symbolic `HEAD` reply) is split
+  at LF only, so a ref name containing a character such as U+2028 can no
+  longer be read as two refs.
+
 - Side-session notes: `scan --apply` and `report --apply` (the scheduled job on
   Studio and atlas) also remove files older than 14 days from the Claude app's
   side-session notes folder (`~/Library/Application Support/Claude/side-session-notes`,

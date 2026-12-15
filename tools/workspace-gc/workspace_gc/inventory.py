@@ -150,6 +150,11 @@ class Checkout:
     scout_done: bool = False     # scoutN.out has a "## Runner closeout"
     superseded: str = ""         # set when class A comes from the Codex job clone rule
     codex_refs: str = ""         # job clones: branches and tags at inventory (ref_snapshot)
+    # Merged-content rule (see merged_superseded); empty otherwise.
+    merged_on: str = ""          # integration branch holding every file HEAD changed
+    merged_blocker: str = ""     # git fact that rules the rule out
+    merged_superseded: str = ""  # set when class A comes from the merged-content rule
+    merged_refs: str = ""        # clones: branches and tags at inventory (ref_snapshot)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -547,7 +552,7 @@ class Inspector:
             with self._shared_step():
                 text = git.out(["ls-remote", "--symref", url, "HEAD"],
                                timeout=git.LS_REMOTE_TIMEOUT)
-            for line in text.splitlines():
+            for line in text.split("\n"):   # LF only, as in git.ls_remote_refs
                 if line.startswith("ref: ") and line.endswith("\tHEAD"):
                     branch = line[5:].split("\t")[0].removeprefix("refs/heads/")
                 elif line.endswith("\tHEAD") and len(line.split("\t")[0]) >= 40:
@@ -837,6 +842,83 @@ class Inspector:
                 return "", name
         return "", ""
 
+    def merged_facts(self, repo: str, revs: list[str], urls: list[str],
+                     alternates: list[str]) -> tuple[str, str]:
+        """Git facts for the merged-content rule (see merged_superseded):
+        (blocker, branch). Every local commit reachable from `revs` that is on
+        no network branch or tag must be on HEAD, and `branch` names the
+        integration branch (the remote's default branch as named by its
+        symbolic HEAD, or develop) on which every path HEAD changed since
+        their merge base has exactly HEAD's mode and object id (absent where
+        HEAD deleted it), else "". `blocker` says why the rule cannot apply.
+        Any git error raises GitError."""
+        # A shallow history can hide the real merge base, and a partial clone
+        # would fetch missing trees into the checkout: neither is compared.
+        if git.out(["rev-parse", "--is-shallow-repository"], repo).strip() != "false":
+            return "shallow clone", ""
+        promisor = git.run(["config", "--get-regexp",
+                            r"^(remote\..*\.promisor|extensions\.partialclone)$"], repo,
+                           check=False)
+        if promisor.returncode == 0 and promisor.stdout.strip():
+            return "partial clone", ""
+        if promisor.returncode not in (0, 1):
+            raise GitError("git config --get-regexp failed: " + promisor.stderr.strip()[:200])
+        candidates: list[tuple[str, str, str]] = []
+        for url in urls:
+            refs, err = self.ls_remote_refs(url)
+            if refs is None:
+                return f"cannot list the branches of {url}: {err}", ""
+            if any("\ufffd" in name for name in refs):
+                return f"{url} advertises ref names that are not UTF-8", ""
+            default, _ = self.default_head(url)
+            # Only a branch counts: not a detached HEAD, not a symref elsewhere.
+            if (default and not default.startswith("refs/")
+                    and f"refs/heads/{default}" in refs):
+                candidates.append((url, default, refs[f"refs/heads/{default}"]))
+            if default != "develop" and "refs/heads/develop" in refs:
+                candidates.append((url, "develop", refs["refs/heads/develop"]))
+        present, missing, errors = self._present_tips(repo, urls, alternates)
+        if errors:
+            return "remote unreachable: " + errors[0], ""
+        if missing:
+            return f"{missing} remote tip(s) missing locally", ""
+        stdin = "".join(f"^{s}\n" for s in present)
+        everywhere = git.out(["rev-list", "--stdin", *revs], repo,
+                             input=stdin, alternates=alternates).split()
+        on_head = git.out(["rev-list", "--stdin", "HEAD"], repo, input=stdin,
+                          alternates=alternates).split()
+        if set(everywhere) != set(on_head):
+            return ("local commits on no network branch or tag outside HEAD (other local "
+                    "branches or tags)"), ""
+        if not on_head:
+            return "no local commits", ""
+        mine = _tree_entries(repo, "HEAD", alternates)
+        for url, name, head in candidates:
+            if git.run(["cat-file", "-e", f"{head}^{{commit}}"], repo, check=False,
+                       alternates=alternates).returncode != 0:
+                continue
+            mb = git.run(["merge-base", "--all", "HEAD", head], repo, check=False,
+                         alternates=alternates)
+            if mb.returncode not in (0, 1):
+                raise GitError("git merge-base failed: " + mb.stderr.strip()[:200])
+            bases = mb.stdout.split()   # exit 1: no common ancestor, try the next branch
+            if len(bases) != 1:
+                continue
+            base = _tree_entries(repo, bases[0], alternates)
+            theirs = _tree_entries(repo, head, alternates)
+            touched = {p for p in mine.keys() | base.keys() if mine.get(p) != base.get(p)}
+            if all(theirs.get(p) == mine.get(p) for p in touched):
+                # The branch must not have moved since the listing the candidate
+                # came from (without the cache, e.g. in the removal re-check, this
+                # is a fresh read after the containment check).
+                refs, err = self.ls_remote_refs(url)
+                if refs is None:
+                    return f"cannot list the branches of {url}: {err}", ""
+                if refs.get(f"refs/heads/{name}") != head:
+                    return f"{name} moved on {url} during the check", ""
+                return "", name
+        return "", ""
+
     def supersession_hints(self, repo: str, sample: list[str], urls: list[str],
                            alternates: list[str]) -> tuple[list[str], list[str]]:
         """For each sample commit ("<sha> <date> <subject>"): whether the
@@ -1005,6 +1087,24 @@ def _du_kb(path: str) -> int:
         return int(proc.stdout.split()[0]) if proc.stdout else 0
     except (OSError, subprocess.TimeoutExpired, budget.StepTimeout, ValueError, IndexError):
         return 0
+
+
+def _tree_entries(repo: str, rev: str, alternates: list[str]) -> dict[str, tuple[str, str]]:
+    """{path: (mode, object id)} of every file, symlink and gitlink in the tree
+    of `rev` (ls-tree -r: byte-exact object ids, no diff or text conversion)."""
+    out = git.out(["ls-tree", "-r", "-z", "--full-tree", rev], repo, alternates=alternates)
+    if "\ufffd" in out:
+        raise GitError(f"{rev} has path names that are not UTF-8")
+    entries: dict[str, tuple[str, str]] = {}
+    for rec in out.split("\0"):
+        if rec:
+            meta, path = rec.split("\t", 1)
+            if "\n" in path:
+                # Text mode turns CR into LF: such a name cannot be told apart.
+                raise GitError(f"{rev} has a path name with a line break")
+            mode, _, oid = meta.split()
+            entries[path] = (mode, oid)
+    return entries
 
 
 def _newest_mtime(path: str, gdir: str) -> float:
@@ -1303,6 +1403,17 @@ def inspect(co: Checkout, ins: Inspector, *, keep_patterns: list[str], regenerab
                         and not co.remote_errors):
                     co.codex_blocker, co.codex_patches_on = ins.legacy_codex_facts(
                         path, co.branch, urls, list(dict.fromkeys(alternates + fetched)))
+            if (co.unpushed > 0 and not co.missing_tips and not co.remote_errors
+                    and not co.codex_job):
+                # Codex job clones follow their own rule (codex_superseded): only
+                # the close record or the legacy pushed-branch facts release them.
+                try:
+                    co.merged_blocker, co.merged_on = ins.merged_facts(
+                        path, revs, urls, list(dict.fromkeys(alternates + fetched)))
+                except GitError as exc:   # the rule does not apply; class stays as it is
+                    co.merged_blocker = f"merged-content check failed: {exc}"
+                if co.merged_on and co.kind == "clone":
+                    co.merged_refs = ref_snapshot(path)
             co.scout_round = scout_round(co)
             if co.scout_round:
                 co.scout_done = ins.scout_done(co.scout_round)
@@ -1403,6 +1514,27 @@ def codex_superseded(co: Checkout) -> str:
                 f"every patch is on {co.codex_patches_on} ({co.unpushed} local commit(s) "
                 "superseded)")
     return ""
+
+
+def merged_superseded(co: Checkout) -> str:
+    """Why a checkout with commits on no remote may go because its work is
+    already on the integration branch (merged by rebase, cherry-pick or
+    squash), or "" if it may not.
+
+    Inspector.merged_facts must have found every local commit that is on no
+    network branch or tag on HEAD (no other local branch or tag with unique
+    work), and the remote's default branch (or develop) holding every path
+    HEAD changed since their merge base exactly as HEAD has it (same mode and
+    object id, absent where HEAD deleted it). The checkout's own commits and
+    their intermediate states are not kept, its resulting files are. A branch
+    whose files the integration branch changed again afterwards, or merged
+    with conflicts resolved differently, stays class B. Codex job clones are
+    left to codex_superseded. Everything else (clean, no stash, regenerable
+    ignored files only, not in use, idle) is checked as for any class A."""
+    if co.unpushed <= 0 or co.merged_blocker or not co.merged_on:
+        return ""
+    return (f"merged: {co.unpushed} local commit(s) on no remote branch or tag, and every "
+            f"file they change is identical on {co.merged_on}")
 
 
 def apply_signals(co: Checkout, sig: Signals) -> None:
@@ -1510,6 +1642,11 @@ def classify(co: Checkout, min_idle_hours: float = 0,
             r.append(f"recently active ({co.last_activity}, idle {co.idle_hours:g}h < "
                      f"{codex_idle_hours:g}h for a closed Codex job clone)")
             co.notes.append(codex_superseded(co))
+    elif (co.unpushed > 0 and merged_superseded(co)
+          and not (co.scout_round and not co.scout_done)):
+        co.cls = "A"
+        co.merged_superseded = merged_superseded(co)
+        r.append(co.merged_superseded)
     elif co.unpushed > 0:
         co.cls = "B"
         r.append(f"{co.unpushed} commit(s) on no network branch or tag")
