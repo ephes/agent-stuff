@@ -45,7 +45,7 @@ caller's job.
    may run concurrently, each with its own run directory.
 
    ```bash
-   slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
+   slice_id="${SLICE_ID:-$(basename "$(dirname "$PWD")")-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
    python3 ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop \
      --repo "$PWD" --run-dir "$(mktemp -d)/claude-review" \
      --slice-id "$slice_id" --record-baseline

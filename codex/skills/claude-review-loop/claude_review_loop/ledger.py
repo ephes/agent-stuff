@@ -278,12 +278,16 @@ def record_for(*, result, model, effort, run_dir, baseline_ref=None,
     return record
 
 
-# The two re-reviews the rule requires whatever the findings were
-# (coordination/rules/common.md, "Review rounds"): a reason that starts with one
-# of these needs no finding of the previous round.
-PROCEDURAL_REASONS = ("rebase delta", "red gate repair")
+# The re-reviews the rules require whatever the findings were: after a rebase
+# or a red gate (coordination/rules/common.md, "Review rounds"), and the B-class
+# pre-action check of a changed plan (cross-agent-review-cycle), whose bar does
+# not rise after round 3. A reason that starts with one of these needs no
+# finding of the previous round.
+PROCEDURAL_REASONS = ("rebase delta", "red gate repair", "pre-action check")
 REQUIRED_SEVERITIES = ("Critical", "Warning")
 _FINDING_NUMBER = re.compile(r"#(\d+)(?:\s*-\s*#?(\d+))?")
+# Reviewers add the place to the path in some rounds: `a.py:12`, `a.py:12-20, 31`.
+_PATH_LINES = re.compile(r":\d+(?:-\d+)?(?:,\s*:?\d+(?:-\d+)?)*$")
 _FINDING_FINGERPRINT = re.compile(r"(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])")
 # A range in a reason names at most this many findings.
 _MAX_RANGE = 50
@@ -324,13 +328,18 @@ def _rejected(verdict_records, round_no):
     return {n for n, verdict in latest.items() if verdict == "rejected"}
 
 
+def _file_of(finding):
+    path = finding.get("path")
+    return _PATH_LINES.sub("", path.strip()) if isinstance(path, str) else ""
+
+
 def _survived(finding, earlier_rounds):
     """A Warning "survived a repair" when an earlier round already raised a
     Critical or Warning on the same file. Fingerprints rarely match across
-    rounds (reviewers reword), the path does."""
-    path = finding.get("path")
+    rounds (reviewers reword), the path without its line numbers does."""
+    path = _file_of(finding)
     return bool(path) and any(
-        f.get("path") == path and f.get("severity") in REQUIRED_SEVERITIES
+        _file_of(f) == path and f.get("severity") in REQUIRED_SEVERITIES
         for r in earlier_rounds for f in r.get("findings") or ())
 
 
@@ -360,7 +369,7 @@ def reason_problem(rounds, continue_after, verdict_records=()):
     The harness cannot judge a finding, but it can check the claim against the
     ledger: the reason names a finding of the previous round (`#N` or its
     fingerprint) that is a Critical, or a Warning on a file an earlier round
-    already flagged, and that is not recorded as rejected. The two procedural
+    already flagged, and that is not recorded as rejected. The procedural
     re-reviews (`PROCEDURAL_REASONS`) pass as they are.
     """
     folded = continue_after.casefold()
@@ -409,7 +418,8 @@ def round_gate(rounds, continue_after=None, *, prog, slice_id,
             "regression test, run the static checks and the affected tests, "
             "merge, and report after which round and why the loop ended. The "
             "re-review of a rebase delta or of a repair after a red gate takes "
-            f"--continue-after \"rebase delta\" or \"red gate repair\" ({prog})."
+            f"--continue-after \"rebase delta\" or \"red gate repair\", the check "
+            f"of a changed B-class plan \"pre-action check\" ({prog})."
         )
     return (
         f"slice {slice_id!r} already has {len(rounds)} recorded review rounds; "
@@ -427,7 +437,8 @@ def round_gate(rounds, continue_after=None, *, prog, slice_id,
         "or as a Warning on a file an earlier round already flagged, not "
         "recorded as rejected. The required re-review of a rebase delta or of a "
         "repair after a red gate takes --continue-after \"rebase delta\" or "
-        "\"red gate repair\"."
+        "\"red gate repair\", the check of a changed B-class plan "
+        "\"pre-action check\"."
     )
 
 
@@ -578,7 +589,8 @@ def add_gate_arguments(parser):
              "round, or the Warning that survived a repair, as #N (the number "
              "the harness printed) or its fingerprint, plus one line; the "
              "harness checks it against the ledger and records it. "
-             "\"rebase delta\" and \"red gate repair\" need no finding")
+             "\"rebase delta\", \"red gate repair\" and \"pre-action check\" "
+             "(a changed B-class plan) need no finding")
     parser.add_argument(
         "--verdicts", action="append", default=[], metavar="SPEC",
         help="with --slice-id: before this round, record the verdicts on the "

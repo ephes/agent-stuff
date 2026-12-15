@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A token is no longer discarded when its account has reached its usage limit: the API answers such
+  a check with 429 after it has accepted the login (`setup`, `sync`, `store`). Hints name the
+  command by its path (`~/projects/agent-stuff/tools/agent-auth/bin/agent-auth setup ACCOUNT`),
+  since the tool is not on `PATH`. The source no longer trips the repository's own secret scan,
+  which failed the coordination tests and refused handoffs that touched the file.
+
 - One command per account (owner 2026-12-15: "ein Befehl pro Konto statt Handarbeit"):
   `agent-auth setup claude-main|claude-katharina` runs `claude setup-token` on a pty of its own,
   reads the token off an emulated screen without ever showing it (the browser confirmation is

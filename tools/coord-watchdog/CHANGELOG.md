@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A failed hourly `agent-auth check` keeps the last good reading's findings open beside
+  `agent-auth-check`. Before, they were resolved and the owner was notified again at the next good
+  reading.
+
 - Agent logins (owner 2026-12-15, long-lived agent tokens): every `AUTH_CHECK_MIN` (60) minutes
   the watchdog reads `tools/agent-auth check --json` on its own host (studio and atlas, also as
   the secondary) and reports one finding per login and level: `agent-auth:<login>:warn`

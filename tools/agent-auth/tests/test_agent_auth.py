@@ -52,6 +52,10 @@ if [ -f "$STUB_FAIL" ]; then
   echo "{\\"is_error\\": true, \\"result\\": \\"Invalid bearer token $CLAUDE_CODE_OAUTH_TOKEN\\"}"
   exit 1
 fi
+if [ -f "$STUB_LIMIT" ]; then
+  echo '{"is_error": true, "api_error_status": 429, "result": "usage limit reached"}'
+  exit 1
+fi
 echo '{"is_error": false, "result": "OK"}'
 """
 
@@ -69,6 +73,7 @@ class Base(unittest.TestCase):
             "HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "AGENT_AUTH_CLAUDE_BIN": str(stub), "STUB_LOG": str(self.log),
             "STUB_KEYCHAIN": str(self.tmp / "keychain"), "STUB_FAIL": str(self.tmp / "fail"),
+            "STUB_LIMIT": str(self.tmp / "limit"),
             "AGENT_AUTH_TODAY": "2026-12-15", "ANTHROPIC_API_KEY": "should-be-dropped",
             "ANTHROPIC_BASE_URL": "http://elsewhere.invalid",
         }
@@ -273,6 +278,14 @@ class StoreTest(Base):
         self.assertNotIn("sk-ant-api03", out + err)
         self.assertFalse((self.home / ".config/claude-main/oauth-token").exists())
         self.assertFalse(self.log.exists())
+
+    def test_a_usage_limit_is_no_bad_token(self):
+        """A new token was thrown away when the account had reached its limit."""
+        (self.tmp / "limit").write_text("")
+        rc, out, err = self.run_cli("store", "claude-main", stdin=TOKEN + "\n")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("at its usage limit", out)
+        self.assertTrue((self.home / ".config/claude-main/oauth-token").exists())
 
     def test_failed_inference_writes_nothing_and_hides_token(self):
         (self.tmp / "fail").write_text("")
@@ -789,8 +802,8 @@ class SetupTest(HappyBase):
         self.token_file("claude-katharina", 10)
         aa.note_date("vibe-claude-2", dt_date("2026-01-01"))
         _, rows = self.rows()
-        self.assertIn("`agent-auth setup claude-main`", rows["claude-main"]["detail"])
-        self.assertIn("`agent-auth setup claude-katharina`", rows["vibe-claude-2"]["detail"])
+        self.assertIn("agent-stuff/tools/agent-auth/bin/agent-auth setup claude-main`", rows["claude-main"]["detail"])
+        self.assertIn("agent-stuff/tools/agent-auth/bin/agent-auth setup claude-katharina`", rows["vibe-claude-2"]["detail"])
 
 
 def dt_date(text: str):

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A checkout with an unfinished rebase or merge (`rebase-merge`, `rebase-apply`, `MERGE_AUTOSTASH` in its
+  git directory) is class C: `rebase --autostash` keeps the uncommitted changes only there, where
+  neither `git status` nor the bundle of a class B removal shows them.
+
 - `.cache/uv-tool-bin` is a workspace-level cache like `.cache/uv-tools`: agent-run points a
   Codex worker's `UV_TOOL_BIN_DIR` there (its sandbox cannot write `~/.local/bin`), so a
   workspace that keeps only it and the other caches is still `cache-only`.

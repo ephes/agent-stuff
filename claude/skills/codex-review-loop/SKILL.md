@@ -53,11 +53,15 @@ the reviewer (own process group, stall and deadline limits); never run it
 under tmux or a polling loop.
 
 ```bash
-slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
+slice_id="${SLICE_ID:-$(basename "$(dirname "$PWD")")-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
 python3 ~/projects/agent-stuff/claude/skills/codex-review-loop/bin/codex-review-loop \
   --repo "$PWD" --run-dir "$(mktemp -d /tmp/codex-review.XXXXXX)/run" \
   --slice-id "$slice_id" --record-baseline
 ```
+
+Keep the slice id of a review that has begun (`SLICE_ID`) for all its rounds,
+also one opened under the earlier default without the parent directory's name:
+a new id starts again at round 1 with an empty ledger.
 
 On a re-review add `--baseline-ref "$baseline_commit"` from the previous
 round (below).
@@ -266,7 +270,9 @@ and no gate.
   like a missing one, with the eligible findings of that round in the
   message. The commit gate's re-reviews are required whatever the round and
   need no finding: a reason that starts with `rebase delta` (a delta a rebase
-  changed) or `red gate repair` (a repair after a red gate).
+  changed), `red gate repair` (a repair after a red gate) or `pre-action
+  check` (a changed plan of a B-class live step, whose bar does not rise after
+  round 3; never for a code slice).
   The reason goes into the round's ledger line as `continue_after`; through
   the relay it is `agent-run review --continue-after`.
 - Verdicts: findings print numbered (`- #1 [Warning] ...`). Record your

@@ -834,7 +834,9 @@ def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> 
         return
     cached = state.get("agent_auth") if isinstance(state.get("agent_auth"), dict) else {}
     if now - cached.get("checked", 0) >= cfg.f("AUTH_CHECK_MIN") * 60:
-        cached = {"checked": now}
+        # A failed reading keeps the last good rows: its open findings stay open, and the next good
+        # reading does not report them to the owner a second time.
+        cached = {"checked": now, "rows": cached.get("rows") or []}
         try:
             r = subprocess.run([cfg.s("PYTHON_BIN"), cfg.s("AGENT_AUTH_BIN"), "check", "--json"],
                                capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
@@ -850,7 +852,6 @@ def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> 
     if cached.get("error"):
         res.add("agent-auth-check", "auth-check-failed",
                 f"agent-auth check on {cfg.host} failed: {cached['error']}")
-        return
     rows = cached.get("rows") or []
     # One finding per login and level: each new problem, and a warning that turns critical, is new.
     for r in rows:

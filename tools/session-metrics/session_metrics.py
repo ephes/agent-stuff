@@ -54,7 +54,9 @@ STALE_REVIEW_RULE = re.compile(r"(?<!nicht )bis sauber(?! dauert)|(?<!not )until
 # their first round: before it, or at and after it.
 ROUND_GATE_SINCE = "2026-12-15T15:48:35Z"
 # Reasons the gate takes without a finding (claude_review_loop/ledger.py, PROCEDURAL_REASONS).
-PROCEDURAL_REASONS = ("rebase delta", "red gate repair")
+PROCEDURAL_REASONS = ("rebase delta", "red gate repair", "pre-action check")
+# Line numbers after a finding's path, as the gate ignores them (ledger.py, _PATH_LINES).
+PATH_LINES = re.compile(r":\d+(?:-\d+)?(?:,\s*:?\d+(?:-\d+)?)*$")
 HAND_BLOCK = re.compile(r"^Arbeitsweise:\s*$", re.M)
 BRIEF_KIND = re.compile(r"^brief-kind:([^\n]*)$", re.M)  # one line, never the next
 KNOWN_KINDS = ("report", "code", "deploy")
@@ -80,6 +82,12 @@ def inside(path: Path, root: Path) -> bool:
 def count(value) -> int:
     """A count from a ledger field: a non-negative integer, else 0 (a damaged row costs its field)."""
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def file_of(finding: dict) -> str | None:
+    """A finding's path without the line numbers some rounds add to it."""
+    path = finding.get("path")
+    return PATH_LINES.sub("", path.strip()) if isinstance(path, str) else None
 
 
 def read_text(path: Path, skipped: Counter, root: Path | None = None) -> str | None:
@@ -178,8 +186,8 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
                     continue
                 if index > 3:
                     m["late_findings"] += 1
-                    m["late_on_flagged_files"] += f.get("path") in flagged
-            flagged.update(f.get("path") for f in r.get("findings") or [] if isinstance(f, dict))
+                    m["late_on_flagged_files"] += file_of(f) in flagged
+            flagged.update(file_of(f) for f in r.get("findings") or [] if isinstance(f, dict))
         judged = {}  # (round, finding) -> the verdict of the last line in the file
         for v in (r for r in records if r.get("kind") == "verdicts"):
             for e in v.get("verdicts") if isinstance(v.get("verdicts"), list) else []:
@@ -224,7 +232,7 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
 
 def gate_side(c: Counter) -> dict:
     """Slices opened on one side of ROUND_GATE_SINCE: rounds per slice, slices with a fourth round,
-    and the reasons their rounds beyond the third gave: `rebase delta`/`red gate repair`, another
+    and the reasons their rounds beyond the third gave: `rebase delta`/`red gate repair`/`pre-action check`, another
     stated reason (the gate checks it against the ledger only since 2026-12-15 evening; earlier ones
     are unchecked), none (a harness without the gate, such as claude-review-loop)."""
     return {"slices": c["slices"], "rounds": c["rounds"],

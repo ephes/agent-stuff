@@ -198,10 +198,14 @@ def expiry_row(name: str, source: str, created: dt.date, days: int, what: str) -
     return row(name, OK, source, f"{what} created {created}, expires {expires} ({left} days)", expires)
 
 
+# The command as it can be pasted: the tool is not on PATH, and these texts reach the owner by notification.
+COMMAND = "~/projects/agent-stuff/tools/agent-auth/bin/agent-auth"
+
+
 def fix_hint(name: str) -> str:
     account = name if name in ACCOUNTS else NOTE_ACCOUNT.get(name)
     if account:
-        return f"`agent-auth setup {account}`"
+        return f"`{COMMAND} setup {account}`"
     return "see tools/agent-auth/README.md"
 
 
@@ -412,6 +416,9 @@ def live_check(account: str, token: str) -> tuple[bool, str]:
         data = {}
     if r.returncode == 0 and isinstance(data, dict) and data.get("is_error") is False:
         return True, "inference check passed"
+    if isinstance(data, dict) and data.get("api_error_status") == 429:
+        # The API knew the login and refused only the amount: an account at its limit has a good token.
+        return True, "token accepted; the account is at its usage limit"
     reason = (data.get("result") if isinstance(data, dict) else None) or r.stderr or r.stdout
     return False, f"inference check failed (exit {r.returncode}): {scrub(reason or '-')}"
 
@@ -997,7 +1004,7 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
 
 
 def place(host: str, target: str, status: str, detail: str = "") -> dict:
-    return {"host": host, "target": target, "status": status, "detail": scrub(detail, 200)}
+    return {"host": host, "target": target, "status": status, "detail": scrub(detail, 300)}
 
 
 def token_from_file(account: str) -> tuple[str | None, float]:
@@ -1037,7 +1044,7 @@ def _put_token_file(account: str, token: str, created: float, force: bool) -> di
         if held == token:
             return place(host, user, "unchanged", f"{path} holds this token")
         if held is not None and held_created >= created:  # a later (or equally old) other token stays
-            return place(host, user, "newer", f"{path} holds a newer token; run `agent-auth sync` on {host}")
+            return place(host, user, "newer", f"{path} holds a newer token; run `{COMMAND} sync` on {host}")
     ok, why = live_check(account, token)
     if not ok:
         return place(host, user, "missing", why)
@@ -1109,7 +1116,7 @@ def put_happy(account: str, token: str, created: float, force: bool) -> dict | N
 def _put_happy(token: str, created: float, force: bool) -> dict:
     host = this_host()
     if not force and noted_newer(HAPPY_NOTE, token, created):
-        return place(host, "happy", "newer", f"the Happy daemon holds a newer token; `agent-auth sync` on {host}")
+        return place(host, "happy", "newer", f"the Happy daemon holds a newer token; `{COMMAND} sync` on {host}")
     ok, detail = happy_put("claude", token)
     problem = record(HAPPY_NOTE, token, created) if ok else ""
     if problem:
@@ -1152,7 +1159,7 @@ def put_vibe(host: str, account: str, token: str, created: float, user_home: str
     with token_lock(account):  # here: only while the token file still holds this token
         held, _ = token_from_file(account)
         if held != token:
-            return place(host, "vibe", "newer", "the token file changed meanwhile; `agent-auth sync`")
+            return place(host, "vibe", "newer", f"the token file changed meanwhile; `{COMMAND} sync`")
         return _put_vibe(host, account, token, created, user_home)
 
 
@@ -1171,7 +1178,7 @@ def _put_vibe(host: str, account: str, token: str, created: float, user_home: st
             rc = run_interactive([*ssh_base(tty=True), host, f"{shlex.quote(sudo_bin())} {ctl} < {token_path}"])
     if rc != 0:
         return place(host, "vibe", "missing", f"happy-agent-ctl claude-token {vibe_account} failed (exit "
-                     f"{rc}); later: `agent-auth sync {account}`")
+                     f"{rc}); later: `{COMMAND} sync {account}`")
     detail = f"vibe daemon account {vibe_account}"
     if host == this_host():
         problem = record(VIBE_NOTE[account], token, created)
@@ -1180,7 +1187,7 @@ def _put_vibe(host: str, account: str, token: str, created: float, user_home: st
                          "--fingerprint", fingerprint(token), "--timestamp", repr(created)])[0]
         problem = "" if rc == 0 else f"its date was not recorded on {host} (exit {rc})"
     if problem:  # without the date, `check` cannot warn before it expires
-        return place(host, "vibe", "missing", f"{detail} stored, but {problem}; `agent-auth sync {account}`")
+        return place(host, "vibe", "missing", f"{detail} stored, but {problem}; `{COMMAND} sync {account}`")
     return place(host, "vibe", "ok", detail)
 
 
@@ -1222,7 +1229,7 @@ def put_on_peer(host: str, account: str, token: str, created: float,
     rc, out, err = ship(host, argv, token + "\n")
     if rc == 255:
         return [place(host, "-", "missing", f"{host} not reachable over ssh; when it is back: "
-                      f"`agent-auth sync {account}`")], "unknown", ""
+                      f"`{COMMAND} sync {account}`")], "unknown", ""
     try:
         data = json.loads(out.strip().splitlines()[-1])
         rows = [place(host, scrub(r["target"], 20), scrub(r["status"], 10), r.get("detail", ""))
@@ -1236,7 +1243,8 @@ def put_on_peer(host: str, account: str, token: str, created: float,
 
 def cmd_receive(args) -> int:
     """The far end of `setup`/`sync`: the token on stdin, one JSON line with the result on stdout."""
-    token = sys.stdin.readline().strip()
+    line = sys.stdin.readline()
+    token = line.strip()
     if not TOKEN_RE.fullmatch(token):
         print("agent-auth: receive: no token on stdin", file=sys.stderr)
         return 2
@@ -1273,7 +1281,7 @@ def distribute(account: str, token: str, created: float, force: bool, vibe: bool
     if state == "needed":
         vibe_hosts.append((here, str(home())))
     elif state == "newer":
-        rows.append(place(here, "vibe", "newer", f"vibe's daemon holds a newer token; `agent-auth sync` on {here}"))
+        rows.append(place(here, "vibe", "newer", f"vibe's daemon holds a newer token; `{COMMAND} sync` on {here}"))
     for host in peers():
         print(f"{host}: storing the token over ssh ...", flush=True)
         peer_rows, peer_vibe, peer_home = put_on_peer(host, account, token, created, force)
@@ -1281,7 +1289,7 @@ def distribute(account: str, token: str, created: float, force: bool, vibe: bool
         if peer_vibe == "needed":
             vibe_hosts.append((host, peer_home))
         elif peer_vibe == "newer":
-            rows.append(place(host, "vibe", "newer", f"vibe's daemon holds a newer token; `agent-auth sync` on {host}"))
+            rows.append(place(host, "vibe", "newer", f"vibe's daemon holds a newer token; `{COMMAND} sync` on {host}"))
     for host, user_home in vibe_hosts:
         if not vibe:
             rows.append(place(host, "vibe", "skipped", "--no-vibe"))
@@ -1323,7 +1331,7 @@ def cmd_setup(args) -> int:
         token, reason = capture_setup_token(args.account)
         if token is None:
             print(f"agent-auth: {reason}; nothing stored. Fallback: run `claude setup-token` and then "
-                  f"`agent-auth setup {args.account} --paste`", file=sys.stderr)
+                  f"`{COMMAND} setup {args.account} --paste`", file=sys.stderr)
             return 1
         print("token received", flush=True)
     if not TOKEN_RE.fullmatch(token):
@@ -1342,7 +1350,8 @@ def cmd_sync(args) -> int:
         return 2
     accounts = list(dict.fromkeys(args.accounts)) or [a for a in ACCOUNTS if (home() / ACCOUNTS[a][0]).exists()]
     if not accounts:
-        print("agent-auth: no token file on this host; `agent-auth setup ACCOUNT` first", file=sys.stderr)
+        print("agent-auth: no token file on this host; "
+              f"`{COMMAND} setup ACCOUNT` first", file=sys.stderr)
         return 2
     worst = 0
     for account in accounts:
@@ -1355,7 +1364,7 @@ def cmd_sync(args) -> int:
         ok, why = live_check(account, token)  # a revoked token is not handed on
         if not ok:
             print(f"agent-auth: {account}: this host's token file: {why}; nothing synced "
-                  f"(`agent-auth setup {account}`)", file=sys.stderr)
+                  f"({fix_hint(account)})", file=sys.stderr)
             worst = max(worst, 1)
             continue
         worst = max(worst, summary(account, distribute(account, token, created, False, not args.no_vibe)))

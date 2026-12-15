@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `pre-action check` counts as a procedural `--continue-after` reason, as in the round gate,
+  and `late_findings_on_flagged_files` ignores line numbers after a path like it.
+
 - `reviews.<model>.round_gate`: review rounds per slice of the slices opened since the round gate
   went live (`ROUND_GATE_SINCE`, 2026-12-15 15:48 UTC) beside those of the same window opened
   before it, slices with a fourth round, and their rounds beyond the third by reason

@@ -47,7 +47,7 @@ the reviewer (own process group, stall and deadline limits); never run it
 under tmux or a polling loop.
 
 ```bash
-slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
+slice_id="${SLICE_ID:-$(basename "$(dirname "$PWD")")-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
 python3 ~/projects/agent-stuff/claude/skills/pi-review-loop/bin/pi-review-loop \
   --repo "$PWD" --run-dir "$(mktemp -d)/pi-review" \
   --slice-id "$slice_id" --record-baseline
@@ -178,7 +178,7 @@ harness checks the named finding against the ledger (a Critical, or a Warning
 on a file an earlier round already flagged, not recorded as rejected) and
 records the reason. The commit gate's re-reviews
 run whatever the round: `--continue-after "rebase delta"` or `"red gate
-repair"`. Otherwise, after exit `5` the loop ends (merge, report); never park,
+repair"`; so does the check of a changed B-class plan, `"pre-action check"`. Otherwise, after exit `5` the loop ends (merge, report); never park,
 never ask. Findings print numbered; record
 verdicts with `--verdicts accepted:1,rejected:2` on the next round or
 `pi-review-loop verdict --slice-id <id> accepted:1,rejected:2` after the last.

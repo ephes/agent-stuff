@@ -293,9 +293,19 @@ class TestRoundGate(unittest.TestCase):
         clean = rounds[:2] + [round_record([], state="CLEAN")]
         self.assertIn("names no finding", self.check(clean, "#1"))
 
+    def test_a_path_with_line_numbers_is_the_same_file(self):
+        for first, then in (("a.py", "a.py:12"), ("a.py:3-9, 14", "a.py"), ("a.py:3", "a.py:40-41")):
+            rounds = [round_record([item(path=first)]), round_record([]),
+                      round_record([item(path=then)])]
+            self.assertIsNone(self.check(rounds, "#1: still wrong"), (first, then))
+        rounds = [round_record([item(path="a.py:3")]), round_record([]),
+                  round_record([item(path="b.py:3")])]
+        self.assertIsNotNone(self.check(rounds, "#1: new"))
+
     def test_the_procedural_re_reviews_need_no_finding(self):
         rounds = [round_record([], state="CLEAN")] * 3
-        for reason in ("rebase delta", "Rebase delta onto 1a2b3c", "red gate repair: tests"):
+        for reason in ("rebase delta", "Rebase delta onto 1a2b3c", "red gate repair: tests",
+                       "pre-action check: plan changed after #1"):
             self.assertIsNone(self.check(rounds, reason), reason)
         self.assertIsNotNone(self.check(rounds, "after the rebase delta"))
 

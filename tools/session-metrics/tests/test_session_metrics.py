@@ -65,6 +65,13 @@ class ReviewTest(Fixture):
         self.assertEqual(sol["late_findings_on_flagged_files"], 1.0)
 
 
+    def test_line_numbers_do_not_make_another_file(self):
+        rounds = [[{"severity": "Warning", "path": p}] for p in ("a.py:12", "b.py", "b.py", "a.py:40-41")]
+        (self.ledger / "s.jsonl").write_text("".join(
+            json.dumps({"at": NOW - DAY + i * 60, "model": "gpt-6.2-sol", "findings": f,
+                        "counts": {"Critical": 0, "Warning": 1}}) + "\n" for i, f in enumerate(rounds)))
+        self.assertEqual(self.collect()["reviews"]["gpt-6.2-sol"]["late_findings_on_flagged_files"], 1.0)
+
     def test_each_round_counts_for_its_own_reviewer_and_bad_counts_do_not_abort(self):
         lines = [json.dumps({"at": NOW - DAY, "model": "gpt-6.2-sol", "counts": {"Critical": 1, "Warning": 0}}),
                  json.dumps({"at": NOW - DAY + 60, "model": "claude-opus-5-5",

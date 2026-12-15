@@ -1256,7 +1256,7 @@ def hidden_state(path: str, gdir: str, common_dir: str) -> list[str]:
     """Things that can hide changes or history from `git status` and
     `rev-list`, or keep data outside what the checks look at: index entries
     flagged assume-unchanged or skip-worktree, submodules, grafts, an
-    unexpected .git/modules store."""
+    unexpected .git/modules store, a paused rebase or merge with its autostash."""
     reasons = []
     flagged = 0
     for line in git.out(["ls-files", "-v"], path).splitlines():
@@ -1274,6 +1274,16 @@ def hidden_state(path: str, gdir: str, common_dir: str) -> list[str]:
         reasons.append("has submodules (their repositories are not checked)")
     if os.path.exists(os.path.join(common_dir, "info", "grafts")):
         reasons.append("grafts file present (history may be rewritten)")
+    # `rebase --autostash` keeps the uncommitted changes only in the git directory while it is
+    # paused (`rebase-merge/autostash`, `MERGE_AUTOSTASH`): status is clean, no ref names them.
+    paused = [name for name in ("rebase-merge", "rebase-apply", "MERGE_AUTOSTASH")
+              if os.path.lexists(os.path.join(gdir, name))]
+    if "MERGE_AUTOSTASH" not in paused and git.run(
+            ["rev-parse", "--verify", "--quiet", "MERGE_AUTOSTASH"], path, check=False).returncode == 0:
+        paused.append("MERGE_AUTOSTASH")  # in a reftable repository it is no file
+    if paused:
+        reasons.append(f"unfinished rebase or merge ({', '.join(paused)}); it can hold changes "
+                       "that no status or ref shows")
     return reasons
 
 

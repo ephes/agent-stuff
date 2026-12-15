@@ -151,7 +151,7 @@ evaluates the same rules again right before removing.
 |---|---|---|
 | A | removable | clean, nothing unique, every commit on the network remote, idle; a branch whose work is merged (below); a closed or merged legacy Codex job clone (below) |
 | B | removable after bundle | like A, but some commits are on no network branch or tag; they are listed. Only `remove --apply --bundle` removes it (see [Class B: local bundles](#class-b-local-bundles-never-archive-branches)) |
-| C | needs owner | dirty, stash, device backups, non-regenerable ignored files, hidden index flags, submodules, grafts, read-only or unreadable parts, no or unreachable network remote, containment unknown, keep-listed, not inspectable |
+| C | needs owner | dirty, stash, device backups, non-regenerable ignored files, hidden index flags, submodules, grafts, an unfinished rebase or merge, read-only or unreadable parts, no or unreachable network remote, containment unknown, keep-listed, not inspectable |
 | D | keep | in use, referenced by an active work item, work item list incomplete or unreadable, recently active (default 48h, `--min-idle-hours`), owns linked worktrees, objects borrowed by another repository, main checkout |
 
 Merged content. A branch merged by rebase, cherry-pick or squash leaves the

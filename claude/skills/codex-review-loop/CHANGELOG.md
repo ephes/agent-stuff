@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Round gate: `--continue-after "pre-action check"` passes for a changed plan of a B-class live
+  step, which needs a clean round before it runs, whatever the round; the gate refused it. A path
+  with line numbers (`a.py:12`) counts as the file when the gate looks for a Warning that survived a
+  repair. The default slice id starts with the workspace's directory name: two workspaces with a
+  checkout of the same name at the same commit shared one ledger and so one round count.
+
 - Round gate checks the reason (2026-12-15, ops-meta `reviews/session-patterns-20261215.md`,
   Nachtrag "Offen": it only recorded it). `--continue-after` must name a finding of the previous
   round (`#N`, a range `#N-M` of at most 50, or a fingerprint that matches one finding) that is a Critical, or a Warning on a file an earlier

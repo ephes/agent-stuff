@@ -248,7 +248,8 @@ with one difference: the bar does not rise after round 3. A behaviour finding
 here is a Critical or Warning about the live step or its recovery path; each
 one changes the plan, and the changed plan is checked again. The live step
 runs only after a round without one; from round 4 the plan gets simpler (a
-smaller live step, an existing mechanism).
+smaller live step, an existing mechanism), and the round passes the round gate
+with `--continue-after "pre-action check"`.
 
 ### Effort escalation
 
@@ -438,7 +439,7 @@ limit):
 ```bash
 reviewer_model="${REVIEWER_MODEL:-claude-opus-5-5}"
 run_dir="$(mktemp -d -t claude-review.XXXXXX)"
-slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"
+slice_id="${SLICE_ID:-$(basename "$(dirname "$PWD")")-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"
 python3 ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop \
   --repo "$PWD" --run-dir "$run_dir" --model "$reviewer_model" \
   --context-file "$prompt_file" --slice-id "$slice_id" --record-baseline

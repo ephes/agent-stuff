@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import subprocess
 import unittest
 
 from tests.helpers import NET, GitFixture, SourceStatus, ok_signals, sh
@@ -524,6 +525,45 @@ class TestReviewRound1(GitFixture):
         sh("git", "replace", "-f", tip, fake, cwd=cl)
         co = self.by_path(self.build())[cl]
         self.assertEqual(co.cls, "B", co.reasons)
+
+    def test_a_paused_autostash_rebase_is_C(self):
+        """The uncommitted edit is only in the git directory: status is clean."""
+        cl = self.clone(self.url, "ws-cl")
+        self.write(cl, "README.md", "ours\n")
+        self.write(cl, "other.txt", "base\n")
+        sh("git", "add", "-A", cwd=cl)
+        sh("git", "commit", "-qm", "ours", cwd=cl)
+        sh("git", "checkout", "-q", "-b", "side", "HEAD~1", cwd=cl)
+        self.write(cl, "README.md", "theirs\n")
+        self.write(cl, "other.txt", "side\n")
+        sh("git", "add", "-A", cwd=cl)
+        sh("git", "commit", "-qm", "theirs", cwd=cl)
+        self.write(cl, "other.txt", "the uncommitted edit\n")
+        subprocess.run(["git", "rebase", "--autostash", "main"], cwd=cl, capture_output=True, check=False)
+        self.assertTrue(os.path.exists(os.path.join(cl, ".git", "rebase-merge", "autostash")))
+        sh("git", "reset", "-q", "--hard", cwd=cl)
+        self.assertEqual(sh("git", "status", "--porcelain", cwd=cl).strip(), "")
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "C")
+        self.assertIn("unfinished rebase", " ".join(co.reasons))
+
+    def test_a_paused_autostash_merge_is_C(self):
+        cl = self.clone(self.url, "ws-cl")
+        sh("git", "update-ref", "MERGE_AUTOSTASH", "HEAD", cwd=cl)
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "C")
+        self.assertIn("MERGE_AUTOSTASH", " ".join(co.reasons))
+
+    def test_a_paused_autostash_merge_in_a_reftable_is_C(self):
+        cl = self.clone(self.url, "ws-cl")
+        if subprocess.run(["git", "refs", "migrate", "--ref-format=reftable"], cwd=cl,
+                          capture_output=True, check=False).returncode:
+            self.skipTest("this git cannot migrate to reftable")
+        sh("git", "update-ref", "MERGE_AUTOSTASH", "HEAD", cwd=cl)
+        self.assertFalse(os.path.lexists(os.path.join(cl, ".git", "MERGE_AUTOSTASH")))
+        co = self.by_path(self.build())[cl]
+        self.assertEqual(co.cls, "C")
+        self.assertIn("MERGE_AUTOSTASH", " ".join(co.reasons))
 
     def test_grafts_is_C(self):
         cl = self.clone(self.url, "ws-cl")

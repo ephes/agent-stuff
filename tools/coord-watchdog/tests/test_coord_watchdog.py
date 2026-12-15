@@ -738,6 +738,18 @@ class AgentAuthTest(Fixture):
         self.assertEqual(self.keys(out), ["agent-auth-check"])
         self.assertEqual(self.state()["findings"]["agent-auth-check"]["diag"], "owner-step")
 
+    def test_a_failed_reading_keeps_the_open_findings(self):
+        self.auth_rows(("claude-main", "warn", "expires soon"))
+        self.run_check(T0)
+        self.auth_out.write_text("Traceback: boom")
+        _, out = self.run_check(T0 + 61 * MIN)
+        self.assertEqual(sorted(self.keys(out)), ["agent-auth-check", "agent-auth:claude-main:warn"])
+        self.assertEqual(len(self.notifications()), 2)  # the warning and the failed check, once each
+        self.auth_rows(("claude-main", "warn", "expires soon"))
+        _, out = self.run_check(T0 + 122 * MIN)
+        self.assertEqual(self.keys(out), ["agent-auth:claude-main:warn"])
+        self.assertEqual(len(self.notifications()), 2)
+
     def test_disabled(self):
         self.auth_rows(("codex", "crit", "missing"))
         rc, _ = self.run_check(T0, extra={"CW_AUTH_CHECK_MIN": "0"})
