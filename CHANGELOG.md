@@ -5,6 +5,9 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Coordination rules, agent user `vibe`: Jochen's Happy Agent daemon stays permanently (owner
+  2026-12-15); Happy Desktop connects to it and to `vibe@studio`, and sessions as `jochen` remain
+  for work that needs his access. Only the legacy `happy` CLI daemon is retired, through chezmoi.
 - Cleanup rule (`coordination/rules/common.md`): a class B checkout that is to go is removed with
   `workspace-gc remove --apply --bundle` (local bundle in `~/workspaces-archive`), never by pushing
   its commits to GitHub as archive branches (owner 2026-12-15, after 592 `wsarchive/` branches set
