@@ -1,16 +1,17 @@
 # agent-auth
 
-Long-lived logins for the agents of one user on one host: store a Claude token,
-check every agent login of the host, warn before a token expires. Owner decision
-2026-12-15 ("langfristig auf langlebige Tokens für Agenten umstellen"). No
-command prints, logs or passes a token on a command line.
+Long-lived logins for the agents of one user: one command per Claude account and year
+puts a new `claude setup-token` token everywhere it is used; `check` watches every
+agent login of the host and warns before a token expires. Owner decisions
+2026-12-15 ("langfristig auf langlebige Tokens für Agenten umstellen"; "ein Befehl
+pro Konto statt Handarbeit"). No command prints, logs or passes a token on a
+command line.
 
 ```
-tools/agent-auth/bin/agent-auth store claude-main        # paste the `claude setup-token` token
-tools/agent-auth/bin/agent-auth store claude-katharina
+tools/agent-auth/bin/agent-auth setup claude-main        # once a year per account: everything
+tools/agent-auth/bin/agent-auth setup claude-katharina
+tools/agent-auth/bin/agent-auth sync                     # catch up a host that was offline
 tools/agent-auth/bin/agent-auth check [--json]           # exit 0 ok, 1 warning, 2 broken/expired
-tools/agent-auth/bin/agent-auth note vibe-claude [--date YYYY-MM-DD] [--days N] [--remove]
-tools/agent-auth/bin/agent-auth happy-store              # main token into this user's Happy daemon
 ```
 
 ## Why
@@ -29,10 +30,10 @@ Claude Code uses it when it is in `CLAUDE_CODE_OAUTH_TOKEN`.
 
 | Login | Host, user | Place | Read by |
 |-------|------------|-------|---------|
-| Claude main account | studio, atlas; `jochen` | `~/.config/claude-main/oauth-token` (mode 600, one token per host) | agent-run pool `claude` (workers, nested reviews through the attempt's PATH shim, the Codex workers' review relay), coord-watchdog's diagnosis run when it uses the main account |
-| Claude second account | studio, atlas; `jochen` | `~/.config/claude-katharina/oauth-token` (mode 600, one token per host) | agent-run pool `claude-katharina`, obs-triage, coord-watchdog's diagnosis run |
-| Claude main account in Happy | studio; `jochen` | Happy Agent daemon's token store (`agent-auth happy-store`, provider `claude`) | Happy's own Claude loop for `jochen` |
-| Claude for `vibe` | studio; `vibe` | vibe's Happy daemon store (`sudo happy-agent-ctl claude-token`), tokens of their own | vibe's Happy sessions |
+| Claude main account | studio, atlas; `jochen` | `~/.config/claude-main/oauth-token` (mode 600, the same token on both hosts) | agent-run pool `claude` (workers, nested reviews through the attempt's PATH shim, the Codex workers' review relay), coord-watchdog's diagnosis run when it uses the main account |
+| Claude second account | studio, atlas; `jochen` | `~/.config/claude-katharina/oauth-token` (mode 600, the same token on both hosts) | agent-run pool `claude-katharina`, obs-triage, coord-watchdog's diagnosis run |
+| Claude main account in Happy | where `jochen`'s Happy Agent daemon runs (studio, atlas) | the daemon's token store (provider `claude`) | Happy's own Claude loop for `jochen` |
+| Claude for `vibe` | where the `vibe` Happy daemon runs (studio; atlas once deployed) | vibe's daemon store through `happy-agent-ctl claude-token` (accounts `claude` and `claude_2`) | vibe's Happy sessions |
 | Codex | each host and user | `~/.codex/auth.json` (ChatGPT login, file store, mode 600) | Codex workers, codex-review-loop, pi-review-loop |
 
 Why a plain file of mode 600 and not the alternatives:
@@ -40,19 +41,22 @@ Why a plain file of mode 600 and not the alternatives:
 - **Keychain**: the problem itself; not readable headless (ssh, a LaunchAgent
   outside the unlocked GUI session).
 - **chezmoi-encrypted file (age)**: the token would sit in the dotfiles repo,
-  every host would share one token (no per-host revocation), a rotation would
-  be a commit plus `chezmoi apply` on both hosts, and any process that can read
+  a rotation would be a commit plus `chezmoi apply` on both hosts (`setup`
+  reaches both hosts itself), and any process that can read
   `~/.config/sops/age/keys.txt` could decrypt it. It adds nothing over a local
   file of mode 600, which FileVault protects at rest.
 - **File 600** (chosen): readable headless by the user's own processes only,
   the same trust boundary as `~/.codex/auth.json` and the keychain for the GUI
   session (an agent that runs as `jochen` can read all three); agent-run already
   reads it. `vibe` cannot read `/Users/jochen` (ops-control `agent_user`), so it
-  never sees these files; vibe gets its own tokens through `happy-agent-ctl`.
+  never sees these files; its daemon gets the token through `happy-agent-ctl`,
+  which root runs and which keeps it in the daemon's own store.
 
-The token files are not managed by chezmoi and must never be copied to another
-user. The file's modification time is the token's creation date: write it only
-with `agent-auth store`, never `touch` it.
+One token per account serves every place (both hosts, both Happy daemons):
+simpler than a token per host, and one `setup` renews all of them. The token
+files are not managed by chezmoi. The file's modification time is the token's
+creation date: write it only with `agent-auth` (`setup`, `sync`, `store`), never
+`touch` it; `sync` carries the date to the other host.
 
 The interactive keychain login stays in use where a token cannot replace it:
 `claude-usage-read` (the 15-minute usage collector) reads `/usage`, which needs
@@ -64,17 +68,19 @@ meant for inference. Interactive sessions keep the keychain login as well.
 - A `claude setup-token` token lasts 365 days (`AGENT_AUTH_TOKEN_DAYS`). `check`
   warns from 30 days before the end (`AGENT_AUTH_WARN_DAYS`) and reports an
   expired token as critical.
-- Rotation: when the warning comes, create a new token and `store` it again (the
-  file is replaced atomically, its date restarts). If claude.ai lists the old
+- Rotation: when the warning comes, run `agent-auth setup ACCOUNT` again (every
+  place gets the new token, the dates restart). If claude.ai lists the old
   token, revoke it there.
 - `check` also warns about a Claude account with no token file (keychain only)
   and reports one with no login at all as critical; it warns about a Codex login
   that has not refreshed for 14 days (`AGENT_AUTH_CODEX_REFRESH_WARN_DAYS`; Codex
   refreshes after about 8 days in use) or that runs on an API key (paid per
   token), and reports a missing or unreadable `auth.json` as critical.
-- Tokens kept where this user cannot look (vibe's daemon store) get their
-  creation date recorded with `note` in `~/.config/agent-auth/dates.json` (dates
-  only, mode 600); `check` treats them like the token files.
+- Tokens kept where this user cannot look (the Happy daemons' stores) get their
+  creation date recorded in `~/.config/agent-auth/dates.json` of that host (dates
+  and a 16-digit hash prefix that tells tokens apart, mode 600; `setup` and `sync`
+  write it, `note` by hand); `check` treats them like the token files. Every
+  warning names the one command that fixes it: `agent-auth setup ACCOUNT`.
 - coord-watchdog (studio and atlas, LaunchAgent every 5 minutes) runs
   `check --json` every hour on its own host. A warning becomes the finding
   `agent-auth:<login>:warn`, a broken login `agent-auth:<login>:crit`; both go to the owner at
@@ -96,60 +102,87 @@ login in `~/.codex/auth.json` and refreshes it itself, also headless. Rules:
 
 ## Commands
 
-- `store ACCOUNT`: reads the token from stdin (a hidden prompt on a terminal),
-  refuses anything that is not shaped like a `setup-token` token (and a terminal
-  on which the input cannot be hidden), checks it with
-  one tiny inference call (`claude -p`, model `claude-haiku-5-5`, no tools,
-  settings, MCP or session, in a scratch directory, the token only in the
-  child's environment, without inherited `ANTHROPIC_*` or `CLAUDE_CODE_USE_*`
-  variables, so it reaches Anthropic's own endpoint only), and only then writes the file (directory mode 700, file
-  mode 600, atomic replace) and confirms with `claude auth status`.
-  `--no-verify` skips the inference call (for example without network).
+- `setup ACCOUNT [--paste] [--no-vibe]` (the yearly command; run it in a terminal
+  on studio or atlas, as `jochen`):
+  1. Runs `claude setup-token` on a pseudo-terminal of its own and relays your
+     terminal to it. The browser confirmation is the only manual step:
+     `claude-main` opens the default browser (signed in to the main account);
+     `claude-katharina` opens none (`BROWSER=/usr/bin/true`), you copy the URL
+     it shows into a private window and sign in there as Katharina. Over ssh
+     (no browser) the same URL works, then paste the code it shows. As soon as
+     the token screen begins, nothing more reaches your terminal; the token is
+     read off an emulated screen (the renderer rewrites only changed cells, so
+     the output stream alone does not hold it; the child's terminal is at least
+     240 columns wide so the token never wraps), the child is ended, the
+     terminal modes it switched on are reset. `--paste` reads the token from a
+     hidden prompt instead (fallback: run `claude setup-token` yourself).
+  2. Checks it here with one tiny inference call (`claude -p`, model
+     `claude-haiku-5-5`, no tools, settings, MCP or session, in a scratch
+     directory, the token only in the child's environment, without inherited
+     `ANTHROPIC_*` or `CLAUDE_CODE_USE_*` variables, so it reaches Anthropic's
+     own endpoint only); a token that fails goes nowhere. Then it writes the
+     token file (directory 700, file 600, atomic) and confirms with
+     `claude auth status`, and puts the main account's token into this user's
+     Happy daemon where one runs (`~/.happy/agent/server.sock`, `PUT
+     /v0/providers/claude/token`, the daemon's inference check).
+  3. Each other host (`AGENT_AUTH_HOSTS`, default `studio atlas`): over
+     `ssh -T` (BatchMode) this very module is sent on stdin and run there
+     with `python3 -I`, the token after it on stdin; the far end does step 2
+     on its own (token file with the same date, its own inference check, its
+     Happy daemon). A host that cannot be reached is reported, the rest goes
+     on.
+  4. vibe's Happy daemon on each host where `happy-agent-ctl` is installed
+     (`claude-main` into its account `claude`, `claude-katharina` into
+     `claude_2`): as `ssh root@HOST` (the owner's key; studio, no password)
+     `happy-agent-ctl claude-token ACCOUNT < ~jochen/.config/…/oauth-token`;
+     where root is not let in, one `sudo` (here) or one `sudo` over `ssh -t`
+     (another host) instead, which asks for the password once.
+     `--no-vibe` skips these.
+  5. Ends with one line per place (`ok`, `unchanged`, `newer`, `skipped`,
+     `missing` with the reason); exit 1 when one is missing.
+- `sync [ACCOUNT ...] [--no-vibe]`: the same steps 2 to 5 from this host's token
+  file (all accounts that have one, or the named ones) for the places a `setup`
+  missed (a host offline, a failed sudo). A place that already holds the token
+  is left alone (`unchanged`, no sudo), one with a newer token too (`newer`:
+  run `sync` on the host that has it).
 - `check [--json]`: one row per login (`claude-main`, `claude-katharina`,
   `codex`, noted names) with status, source, detail and, for tokens, the
   expiry date. Starts `claude auth status` only for an account without a token
   file.
-- `note NAME`: record a token's creation date (default today, `--date`),
-  `--days` lifetime (1 to 3660), `--remove`. Names: lower-case letters, digits, `@._-`.
-- `happy-store [PROVIDER]`: puts the `claude-main` token file's token into this
-  user's own Happy Agent daemon (`~/.happy/agent/server.sock`, `PUT
-  /v0/providers/claude/token`, as `happy-agent-ctl claude-token` does for vibe),
-  runs the daemon's inference check and records `happy-claude` with the token
-  file's date. Happy's "Claude Code · Opus" harness starts Claude Code, which
-  may keep using its own (keychain) login; that part is not covered.
+- Single steps (kept for repairs): `store ACCOUNT [--no-verify]` (token from
+  stdin into this host's file, step 2 without the Happy daemon),
+  `happy-store [PROVIDER]` (this host's `claude-main` file into this user's
+  Happy daemon), `note NAME [--date YYYY-MM-DD] [--days N] [--remove]` (record a
+  token date by hand; names: lower-case letters, digits, `@._-`). `receive` is
+  the far end of steps 3 and 4.
 
 Settings (environment): `AGENT_AUTH_CLAUDE_BIN`, `AGENT_AUTH_CODEX_HOME`
 (`~/.codex`), `AGENT_AUTH_DATES_FILE`, `AGENT_AUTH_HAPPY_DIR`
 (`~/.happy/agent`), `AGENT_AUTH_TOKEN_DAYS`, `AGENT_AUTH_WARN_DAYS`,
-`AGENT_AUTH_CODEX_REFRESH_WARN_DAYS`, `AGENT_AUTH_VERIFY_MODEL`.
+`AGENT_AUTH_CODEX_REFRESH_WARN_DAYS`, `AGENT_AUTH_VERIFY_MODEL`,
+`AGENT_AUTH_HOSTS` (`studio atlas`), `AGENT_AUTH_HOST` (this host's name, default
+the short hostname), `AGENT_AUTH_SSH` (`ssh`), `AGENT_AUTH_REMOTE_PYTHON`
+(`python3`), `AGENT_AUTH_SUDO` (`sudo`), `AGENT_AUTH_VIBE_CTL`
+(`/usr/local/libexec/happy-agent/happy-agent-ctl`), `AGENT_AUTH_SETUP_TIMEOUT`
+(900 seconds for the sign-in), `AGENT_AUTH_SETUP_QUIET` (2 seconds of quiet
+after the token screen).
 
 ## Owner steps
 
-Per host as `jochen` (studio and atlas; on atlas over ssh `claude setup-token`
-prints a URL to open in any browser and asks for the code). Sign in to the
-right claude.ai account in the browser (a private window for the second
-account), copy the printed token and paste it at the hidden prompt:
+Once a year per account, in a terminal on studio (or atlas) as `jochen`:
 
 ```
-claude setup-token                                   # main account
-~/projects/agent-stuff/tools/agent-auth/bin/agent-auth store claude-main
-claude setup-token                                   # second account (Katharina)
-~/projects/agent-stuff/tools/agent-auth/bin/agent-auth store claude-katharina
-~/projects/agent-stuff/tools/agent-auth/bin/agent-auth happy-store   # studio, optional
-~/projects/agent-stuff/tools/agent-auth/bin/agent-auth check
+~/projects/agent-stuff/tools/agent-auth/bin/agent-auth setup claude-main
+~/projects/agent-stuff/tools/agent-auth/bin/agent-auth setup claude-katharina   # with Katharina
 ```
 
-For `vibe` on studio (new tokens, never the ones above; vibe's daemon has the
-Claude accounts `claude` and `claude_2`, `sudo happy-agent-ctl health` lists them):
+The first confirms in the default browser with the main account. The second
+opens no browser: copy the URL it shows into a private window, Katharina signs
+in there and allows access. If a host was offline, run `agent-auth sync` once it
+is back. If reading the token ever fails (a changed `claude setup-token`
+screen): `claude setup-token`, then `agent-auth setup ACCOUNT --paste` and paste
+the token at the hidden prompt.
 
-```
-claude setup-token                                   # main account, copy the token
-sudo /usr/local/libexec/happy-agent/happy-agent-ctl claude-token            # paste; verifies
-~/projects/agent-stuff/tools/agent-auth/bin/agent-auth note vibe-claude
-claude setup-token                                   # second account
-sudo /usr/local/libexec/happy-agent/happy-agent-ctl claude-token claude_2   # paste; verifies
-~/projects/agent-stuff/tools/agent-auth/bin/agent-auth note vibe-claude-2
-```
-
-Tests: `python3 -m unittest discover -s tests -t .` (hermetic: stub `claude`,
-scratch HOME, a fake Happy daemon socket).
+Tests: `python3 -m unittest discover -s tests -t .` (hermetic: stub `claude` and
+`claude setup-token` on a pty, scratch HOME, a fake Happy daemon socket, fake
+`ssh`, `sudo` and `happy-agent-ctl` with one HOME per host).

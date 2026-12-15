@@ -11,6 +11,17 @@ the coord-watchdog diagnosis run read it from a file of mode 600 where one exist
 
 Commands (none ever prints, logs or passes a token on a command line):
 
+  setup ACCOUNT [--paste] [--no-vibe]
+                       the yearly command: runs `claude setup-token` on a pty of its own (the browser
+                       confirmation is the only manual step), reads the token off its screen without
+                       showing it, checks it and puts it everywhere this account is used: the token
+                       file on this host and on the other hosts (ssh, token on stdin), this user's
+                       Happy daemon (claude-main) and the vibe Happy daemon (one sudo per host).
+                       Ends with one line per place.
+  sync [ACCOUNT ...] [--no-vibe]
+                       the same distribution from this host's token file, for places a `setup` could
+                       not reach (a host offline, a sudo skipped); places that already hold the token
+                       or a newer one are left alone.
   store ACCOUNT        read a `claude setup-token` token from stdin (hidden prompt on a terminal),
                        check it with one tiny inference call, then write the file atomically
                        (mode 600). The file's modification time is the token's creation date.
@@ -32,18 +43,26 @@ Python 3.9+, stdlib only.
 from __future__ import annotations
 
 import argparse
+import codecs
 import datetime as dt
 import getpass
+import hashlib
 import http.client
 import json
 import os
 import re
+import select
+import shlex
 import shutil
+import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import time
+import unicodedata
 import warnings
 from pathlib import Path
 
@@ -58,6 +77,18 @@ ACCOUNTS = {
     "claude-main": (".config/claude-main/oauth-token", None),
     "claude-katharina": (".config/claude-katharina/oauth-token", ".claude-katharina"),
 }
+# Who confirms `claude setup-token` in the browser, and whether the browser may open by itself (the
+# default browser is signed in to the main account; the second account signs in in a private window).
+SIGN_IN = {
+    "claude-main": ("Jochen's main claude.ai account", True),
+    "claude-katharina": ("Katharina's claude.ai account", False),
+}
+# The vibe Happy daemon's Claude account per token account (ops-deploy happy_agent declares
+# `claude_2`), and the names under which their dates are noted.
+VIBE_ACCOUNT = {"claude-main": "claude", "claude-katharina": "claude_2"}
+VIBE_NOTE = {"claude-main": "vibe-claude", "claude-katharina": "vibe-claude-2"}
+HAPPY_NOTE = "happy-claude"
+NOTE_ACCOUNT = {HAPPY_NOTE: "claude-main", "vibe-claude": "claude-main", "vibe-claude-2": "claude-katharina"}
 # `claude setup-token` prints an OAuth token of this shape (never echoed; only matched).
 TOKEN_RE = re.compile(r"sk-ant-oat01-[A-Za-z0-9_-]{20,400}")
 SECRETISH = re.compile(r"sk-ant-[A-Za-z0-9_-]+|[A-Za-z0-9_-]{40,}")
@@ -105,6 +136,25 @@ def happy_dir() -> Path:
     return Path(setting("HAPPY_DIR", str(home() / ".happy/agent"))).expanduser()
 
 
+def this_host() -> str:
+    return setting("HOST", socket.gethostname().split(".")[0].lower())
+
+
+def peers() -> list[str]:
+    """The other hosts where this user's agents run (ssh aliases)."""
+    hosts = setting("HOSTS", "studio atlas").split()
+    return [h for h in dict.fromkeys(hosts) if h != this_host()]
+
+
+def vibe_ctl() -> str:
+    return setting("VIBE_CTL", "/usr/local/libexec/happy-agent/happy-agent-ctl")
+
+
+def fingerprint(token: str) -> str:
+    """A short hash to tell two tokens apart; reveals nothing usable."""
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
 def scrub(text: str, limit: int = 160) -> str:
     """A short, single-line text with anything token-shaped removed."""
     return SECRETISH.sub("<redacted>", " ".join(str(text).split()))[:limit]
@@ -144,13 +194,9 @@ def expiry_row(name: str, source: str, created: dt.date, days: int, what: str) -
 
 
 def fix_hint(name: str) -> str:
-    if name in ACCOUNTS:
-        return f"`claude setup-token`, then `agent-auth store {name}`"
-    if name.startswith("happy-"):
-        return "`agent-auth happy-store` after a new claude-main token"
-    if name.startswith("vibe-"):
-        return ("`claude setup-token` into `sudo happy-agent-ctl claude-token <account>` (the vibe "
-                f"daemon account this date belongs to), then `agent-auth note {name}`")
+    account = name if name in ACCOUNTS else NOTE_ACCOUNT.get(name)
+    if account:
+        return f"`agent-auth setup {account}`"
     return "see tools/agent-auth/README.md"
 
 
@@ -213,8 +259,7 @@ def check_claude(account: str) -> dict:
             ok_shape = False
         if not ok_shape:
             return row(account, CRIT, "token-file",
-                       f"{path} does not hold a `claude setup-token` token; store it again "
-                       f"(`agent-auth store {account}`)")
+                       f"{path} does not hold a `claude setup-token` token; {fix_hint(account)}")
         created = dt.datetime.fromtimestamp(st.st_mtime).date()
         return expiry_row(account, "token-file", created, token_days(), "token")
     status = auth_status(account)
@@ -412,29 +457,50 @@ def cmd_store(args) -> int:
 # ---------------------------------------------------------------- note
 
 
+def note_date(name: str, created: dt.date, fp: str | None = None, days: int | None = None) -> None:
+    data = read_dates()
+    entry = {"created": created.isoformat(), "days": token_days() if days is None else days}
+    if fp:
+        entry["fp"] = fp
+    data[name] = entry
+    write_private(dates_file(), json.dumps(data, indent=1, sort_keys=True) + "\n")
+
+
+def noted(name: str) -> dict:
+    try:
+        entry = read_dates().get(name)
+    except SystemExit:
+        return {}
+    return entry if isinstance(entry, dict) else {}
+
+
 def cmd_note(args) -> int:
     if not NAME_RE.fullmatch(args.name) or args.name in ACCOUNTS or args.name == "codex":
         print("agent-auth: NAME: lower-case letters, digits and @._- (not a token-file account)",
               file=sys.stderr)
         return 2
+    if args.fingerprint and not re.fullmatch(r"[0-9a-f]{16}", args.fingerprint):
+        print("agent-auth: --fingerprint: 16 hex digits", file=sys.stderr)
+        return 2
     data = read_dates()
     if args.remove:
         data.pop(args.name, None)
-    else:
-        try:
-            if args.date and not DATE_RE.fullmatch(args.date):
-                raise ValueError
-            created = dt.date.fromisoformat(args.date) if args.date else today()
-        except ValueError:
-            print("agent-auth: --date: YYYY-MM-DD", file=sys.stderr)
-            return 2
-        days = token_days() if args.days is None else args.days
-        if not 1 <= days <= MAX_DAYS:
-            print(f"agent-auth: lifetime (--days or AGENT_AUTH_TOKEN_DAYS): 1..{MAX_DAYS}", file=sys.stderr)
-            return 2
-        data[args.name] = {"created": created.isoformat(), "days": days}
-    write_private(dates_file(), json.dumps(data, indent=1, sort_keys=True) + "\n")
-    print(f"{args.name}: {'removed' if args.remove else 'recorded ' + data[args.name]['created']}")
+        write_private(dates_file(), json.dumps(data, indent=1, sort_keys=True) + "\n")
+        print(f"{args.name}: removed")
+        return 0
+    try:
+        if args.date and not DATE_RE.fullmatch(args.date):
+            raise ValueError
+        created = dt.date.fromisoformat(args.date) if args.date else today()
+    except ValueError:
+        print("agent-auth: --date: YYYY-MM-DD", file=sys.stderr)
+        return 2
+    days = token_days() if args.days is None else args.days
+    if not 1 <= days <= MAX_DAYS:
+        print(f"agent-auth: lifetime (--days or AGENT_AUTH_TOKEN_DAYS): 1..{MAX_DAYS}", file=sys.stderr)
+        return 2
+    note_date(args.name, created, args.fingerprint, days)
+    print(f"{args.name}: recorded {created.isoformat()}")
     return 0
 
 
@@ -475,6 +541,21 @@ def happy_api(method: str, path: str, body: dict | None = None, timeout: float =
     return response.status, parsed if isinstance(parsed, dict) else {}
 
 
+def happy_put(provider: str, token: str) -> tuple[bool, str]:
+    """Put ``token`` into this user's Happy daemon and run its inference check."""
+    try:
+        status, body = happy_api("PUT", f"/v0/providers/{provider}/token", {"token": token})
+        if status != 200:
+            return False, f"Happy daemon refused the token: HTTP {status} {scrub(body.get('code') or '', 40)}"
+        status, body = happy_api("POST", f"/v0/providers/{provider}/verify", {"level": "inference"},
+                                 timeout=180)
+    except (OSError, http.client.HTTPException) as exc:
+        return False, (f"Happy daemon not reachable ({type(exc).__name__}); is Happy Agent running "
+                       "as this user?")
+    outcome = scrub(body.get("status") or "", 20) if status == 200 else f"HTTP {status}"
+    return outcome == "passed", f"token saved for provider {provider}; verify {provider}: {outcome}"
+
+
 def cmd_happy_store(args) -> int:
     if not re.fullmatch(r"[a-z0-9_-]{1,32}", args.provider):
         print("agent-auth: provider: [a-z0-9_-]", file=sys.stderr)
@@ -486,30 +567,645 @@ def cmd_happy_store(args) -> int:
         return 2
     token = path.read_text().strip()
     created = dt.datetime.fromtimestamp(path.stat().st_mtime).date()
+    ok, detail = happy_put(args.provider, token)
+    print(f"happy: {detail}")
+    if ok and args.provider == "claude":
+        note_date(HAPPY_NOTE, created, fingerprint(token))
+    return 0 if ok else 1
+
+
+# ---------------------------------------------------------------- screen
+
+
+class Screen:
+    """Just enough of a terminal to read what `claude setup-token` draws.
+
+    Its renderer only rewrites the cells that change, so the token is not one run of characters in
+    the output stream; it is one on the screen. Text, cursor moves and erases are followed; colours,
+    modes, queries and OSC strings are skipped.
+    """
+
+    def __init__(self, cols: int, rows: int):
+        self.cols, self.rows = max(cols, 2), max(rows, 2)
+        self.lines: list[list[str]] = [[]]
+        self.top = self.y = self.x = 0
+        self.saved = (0, 0)
+        self.state, self.seq = "text", ""
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+    def resize(self, cols: int, rows: int) -> None:
+        self.cols, self.rows = max(cols, 2), max(rows, 2)
+        self.x = min(self.x, self.cols - 1)
+
+    def feed(self, data: bytes) -> None:
+        for ch in self.decoder.decode(data):
+            self._char(ch)
+
+    def text(self) -> list[str]:
+        return ["".join(line).rstrip() for line in self.lines]
+
+    def tokens(self) -> set[str]:
+        found = set()
+        for line in self.text():
+            for m in re.finditer(r"sk-ant-oat01-[A-Za-z0-9_-]+", line):
+                if TOKEN_RE.fullmatch(m.group()):
+                    found.add(m.group())
+        return found
+
+    def shows_token(self) -> bool:
+        """The token screen has begun (or a token-shaped prefix is on screen)."""
+        return any(re.search(r"sk-ant|OAuth token \(|token created", line) for line in self.text())
+
+    def _line(self, y: int) -> list[str]:
+        while len(self.lines) <= y:
+            self.lines.append([])
+        return self.lines[y]
+
+    def _lf(self) -> None:
+        self.y += 1
+        if self.y >= self.top + self.rows:
+            self.top = self.y - self.rows + 1
+        self._line(self.y)
+
+    def _put(self, ch: str) -> None:
+        if unicodedata.combining(ch):
+            return
+        width = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if self.x + width > self.cols:
+            self.x = 0
+            self._lf()
+        line = self._line(self.y)
+        while len(line) < self.x + width:
+            line.append(" ")
+        line[self.x] = ch
+        if width == 2:
+            line[self.x + 1] = ""
+        self.x += width
+
+    def _char(self, ch: str) -> None:
+        state = self.state
+        if state == "text":
+            if ch == "\x1b":
+                self.state = "esc"
+            elif ch == "\r":
+                self.x = 0
+            elif ch in "\n\x0b\x0c":
+                self._lf()
+            elif ch == "\b":
+                self.x = max(0, self.x - 1)
+            elif ch == "\t":
+                self.x = min(self.cols - 1, (self.x // 8 + 1) * 8)
+            elif ch >= " " and ch != "\x7f":
+                self._put(ch)
+        elif state == "esc":
+            self.state = "text"
+            if ch == "[":
+                self.state, self.seq = "csi", ""
+            elif ch in "]PX^_":
+                self.state = "string"
+            elif ch in "()*+#%":
+                self.state = "esc1"
+            elif ch == "7":
+                self.saved = (self.y - self.top, self.x)
+            elif ch == "8":
+                self.y = self.top + min(self.saved[0], self.rows - 1)
+                self.x = min(self.saved[1], self.cols - 1)
+                self._line(self.y)
+            elif ch == "M":
+                self.y = max(self.top, self.y - 1)
+            elif ch == "c":
+                self.lines, self.top, self.y, self.x = [[]], 0, 0, 0
+        elif state == "esc1":
+            self.state = "text"
+        elif state == "string":  # OSC, DCS, ...: up to BEL or ESC backslash
+            if ch == "\x07":
+                self.state = "text"
+            elif ch == "\x1b":
+                self.state = "string-esc"
+        elif state == "string-esc":
+            self.state = "text"
+            if ch != "\\":
+                self._char("\x1b")
+                self._char(ch)
+        elif state == "csi":
+            if "\x40" <= ch <= "\x7e":
+                self.state = "text"
+                self._csi(self.seq, ch)
+            elif ch == "\x1b":
+                self.state = "esc"
+            elif len(self.seq) < 64:
+                self.seq += ch
+
+    def _csi(self, params: str, final: str) -> None:
+        if params[:1] in ("?", "<", ">", "="):  # modes, keyboard protocols, queries
+            return
+        nums = []
+        for part in params.split(";") if params else []:
+            nums.append(int(part) if part.isdigit() else 0)
+        n = nums[0] if nums and nums[0] > 0 else 1
+        line = self._line(self.y)
+        if final == "A":
+            self.y = max(self.top, self.y - n)
+        elif final == "B":
+            self.y = min(self.top + self.rows - 1, self.y + n)
+        elif final == "C":
+            self.x = min(self.cols - 1, self.x + n)
+        elif final == "D":
+            self.x = max(0, self.x - n)
+        elif final == "E":
+            self.y, self.x = min(self.top + self.rows - 1, self.y + n), 0
+        elif final == "F":
+            self.y, self.x = max(self.top, self.y - n), 0
+        elif final in "G`":
+            self.x = min(self.cols, n) - 1
+        elif final in "Hf":
+            row = nums[0] if nums and nums[0] > 0 else 1
+            col = nums[1] if len(nums) > 1 and nums[1] > 0 else 1
+            self.y = self.top + min(row, self.rows) - 1
+            self.x = min(col, self.cols) - 1
+        elif final == "d":
+            self.y = self.top + min(n, self.rows) - 1
+        elif final == "J":
+            mode = nums[0] if nums else 0
+            if mode == 0:
+                del line[self.x:]
+                for y in range(self.y + 1, len(self.lines)):
+                    self.lines[y] = []
+            elif mode == 1:
+                for y in range(self.top, self.y):
+                    self.lines[y] = []
+                line[:self.x + 1] = [" "] * min(len(line), self.x + 1)
+            else:
+                for y in range(0 if mode == 3 else self.top, len(self.lines)):
+                    self.lines[y] = []
+        elif final == "K":
+            mode = nums[0] if nums else 0
+            if mode == 0:
+                del line[self.x:]
+            elif mode == 1:
+                line[:self.x + 1] = [" "] * min(len(line), self.x + 1)
+            else:
+                line.clear()
+        elif final == "X":
+            for i in range(self.x, min(len(line), self.x + n)):
+                line[i] = " "
+        elif final == "P":
+            del line[self.x:self.x + n]
+        elif final == "@":
+            line[self.x:self.x] = [" "] * n if self.x <= len(line) else []
+        elif final == "L":
+            for _ in range(n):
+                self.lines.insert(self.y, [])
+        elif final == "M":
+            del self.lines[self.y:self.y + n]
+        self._line(self.y)
+
+
+# ---------------------------------------------------------------- setup-token on a pty
+
+# The child's terminal is at least this wide, so the token (about 108 characters) is never wrapped.
+WIDE = 240
+# Modes the setup-token screen may switch on; restored when its own exit sequence is not shown.
+TERMINAL_RESET = ("\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1004l\x1b[?2031l\x1b[?1000l\x1b[?1002l"
+                  "\x1b[?1003l\x1b[?1006l\x1b[?1049l")
+
+
+def write_all(fd: int, data: bytes) -> None:
+    while data:
+        try:
+            done = os.write(fd, data)
+        except InterruptedError:
+            continue
+        except BlockingIOError:
+            select.select([], [fd], [], 1)
+            continue
+        data = data[done:]
+
+
+def stop_child(pid: int) -> int | None:
+    """End the setup-token child (by its PID) and reap it; its exit status, or None."""
+    for sig, wait in ((None, 1.0), (signal.SIGTERM, 3.0), (signal.SIGKILL, 3.0)):
+        if sig is not None:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        end = time.monotonic() + wait
+        while True:
+            try:
+                done, status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                return None
+            if done:
+                return os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else status
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.05)
+    return None
+
+
+def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tuple[str | None, str]:
+    """Run `claude setup-token` on a pty of its own, the user's terminal relayed to it, until the
+    token screen begins; from then on nothing more reaches the user's terminal, and the token is
+    read off the emulated screen. Returns (token or None, reason)."""
+    import fcntl
+    import pty
+    import termios
+    import tty
+
+    env = claude_env(account, None)
+    env.setdefault("TERM", "xterm-256color")
+    if not SIGN_IN[account][1]:
+        env["BROWSER"] = "/usr/bin/true"  # no automatic browser: the private window is the user's
     try:
-        status, body = happy_api("PUT", f"/v0/providers/{args.provider}/token", {"token": token})
-        if status != 200:
-            print(f"agent-auth: Happy daemon refused the token: HTTP {status} "
-                  f"{scrub(body.get('code') or '', 40)}", file=sys.stderr)
+        size = os.get_terminal_size(user_out)
+        cols, rows = size.columns, size.lines
+    except OSError:
+        cols, rows = 100, 30
+    screen = Screen(max(cols, WIDE), rows)
+    argv = [claude_bin(), "setup-token"]
+    pid, master = pty.fork()
+    if pid == 0:  # child
+        try:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, max(cols, WIDE), 0, 0))
+            os.execvpe(argv[0], argv, env)
+        finally:
+            os._exit(127)
+    saved = None
+    if os.isatty(user_in):
+        saved = termios.tcgetattr(user_in)
+        tty.setraw(user_in)
+    resized: list[int] = []
+    try:
+        old_winch = signal.signal(signal.SIGWINCH, lambda *_: resized.append(1))
+    except ValueError:  # not the main thread
+        old_winch = None
+    quiet = float(setting("SETUP_QUIET", "2"))
+    deadline = time.monotonic() + float(setting("SETUP_TIMEOUT", "900"))
+    hidden, in_open, last, pushes, other_keys = False, True, time.monotonic(), 0, False
+    reset = (TERMINAL_RESET + "\r\n").encode()
+    reason = "`claude setup-token` ended without showing a token"
+    try:
+        while True:
+            now = time.monotonic()
+            if now > deadline:
+                reason = "`claude setup-token` did not finish in time"
+                break
+            if hidden and screen.tokens() and now - last > quiet:
+                break
+            if resized:
+                resized.clear()
+                try:
+                    size = os.get_terminal_size(user_out)
+                    fcntl.ioctl(master, termios.TIOCSWINSZ,
+                                struct.pack("HHHH", size.lines, max(size.columns, WIDE), 0, 0))
+                    screen.resize(max(size.columns, WIDE), size.lines)
+                except OSError:
+                    pass
+            fds = [master] + ([user_in] if in_open else [])
+            try:
+                ready, _, _ = select.select(fds, [], [], 0.2)
+            except InterruptedError:
+                continue
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                last = time.monotonic()
+                screen.feed(data)
+                if not hidden and screen.shows_token():
+                    hidden = True
+                    write_all(user_out, reset)
+                if not hidden:
+                    pushes += len(re.findall(rb"\x1b\[>\d*u", data)) - len(re.findall(rb"\x1b\[<\d*u", data))
+                    other_keys = other_keys or b"\x1b[>4;" in data
+                    reset = (TERMINAL_RESET + "\x1b[<u" * max(0, min(pushes, 8))
+                             + ("\x1b[>4m" if other_keys else "") + "\r\n").encode()
+                    write_all(user_out, data)
+            if in_open and user_in in ready:
+                try:
+                    data = os.read(user_in, 4096)
+                except OSError:
+                    data = b""
+                if not data:
+                    in_open = False
+                elif not hidden:
+                    write_all(master, data)
+    finally:
+        code = stop_child(pid)
+        os.close(master)
+        if not hidden:  # a child ended early may not have restored the modes it switched on
+            write_all(user_out, reset)
+        if saved is not None:
+            termios.tcsetattr(user_in, termios.TCSADRAIN, saved)
+        if old_winch is not None:
+            signal.signal(signal.SIGWINCH, old_winch)
+    found = screen.tokens()
+    if len(found) == 1:
+        return found.pop(), "token read"
+    if len(found) > 1:
+        return None, "more than one token-shaped string on the setup-token screen"
+    if code not in (None, 0):
+        reason += f" (exit {code})"
+    if hidden:  # what the hidden screen said, without anything token-shaped
+        shown = [scrub(line, 200) for line in screen.text() if line.strip()][-8:]
+        reason += "; its last lines:\n  " + "\n  ".join(shown)
+    return None, reason
+
+
+# ---------------------------------------------------------------- the places of one token
+
+
+def place(host: str, target: str, status: str, detail: str = "") -> dict:
+    return {"host": host, "target": target, "status": status, "detail": scrub(detail, 200)}
+
+
+def token_from_file(account: str) -> tuple[str | None, float]:
+    path = home() / ACCOUNTS[account][0]
+    try:
+        st = path.lstat()
+        if file_problem(path, st):
+            return None, 0.0
+        token = path.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None, 0.0
+    return (token if TOKEN_RE.fullmatch(token) else None), st.st_mtime
+
+
+def day_of(ts: float) -> dt.date:
+    return dt.datetime.fromtimestamp(ts).date()
+
+
+def put_token_file(account: str, token: str, created: float, force: bool) -> dict:
+    """This user's token file on this host: checked with one inference call, written, dated."""
+    host, user, path = this_host(), getpass.getuser(), home() / ACCOUNTS[account][0]
+    if not force:
+        held, held_created = token_from_file(account)
+        if held == token:
+            return place(host, user, "unchanged", f"{path} holds this token")
+        if held is not None and held_created > created + 60:
+            return place(host, user, "newer", f"{path} holds a newer token; run `agent-auth sync` on {host}")
+    ok, why = live_check(account, token)
+    if not ok:
+        return place(host, user, "missing", why)
+    write_private(path, token + "\n")
+    os.utime(path, (created, created))
+    status = auth_status(account, token)
+    if not (status and status.get("loggedIn") is True):
+        return place(host, user, "missing", "stored, but `claude auth status` reports no login with it")
+    expires = day_of(created) + dt.timedelta(days=token_days())
+    return place(host, user, "ok", f"{path}, expires about {expires}")
+
+
+def put_happy(account: str, token: str, created: float, force: bool) -> dict | None:
+    """This user's own Happy daemon (main account only), where one runs on this host."""
+    if account != "claude-main" or not (happy_dir() / "server.sock").exists():
+        return None
+    host, entry = this_host(), noted(HAPPY_NOTE)
+    if not force and entry.get("fp") == fingerprint(token):
+        return place(host, "happy", "unchanged", "the Happy daemon holds this token")
+    if not force and str(entry.get("created", "")) > day_of(created).isoformat():
+        return place(host, "happy", "newer", f"the Happy daemon holds a newer token; `agent-auth sync` on {host}")
+    ok, detail = happy_put("claude", token)
+    if ok:
+        note_date(HAPPY_NOTE, day_of(created), fingerprint(token))
+    return place(host, "happy", "ok" if ok else "missing", detail)
+
+
+def vibe_state(account: str, token: str, created: float) -> str:
+    """absent (no vibe daemon here), current, newer or needed."""
+    if not os.path.exists(vibe_ctl()):
+        return "absent"
+    entry = noted(VIBE_NOTE[account])
+    if entry.get("fp") == fingerprint(token):
+        return "current"
+    if str(entry.get("created", "")) > day_of(created).isoformat():
+        return "newer"
+    return "needed"
+
+
+def sudo_bin() -> str:
+    return setting("SUDO", "sudo")
+
+
+def run_interactive(argv: list[str], **kwargs) -> int:
+    """A command that may ask for a password on the terminal; Ctrl-C ends only it."""
+    try:
+        return subprocess.run(argv, check=False, **kwargs).returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError:
+        return 127
+
+
+def put_vibe(host: str, account: str, token: str, created: float, user_home: str) -> dict:
+    """The vibe Happy daemon on ``host``: happy-agent-ctl reads the token from this user's token file.
+
+    As root over ssh where the host lets the owner's key in (studio; no password), otherwise with one
+    sudo (here) or one sudo over ``ssh -t`` (another host): either asks for the password once."""
+    vibe_account = VIBE_ACCOUNT[account]
+    token_path = shlex.quote(str(Path(user_home) / ACCOUNTS[account][0]))
+    ctl = f"{shlex.quote(vibe_ctl())} claude-token {vibe_account} < {token_path}"
+    print(f"{host}: vibe's Happy daemon, account {vibe_account}", flush=True)
+    rc = run_interactive([*ssh_base(), f"root@{host}", ctl], stdin=subprocess.DEVNULL)
+    if rc == 255:  # no root login with the key: one sudo instead
+        print(f"{host}: no root login over ssh; sudo asks for your password on {host}", flush=True)
+        if host == this_host():
+            with open(Path(user_home) / ACCOUNTS[account][0]) as fh:
+                rc = run_interactive([sudo_bin(), vibe_ctl(), "claude-token", vibe_account], stdin=fh)
+        else:
+            rc = run_interactive([*ssh_base(tty=True), host, f"{shlex.quote(sudo_bin())} {ctl}"])
+    if rc != 0:
+        return place(host, "vibe", "missing", f"happy-agent-ctl claude-token {vibe_account} failed (exit "
+                     f"{rc}); later: `agent-auth sync {account}`")
+    detail = f"vibe daemon account {vibe_account}"
+    if host == this_host():
+        note_date(VIBE_NOTE[account], day_of(created), fingerprint(token))
+    elif ship(host, ["note", VIBE_NOTE[account], "--date", day_of(created).isoformat(),
+                     "--fingerprint", fingerprint(token)])[0] != 0:
+        detail += f"; recording its date on {host} failed (`agent-auth sync {account}` there)"
+    return place(host, "vibe", "ok", detail)
+
+
+# ---------------------------------------------------------------- other hosts
+
+# Runs this module, sent on stdin after a JSON header line, with the header's argv; the rest of stdin
+# (the token) stays for the module. Only double quotes inside: the remote login shell may be fish.
+BOOTSTRAP = ('import sys,json,types;h=json.loads(sys.stdin.buffer.readline());'
+             'm=types.ModuleType("agent_auth");'
+             'exec(compile(sys.stdin.buffer.read(h["len"]),"agent_auth.py","exec"),m.__dict__);'
+             'sys.exit(m.main(h["argv"]))')
+
+
+def ssh_base(tty: bool = False) -> list[str]:
+    return [*shlex.split(setting("SSH", "ssh")), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            *(["-t"] if tty else ["-T"])]
+
+
+def ship(host: str, argv: list[str], payload: str = "") -> tuple[int, str, str]:
+    """Run this module on ``host`` with ``argv``; ``payload`` follows the module on stdin."""
+    source = Path(__file__).read_bytes()
+    header = json.dumps({"len": len(source), "argv": argv}).encode() + b"\n"
+    remote = f"{setting('REMOTE_PYTHON', 'python3')} -I -c '{BOOTSTRAP}'"
+    try:
+        r = subprocess.run([*ssh_base(), host, remote], input=header + source + payload.encode(),
+                           capture_output=True, timeout=600, check=False)
+    except subprocess.TimeoutExpired:
+        return 124, "", "timed out"
+    except OSError as exc:
+        return 127, "", f"ssh did not run: {exc.strerror}"
+    return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+
+
+def put_on_peer(host: str, account: str, token: str, created: float,
+                force: bool) -> tuple[list[dict], str, str]:
+    """This user's places on ``host`` (token file, Happy daemon); also how its vibe daemon stands and
+    this user's home there."""
+    argv = ["receive", account, "--created", repr(created)] + (["--force"] if force else [])
+    rc, out, err = ship(host, argv, token + "\n")
+    if rc == 255:
+        return [place(host, "-", "missing", f"{host} not reachable over ssh; when it is back: "
+                      f"`agent-auth sync {account}`")], "unknown", ""
+    try:
+        data = json.loads(out.strip().splitlines()[-1])
+        rows = [place(host, scrub(r["target"], 20), scrub(r["status"], 10), r.get("detail", ""))
+                for r in data["rows"]]
+        return rows, str(data.get("vibe")), str(data.get("home") or "")
+    except (ValueError, IndexError, KeyError, TypeError):
+        lines = err.strip().splitlines()
+        return [place(host, "-", "missing", f"remote step failed (exit {rc}): "
+                      f"{lines[-1] if lines else 'no output'}")], "unknown", ""
+
+
+def cmd_receive(args) -> int:
+    """The far end of `setup`/`sync`: the token on stdin, one JSON line with the result on stdout."""
+    token = sys.stdin.readline().strip()
+    if not TOKEN_RE.fullmatch(token):
+        print("agent-auth: receive: no token on stdin", file=sys.stderr)
+        return 2
+    created = min(args.created, time.time())
+    rows = [put_token_file(args.account, token, created, args.force)]
+    happy = put_happy(args.account, token, created, args.force) if rows[0]["status"] != "missing" else None
+    rows += [happy] if happy else []
+    vibe = vibe_state(args.account, token, created) if rows[0]["status"] in ("ok", "unchanged") else "absent"
+    print(json.dumps({"rows": rows, "vibe": vibe, "home": str(home())}))
+    return 0
+
+
+# ---------------------------------------------------------------- setup, sync
+
+
+def distribute(account: str, token: str, created: float, force: bool, vibe: bool) -> list[dict]:
+    """Every place of ``account``'s token; ``force`` (a new token) writes even where it seems current."""
+    here = this_host()
+    rows = [put_token_file(account, token, created, force)]
+    if rows[0]["status"] == "missing":
+        if force:  # the new token does not work here: it goes nowhere
+            return rows
+    else:
+        happy = put_happy(account, token, created, force)
+        rows += [happy] if happy else []
+    vibe_hosts = []
+    state = vibe_state(account, token, created) if rows[0]["status"] != "missing" else "absent"
+    if state == "needed" or (force and state != "absent"):
+        vibe_hosts.append((here, str(home())))
+    elif state in ("current", "newer"):
+        rows.append(place(here, "vibe", "unchanged" if state == "current" else "newer"))
+    for host in peers():
+        print(f"{host}: storing the token over ssh ...", flush=True)
+        peer_rows, peer_vibe, peer_home = put_on_peer(host, account, token, created, force)
+        rows += peer_rows
+        if peer_vibe == "needed" or (force and peer_vibe in ("current", "newer")):
+            vibe_hosts.append((host, peer_home))
+        elif peer_vibe in ("current", "newer"):
+            rows.append(place(host, "vibe", "unchanged" if peer_vibe == "current" else "newer"))
+    for host, user_home in vibe_hosts:
+        if not vibe:
+            rows.append(place(host, "vibe", "skipped", "--no-vibe"))
+        elif not user_home.startswith("/"):
+            rows.append(place(host, "vibe", "missing", f"{host} did not report this user's home"))
+        else:
+            rows.append(put_vibe(host, account, token, created, user_home))
+    return rows
+
+
+def summary(account: str, rows: list[dict]) -> int:
+    print(f"\n{account}:")
+    width = max(len(f"{r['host']} {r['target']}") for r in rows)
+    for r in rows:
+        where = f"{r['host']} {r['target']}".ljust(width)
+        detail = f" - {r['detail']}" if r["detail"] else ""
+        print(f"  {where}  {r['status']}{detail}")
+    return 1 if any(r["status"] == "missing" for r in rows) else 0
+
+
+def cmd_setup(args) -> int:
+    token_days()  # a bad setting stops before anything starts
+    who, opens = SIGN_IN[args.account]
+    print(f"agent-auth setup {args.account}: confirm with {who}.")
+    if args.paste:
+        token = read_token(f"Token from `claude setup-token` for {args.account} (hidden): ")
+    else:
+        if not (os.isatty(0) and os.isatty(1)):
+            print("agent-auth: setup runs `claude setup-token` and needs a terminal (or --paste)",
+                  file=sys.stderr)
+            return 2
+        if opens:
+            print("The browser opens; sign in there and allow access. The token is not shown.")
+        else:
+            print("The browser does not open by itself: copy the URL shown below into a private "
+                  "browser window, sign in there as Katharina and allow access (paste the code here "
+                  "if asked). The token is not shown.")
+        print(flush=True)
+        token, reason = capture_setup_token(args.account)
+        if token is None:
+            print(f"agent-auth: {reason}; nothing stored. Fallback: run `claude setup-token` and then "
+                  f"`agent-auth setup {args.account} --paste`", file=sys.stderr)
             return 1
-        print(f"happy: token saved for provider {args.provider}")
-        status, body = happy_api("POST", f"/v0/providers/{args.provider}/verify",
-                                 {"level": "inference"}, timeout=180)
-    except (OSError, http.client.HTTPException) as exc:
-        print(f"agent-auth: Happy daemon not reachable ({type(exc).__name__}); is Happy Agent "
-              "running as this user?", file=sys.stderr)
-        return 1
-    outcome = scrub(body.get("status") or "", 20) if status == 200 else f"HTTP {status}"
-    print(f"happy: verify {args.provider}: {outcome}")
-    data = read_dates()
-    data["happy-claude"] = {"created": created.isoformat(), "days": token_days()}
-    write_private(dates_file(), json.dumps(data, indent=1, sort_keys=True) + "\n")
-    return 0 if outcome == "passed" else 1
+        print("token received", flush=True)
+    if not TOKEN_RE.fullmatch(token):
+        print("agent-auth: that does not look like a `claude setup-token` token (sk-ant-oat01-...);"
+              " nothing stored", file=sys.stderr)
+        return 2
+    return summary(args.account, distribute(args.account, token, time.time(), True, not args.no_vibe))
+
+
+def cmd_sync(args) -> int:
+    token_days()
+    unknown = [a for a in args.accounts if a not in ACCOUNTS]
+    if unknown:
+        print(f"agent-auth: unknown account {scrub(unknown[0], 40)}; one of {', '.join(sorted(ACCOUNTS))}",
+              file=sys.stderr)
+        return 2
+    accounts = list(dict.fromkeys(args.accounts)) or [a for a in ACCOUNTS if (home() / ACCOUNTS[a][0]).exists()]
+    if not accounts:
+        print("agent-auth: no token file on this host; `agent-auth setup ACCOUNT` first", file=sys.stderr)
+        return 2
+    worst = 0
+    for account in accounts:
+        token, created = token_from_file(account)
+        result = check_claude(account)
+        if token is None or result["status"] == CRIT:
+            print(f"agent-auth: {account}: no usable token file here ({result['detail']})", file=sys.stderr)
+            worst = max(worst, 2)
+            continue
+        worst = max(worst, summary(account, distribute(account, token, created, False, not args.no_vibe)))
+    return worst
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent-auth", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("setup", help="new token for an account: `claude setup-token`, then every place")
+    p.add_argument("account", choices=sorted(ACCOUNTS))
+    p.add_argument("--paste", action="store_true", help="read the token from a hidden prompt instead")
+    p.add_argument("--no-vibe", action="store_true", help="leave the vibe Happy daemons alone (no sudo)")
+    p = sub.add_parser("sync", help="this host's token file to the places that lack it")
+    p.add_argument("accounts", nargs="*", metavar="ACCOUNT", help=" or ".join(sorted(ACCOUNTS)))
+    p.add_argument("--no-vibe", action="store_true", help="leave the vibe Happy daemons alone (no sudo)")
     p = sub.add_parser("check", help="status and expiry of this host's agent logins")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("store", help="store a `claude setup-token` token (read from stdin)")
@@ -519,13 +1215,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name")
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.add_argument("--days", type=int, help="lifetime in days (default: AGENT_AUTH_TOKEN_DAYS, 365)")
+    p.add_argument("--fingerprint", help=argparse.SUPPRESS)
     p.add_argument("--remove", action="store_true")
     p = sub.add_parser("happy-store", help="put the claude-main token into this user's Happy daemon")
     p.add_argument("provider", nargs="?", default="claude")
+    p = sub.add_parser("receive", help="internal: the far end of setup and sync over ssh")
+    p.add_argument("account", choices=sorted(ACCOUNTS))
+    p.add_argument("--created", type=float, required=True)
+    p.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
     os.umask(0o077)
-    return {"check": cmd_check, "store": cmd_store, "note": cmd_note,
-            "happy-store": cmd_happy_store}[args.cmd](args)
+    return {"setup": cmd_setup, "sync": cmd_sync, "check": cmd_check, "store": cmd_store,
+            "note": cmd_note, "happy-store": cmd_happy_store, "receive": cmd_receive}[args.cmd](args)
 
 
 if __name__ == "__main__":

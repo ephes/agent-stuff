@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- One command per account (owner 2026-12-15: "ein Befehl pro Konto statt Handarbeit"):
+  `agent-auth setup claude-main|claude-katharina` runs `claude setup-token` on a pty of its own,
+  reads the token off an emulated screen without ever showing it (the browser confirmation is
+  the only manual step; no browser opens for the second account, it signs in in a private window),
+  checks it and puts it into the token file on this host and, over ssh with the token on stdin,
+  on the other hosts (`AGENT_AUTH_HOSTS`, default `studio atlas`; the module itself is sent and
+  run there), into this user's Happy daemon (main account) and into the vibe Happy daemon
+  (`happy-agent-ctl claude-token` as root over ssh, or one sudo per host where root is not let
+  in). Ends with one line per place. `agent-auth sync` catches up places a setup missed (a host
+  offline, a failed sudo) and leaves alone those holding this token or a newer one. Every
+  warning of `check` (and so of coord-watchdog) now names `agent-auth setup ACCOUNT`.
 - New tool (owner 2026-12-15, long-lived agent tokens): `store` writes a checked
   `claude setup-token` token to `~/.config/claude-main/oauth-token` or
   `~/.config/claude-katharina/oauth-token` (mode 600, atomic); `check` reports the

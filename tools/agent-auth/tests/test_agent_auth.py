@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import secrets
 import socket
 import stat
 import sys
@@ -339,7 +341,7 @@ class UnixHTTPServer(HTTPServer):
         return request, ("local", 0)
 
 
-class HappyStoreTest(Base):
+class HappyBase(Base):
     def setUp(self) -> None:
         super().setUp()
         # AF_UNIX paths are limited to ~104 bytes on macOS: a short directory.
@@ -353,6 +355,8 @@ class HappyStoreTest(Base):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
+
+class HappyStoreTest(HappyBase):
     def test_puts_token_verifies_and_records_date(self):
         self.token_file("claude-main", 20)
         rc, out, err = self.run_cli("happy-store")
@@ -378,6 +382,320 @@ class HappyStoreTest(Base):
         rc, out, _ = self.run_cli("happy-store")
         self.assertEqual(rc, 1)
         self.assertIn("verify claude: failed", out)
+
+
+def no_secret_part(test: unittest.TestCase, token: str, text: str) -> None:
+    """No 8-character piece of the token's secret part appears in ``text``."""
+    secret = token[len("sk-ant-oat01-"):]
+    for i in range(len(secret) - 7):
+        test.assertNotIn(secret[i:i + 8], text)
+
+
+class ScreenTest(unittest.TestCase):
+    def test_cells_skipped_by_a_diff_renderer_are_read_from_the_screen(self):
+        token = "sk-ant-" + "oat01-" + "Q" * 30 + "Z" + "W" * 40
+        k = token.index("Z")
+        screen = aa.Screen(200, 10)
+        screen.feed(b"\x1b[2G" + b"x" * k + b"Z" + b"\r\n")
+        raw = ("\x1b[1A\r\x1b[2G" + token[:k] + f"\x1b[{k + 3}G" + token[k + 1:] + "\r\n").encode()
+        self.assertNotIn(token.encode(), raw)
+        screen.feed(raw[:9])
+        screen.feed(raw[9:])
+        self.assertEqual(screen.tokens(), {token})
+        self.assertTrue(screen.shows_token())
+
+    def test_escapes_and_erases(self):
+        screen = aa.Screen(80, 5)
+        screen.feed(b"\x1b]8;id=1;https://x.invalid\x07link\x1b]8;;\x07 \x1b[38;5;1mred\x1b[0m\x1b[?25l")
+        screen.feed("\r\nabcdef\x1b[3D\x1b[K\r\n漢x\x1b7\x1b[5;1Hbottom\x1b8!".encode())
+        self.assertEqual(screen.text()[:3], ["link red", "abc", "漢x!"])
+        self.assertEqual(screen.text()[4], "bottom")
+        screen.feed(b"\x1b[2J")
+        self.assertEqual("".join(screen.text()), "")
+        self.assertFalse(screen.shows_token())
+
+
+SETUP_STUB = r"""#!{python}
+import os, sys, time
+token = os.environ["STUB_SETUP_TOKEN"]
+def out(text):
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    time.sleep(0.05)
+with open(os.environ["STUB_SETUP_ARGS"], "w") as fh:
+    fh.write(" ".join(sys.argv[1:]) + " browser=" + os.environ.get("BROWSER", "unset") +
+             " config=" + os.environ.get("CLAUDE_CONFIG_DIR", "unset") +
+             " token=" + ("set" if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") else "unset"))
+out("\x1b[?2004h\x1b[>1u\x1b[38;5;174mWelcome\x1b[9Gto\x1b[12GClaude\x1b[39m\r\n")
+out("\x1b]8;id=x;https://claude.ai/oauth/authorize?Iabc\x07https://claude.ai/oauth/authorize?Iabc\x1b]8;;\x07\r\n")
+out("\x1b[2GPaste\x1b[8Gcode\x1b[13Ghere\r\n > ")
+code = sys.stdin.readline().strip()
+if os.environ.get("STUB_SETUP_MODE") == "fail":
+    out("\r\n OAuth error: invalid code " + code + "\r\n")
+    sys.exit(1)
+k = 30
+out("\r\n\x1b[2G" + "x" * k + token[k] + "\r\n")
+out("\x1b[2A\r\x1b[2GLong-lived\x1b[13Gauthentication\x1b[28Gtoken\x1b[34Gcreated\r\n")
+out("\r\x1b[2G" + token[:k] + "\x1b[%dG" % (k + 3) + token[k + 1:] + "\r\n")
+out("\x1b[2GStore\x1b[8Gthis\x1b[13Gtoken\r\n\x1b[?2004l\x1b[<u")
+if os.environ.get("STUB_SETUP_MODE") != "exit":
+    time.sleep(30)
+"""
+
+
+class CaptureTest(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        self.token = "sk-ant-" + "oat01-" + re.sub(r"[^A-Za-z0-9_-]", "x", secrets.token_urlsafe(80))[:94]
+        stub = self.tmp / "claude-setup"
+        stub.write_text(SETUP_STUB.replace("{python}", sys.executable))
+        stub.chmod(0o755)
+        os.environ.update({"AGENT_AUTH_CLAUDE_BIN": str(stub), "STUB_SETUP_TOKEN": self.token,
+                           "STUB_SETUP_ARGS": str(self.tmp / "args"), "AGENT_AUTH_SETUP_QUIET": "0.3",
+                           "CLAUDE_CODE_OAUTH_TOKEN": "inherited"})
+
+    def capture(self, account: str = "claude-main"):
+        read_end, write_end = os.pipe()
+        os.write(write_end, b"the-code\n")
+        os.close(write_end)
+        out_path = self.tmp / "terminal"
+        out_fd = os.open(out_path, os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            start = time.monotonic()
+            token, reason = aa.capture_setup_token(account, read_end, out_fd)
+            took = time.monotonic() - start
+        finally:
+            os.close(read_end)
+            os.close(out_fd)
+        return token, reason, out_path.read_text(errors="replace"), took
+
+    def test_token_read_off_the_screen_and_never_shown(self):
+        token, reason, shown, took = self.capture("claude-katharina")
+        self.assertEqual(token, self.token, reason)
+        self.assertLess(took, 10)  # the waiting child is ended, not waited for
+        self.assertIn("Paste", shown)
+        self.assertIn("the-code", shown)  # the user's input reached the child (pty echo)
+        self.assertNotIn("Long-lived", shown)
+        no_secret_part(self, self.token, shown)
+        self.assertIn("\x1b[<u", shown)  # the keyboard mode the child pushed is popped
+        self.assertIn("\x1b[?2004l", shown)
+        args = (self.tmp / "args").read_text()
+        self.assertIn("setup-token browser=/usr/bin/true", args)
+        self.assertIn(f"config={self.home}/.claude-katharina", args)
+        self.assertIn("token=unset", args)
+
+    def test_main_account_may_open_the_browser(self):
+        token, _, _, _ = self.capture("claude-main")
+        self.assertEqual(token, self.token)
+        self.assertIn("browser=unset config=unset", (self.tmp / "args").read_text())
+
+    def test_child_that_exits_after_the_token(self):
+        os.environ["STUB_SETUP_MODE"] = "exit"
+        token, _, shown, _ = self.capture()
+        self.assertEqual(token, self.token)
+        no_secret_part(self, self.token, shown)
+
+    def test_failed_sign_in_returns_no_token(self):
+        os.environ["STUB_SETUP_MODE"] = "fail"
+        token, reason, shown, _ = self.capture()
+        self.assertIsNone(token)
+        self.assertIn("exit 1", reason)
+        self.assertIn("OAuth error", shown)
+
+    def test_setup_without_a_terminal_is_refused(self):
+        rc, _, err = self.run_cli("setup", "claude-main")
+        self.assertEqual(rc, 2)
+        self.assertIn("--paste", err)
+
+
+FAKE_SSH = """#!/bin/sh
+# fake ssh: options skipped; the command runs here with the host's own HOME
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+host=$1; shift
+printf '%s %s\\n' "$host" "$*" >> "$FAKE_SSH_LOG"
+user=${host%%@*}
+[ "$user" = "$host" ] && user=jochen
+host=${host#*@}
+[ -e "$FAKE_HOSTS/$host.offline" ] && exit 255
+[ "$user" = root ] && [ -e "$FAKE_HOSTS/$host.noroot" ] && exit 255
+unset AGENT_AUTH_HAPPY_DIR
+export AGENT_AUTH_HOST="$host"
+if [ "$user" = root ]; then
+  export HOME=/nonexistent
+elif [ "$host" = "$LOCAL_HOST" ]; then
+  export HOME="$LOCAL_HOME"
+else
+  mkdir -p "$FAKE_HOSTS/$host"
+  export HOME="$FAKE_HOSTS/$host"
+fi
+[ -f "$FAKE_HOSTS/$host.env" ] && . "$FAKE_HOSTS/$host.env"
+exec /bin/sh -c "$*"
+"""
+FAKE_SUDO = """#!/bin/sh
+echo sudo >> "$FAKE_SUDO_LOG"
+exec "$@"
+"""
+FAKE_CTL = """#!/bin/sh
+# fake happy-agent-ctl claude-token ACCOUNT: the token on stdin
+read -r line
+printf '%s\\n' "$line" > "$FAKE_VIBE/$AGENT_AUTH_HOST-$2"
+echo "$AGENT_AUTH_HOST $2" >> "$FAKE_VIBE/ctl.log"
+"""
+
+
+class SetupTest(HappyBase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.hosts = self.tmp / "hosts"
+        self.hosts.mkdir()
+        (self.tmp / "vibe").mkdir()
+        for name, text in (("ssh", FAKE_SSH), ("sudo", FAKE_SUDO), ("ctl", FAKE_CTL)):
+            (self.tmp / name).write_text(text)
+            (self.tmp / name).chmod(0o755)
+        os.environ.update({
+            "AGENT_AUTH_HOST": "studio", "AGENT_AUTH_HOSTS": "studio atlas",
+            "AGENT_AUTH_SSH": str(self.tmp / "ssh"), "AGENT_AUTH_SUDO": str(self.tmp / "sudo"),
+            "AGENT_AUTH_VIBE_CTL": str(self.tmp / "ctl"), "AGENT_AUTH_REMOTE_PYTHON": sys.executable,
+            "FAKE_HOSTS": str(self.hosts), "FAKE_SSH_LOG": str(self.tmp / "ssh.log"),
+            "FAKE_SUDO_LOG": str(self.tmp / "sudo.log"), "FAKE_VIBE": str(self.tmp / "vibe"),
+            "LOCAL_HOST": "studio", "LOCAL_HOME": str(self.home),
+        })
+        self.atlas = self.hosts / "atlas"
+
+    def setup(self, *extra: str, token: str = TOKEN):
+        return self.run_cli("setup", "claude-main", "--paste", *extra, stdin=token + "\n")
+
+    def lines(self, out: str) -> dict:
+        found = {}
+        for line in out.splitlines():
+            m = re.match(r"  (\S+ \S+)\s+(\S+)", line)
+            if m:
+                found[m.group(1)] = m.group(2)
+        return found
+
+    def test_one_command_puts_the_token_everywhere(self):
+        rc, out, err = self.setup()
+        self.assertEqual(rc, 0, out + err)
+        user = aa.getpass.getuser()
+        self.assertEqual(self.lines(out), {f"studio {user}": "ok", "studio happy": "ok", "studio vibe": "ok",
+                                           f"atlas {user}": "ok", "atlas vibe": "ok"})
+        for path in (self.home / ".config/claude-main/oauth-token",
+                     self.atlas / ".config/claude-main/oauth-token"):
+            self.assertEqual(path.read_text(), TOKEN + "\n")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual((self.tmp / "vibe/studio-claude").read_text(), TOKEN + "\n")
+        self.assertEqual((self.tmp / "vibe/atlas-claude").read_text(), TOKEN + "\n")
+        self.assertFalse((self.tmp / "sudo.log").exists())  # root over ssh: no password at all
+        self.assertIn("root@atlas", (self.tmp / "ssh.log").read_text())
+        put = [c for c in FakeHappy.calls if c[0] == "PUT"]
+        self.assertEqual(put[0][3], {"token": TOKEN})
+        # The token never appears in output, logs or on a command line.
+        for text in (out, err, (self.tmp / "ssh.log").read_text(), self.log.read_text()):
+            self.assertNotIn(TOKEN, text)
+        # Dates for `check`, on both hosts, with the fingerprint for `sync`.
+        rows = self.rows()[1]
+        self.assertEqual(rows["vibe-claude"]["status"], "ok")
+        self.assertEqual(rows["happy-claude"]["status"], "ok")
+        remote_dates = json.loads((self.atlas / ".config/agent-auth/dates.json").read_text())
+        self.assertEqual(remote_dates["vibe-claude"]["fp"], aa.fingerprint(TOKEN))
+
+    def test_offline_host_is_reported_and_sync_catches_up(self):
+        (self.hosts / "atlas.offline").write_text("")
+        rc, out, _ = self.setup()
+        self.assertEqual(rc, 1)
+        self.assertIn("atlas -", out)
+        self.assertIn("not reachable", out)
+        self.assertIn("agent-auth sync claude-main", out)
+        self.assertEqual(self.lines(out)["studio vibe"], "ok")
+        (self.hosts / "atlas.offline").unlink()
+        ctl_log = self.tmp / "vibe/ctl.log"
+        self.assertEqual(ctl_log.read_text(), "studio claude\n")
+        rc, out, err = self.run_cli("sync")
+        self.assertEqual(rc, 0, out + err)
+        found = self.lines(out)
+        self.assertEqual(found["atlas vibe"], "ok")
+        self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "ok")
+        self.assertEqual(sorted(v for k, v in found.items() if k.startswith("studio")), ["unchanged"] * 3)
+        self.assertEqual(ctl_log.read_text(), "studio claude\natlas claude\n")  # only atlas
+        local = self.home / ".config/claude-main/oauth-token"
+        self.assertEqual((self.atlas / ".config/claude-main/oauth-token").stat().st_mtime,
+                         local.stat().st_mtime)  # the creation date travels along
+        rc, out, _ = self.run_cli("sync", "claude-main")
+        self.assertEqual(rc, 0)
+        self.assertEqual(set(self.lines(out).values()), {"unchanged"})
+        self.assertEqual(ctl_log.read_text(), "studio claude\natlas claude\n")
+
+    def test_sync_never_replaces_a_newer_token(self):
+        self.setup()
+        newer = TOKEN[:-3] + "zzz"
+        (self.home / ".config/claude-main/oauth-token").write_text(TOKEN[:-3] + "old\n")
+        old = time.time() - 30 * DAY
+        os.utime(self.home / ".config/claude-main/oauth-token", (old, old))
+        (self.atlas / ".config/claude-main/oauth-token").write_text(newer + "\n")
+        rc, out, _ = self.run_cli("sync", "--no-vibe")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.lines(out)[f"atlas {aa.getpass.getuser()}"], "newer")
+        self.assertEqual((self.atlas / ".config/claude-main/oauth-token").read_text(), newer + "\n")
+
+    def test_bad_token_goes_nowhere(self):
+        (self.tmp / "fail").write_text("")
+        rc, out, err = self.setup()
+        self.assertEqual(rc, 1)
+        self.assertIn("inference check failed", out)
+        self.assertFalse((self.home / ".config/claude-main/oauth-token").exists())
+        self.assertFalse((self.tmp / "ssh.log").exists())
+        self.assertNotIn(TOKEN, out + err)
+
+    def test_no_vibe_and_host_without_vibe(self):
+        (self.hosts / "atlas.env").write_text("export AGENT_AUTH_VIBE_CTL=/nonexistent\n")
+        rc, out, _ = self.setup("--no-vibe")
+        self.assertEqual(rc, 0, out)
+        found = self.lines(out)
+        self.assertEqual(found["studio vibe"], "skipped")
+        self.assertNotIn("atlas vibe", found)
+        self.assertFalse((self.tmp / "sudo.log").exists())
+
+    def test_without_root_login_one_sudo_per_host(self):
+        (self.hosts / "studio.noroot").write_text("")
+        (self.hosts / "atlas.noroot").write_text("")
+        rc, out, _ = self.run_cli("setup", "claude-katharina", "--paste", stdin=TOKEN + "\n")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len((self.tmp / "sudo.log").read_text().split()), 2)
+        self.assertEqual((self.tmp / "vibe/studio-claude_2").read_text(), TOKEN + "\n")
+        self.assertEqual((self.tmp / "vibe/atlas-claude_2").read_text(), TOKEN + "\n")
+        self.assertNotIn("studio happy", self.lines(out))  # the Happy daemon: main account only
+        self.assertEqual(self.rows()[1]["vibe-claude-2"]["status"], "ok")
+
+    def test_failed_sudo_is_missing_and_the_rest_done(self):
+        (self.hosts / "studio.noroot").write_text("")
+        (self.hosts / "atlas.noroot").write_text("")
+        (self.tmp / "sudo").write_text("#!/bin/sh\necho sudo >> \"$FAKE_SUDO_LOG\"\nexit 1\n")
+        rc, out, _ = self.setup()
+        self.assertEqual(rc, 1)
+        found = self.lines(out)
+        self.assertEqual(found["studio vibe"], "missing")
+        self.assertEqual(found["atlas vibe"], "missing")
+        self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "ok")
+        self.assertNotIn("vibe-claude", self.rows()[1])
+
+    def test_warning_names_the_one_command(self):
+        self.token_file("claude-main", 340)
+        self.token_file("claude-katharina", 10)
+        aa.note_date("vibe-claude-2", dt_date("2026-01-01"))
+        _, rows = self.rows()
+        self.assertIn("`agent-auth setup claude-main`", rows["claude-main"]["detail"])
+        self.assertIn("`agent-auth setup claude-katharina`", rows["vibe-claude-2"]["detail"])
+
+
+def dt_date(text: str):
+    import datetime
+    return datetime.date.fromisoformat(text)
 
 
 if __name__ == "__main__":
