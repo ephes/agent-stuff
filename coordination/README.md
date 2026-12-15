@@ -16,6 +16,7 @@ the runbook [`CUTOVER.md`](CUTOVER.md), kept as the record and for the rollback 
 | `rules/std.md` | `katharina/_std-1125.txt` (wins where it differs from common) | every Claude worker brief |
 | `rules/claude-common.md` | `claude-common.md` | campaign workers |
 | `rules/codex-common.md` | `codex/COMMON.md` | appended by `agent-run` to every Codex brief (`__W__`, `__L__` filled) |
+| `rules/brief-report.md`, `brief-code.md`, `brief-deploy.md` | new (2026-12-15, ops-meta `reviews/session-patterns-20261215.md`) | appended by `agent-run` to a Claude brief with `brief-kind: report`, `code` or `deploy` (code plus deploy), `__W__` filled |
 | `rules/campaigns/*.md` | `katharina/_<campaign>-common.txt` and similar; the header names each source | briefs of that campaign |
 | `templates/merge.md`, `round.md`, `scout.md` | `katharina/merge-tpl.md`, `codex/round-tpl.md`, `codex/scout-tpl.md` | the old file-based pipeline (kept for the rollback window) |
 | `templates/clerk.md` | new (from `merge.md`) | `agent-run schedule`: clerk runs, the bundle comes from the work app |

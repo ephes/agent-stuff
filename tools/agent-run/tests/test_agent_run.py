@@ -343,13 +343,40 @@ class RunTests(Base):
         self.st.dispatch = {"pool": "claude-katharina", "provider": "claude", "model": "claude-opus-5-5",
                             "effort": ""}
         self.st.add_run(name="k1", account="claude-katharina",
-                        brief='FAKE: echo "$CLAUDE_CONFIG_DIR" > $HOME/cfg; command -v heavy-slot > $HOME/hs\n')
+                        brief='FAKE: echo "$CLAUDE_CONFIG_DIR" > $HOME/cfg; command -v heavy-slot > $HOME/hs;'
+                              ' command -v check-push-remote > $HOME/cpr\n')
         r = self.agent_run("k1")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("claude pool=claude-katharina", r.stderr)
         home = self.tmp / "home"
         self.assertEqual(str(home / ".claude-katharina"), (home / "cfg").read_text().strip())
         self.assertEqual(str(launch.HEAVY_SLOT_BIN / "heavy-slot"), (home / "hs").read_text().strip())
+        # 47 harness problems "check-push-remote not on PATH" (ops-meta session-patterns-20261215)
+        self.assertEqual(str(launch.GUARD_BIN / "check-push-remote"), (home / "cpr").read_text().strip())
+
+    def test_brief_kind_appends_the_working_rules(self):
+        # ops-meta session-patterns-20261215, proposal 2: the working rules come from
+        # coordination/rules instead of a block copied into every brief by hand.
+        def brief(kind_line, provider="claude"):
+            run = {"name": "x", "kind": "worker", "brief": f"# x\n{kind_line}\nDo the thing.\n"}
+            return launch.compose_brief(run, provider, Path("/ws/ws-x"), Path("/logs"))
+        report, code, deploy = (brief(f"brief-kind: {k}") for k in ("report", "code", "deploy"))
+        self.assertIn("`brief-kind: report`", report)
+        self.assertNotIn("`brief-kind: code`", report)
+        self.assertIn("`brief-kind: code`", code)
+        self.assertNotIn("## Deploy (Runner", code)
+        self.assertIn("`brief-kind: code`", deploy)
+        self.assertIn("## Deploy (Runner", deploy)
+        for text in (report, code, deploy):
+            self.assertNotIn("__W__", text)
+            self.assertIn("/ws/ws-x/", text)
+            # the rules come before the runner's own notes, which win where they say more
+            self.assertLess(text.index("## Arbeitsweise"), text.index("Runner note"))
+        self.assertNotIn("## Arbeitsweise", brief(""))  # no header: the brief as it is
+        self.assertNotIn("## Arbeitsweise", brief("brief-kind: code", "codex"))  # codex-common.md covers it
+        with self.assertRaises(launch.LaunchRefused) as refused:
+            brief("brief-kind: review")
+        self.assertEqual(2, refused.exception.code)
 
     def test_claude_brief_carries_the_load_cap_rule(self):
         for kind in ("worker", "implement"):
@@ -465,7 +492,8 @@ class RunTests(Base):
         # The refusal names the guard's reason, not only its exit code.
         self.assertIn("Codex weekly limit is at 100% until 2026-12-10 02:00 UTC (reading from"
                       " 2026-12-09 09:00 UTC)", json.dumps(self.st.finish_bodies[-1]))
-        self.st.add_run(name="cx2", kind="scout", brief="FAKE: true\n")
+        self.st.add_run(name="cx2", kind="scout",
+                        brief='FAKE: echo "$UV_TOOL_DIR $UV_TOOL_BIN_DIR $PREK_HOME" > $HOME/tooldirs\n')
         r = self.agent_run("cx2", FAKE_ARGV_FILE=str(argv_file))
         self.assertEqual(0, r.returncode, r.stderr)
         argv = argv_file.read_text().splitlines()
@@ -473,6 +501,13 @@ class RunTests(Base):
                      "sandbox_workspace_write.network_access=true", "model_reasoning_effort=medium"):
             self.assertIn(flag, argv)
         self.assertEqual("gpt-6.2-sol", argv[argv.index("-m") + 1])
+        # The sandbox cannot write uv's tool directories or prek's home: the runner points them at
+        # writable places (ops-meta session-patterns-20261215, proposal 3).
+        prek = str(self.tmp / "home" / ".cache/prek")
+        self.assertEqual("--add-dir", argv[argv.index(prek) - 1])
+        ws = Path(argv[argv.index("-C") + 1])
+        self.assertEqual([str(ws / ".cache/uv-tools"), str(ws / ".cache/uv-tool-bin"), prek],
+                         (self.tmp / "home" / "tooldirs").read_text().split())
         brief = (self.only_attempt("cx2") / "brief.md").read_text()
         self.assertIn("# Codex rules (all runs)", brief)
         self.assertNotIn("__W__", brief)

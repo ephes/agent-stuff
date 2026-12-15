@@ -37,15 +37,20 @@ gate). Never park a slice and never
 ask the owner about rounds. Your own checks follow agent-stuff
 `coordination/rules/common.md`, "Test budget" (static checks and affected
 tests; a whole suite only when the brief names it or the effect cannot be
-narrowed). The reviewer may run a focused test or small reproduction in its
-copy, but its instruction limits it to the test files a finding is about, no
-parallel workers, `timeout -k 10 110` per run, and never a suite, test
-directory, end-to-end, GUI, browser or simulator run, load test or benchmark.
+narrowed). The reviewer's instruction: the reviewer reads and runs no tests, linters, builds or installs (the review sandbox refused most such runs), at most a stdlib-only reproduction under `timeout -k 10 110`, with paths relative to its copy (shared `REVIEWER_GUIDANCE`, since 2026-12-15); when only a run could settle a question it says so in the finding.
 Testing the change stays the caller's job.
 
 ## Run one review
 
-Foreground only; do not background and poll.
+Claude Code: start the command with the Bash tool's `run_in_background` and a
+`timeout` of at least 3600000 ms (one hour), then wait for its completion
+notification; do not poll it with `sleep` and do not end the turn while it
+runs. A foreground call ends at the tool's 10-minute limit, which cuts off a
+review that waits for a slot or reviews a large slice (owner 2026-12-15,
+ops-meta `reviews/session-patterns-20261215.md`: 507 of 1 752 review calls ran
+with no timeout or one of at most 10 minutes). The harness itself supervises
+the reviewer (own process group, stall and deadline limits); never run it
+under tmux or a polling loop.
 
 ```bash
 slice_id="${SLICE_ID:-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice

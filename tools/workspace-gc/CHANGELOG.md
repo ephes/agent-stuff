@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `.cache/uv-tool-bin` is a workspace-level cache like `.cache/uv-tools`: agent-run points a
+  Codex worker's `UV_TOOL_BIN_DIR` there (its sandbox cannot write `~/.local/bin`), so a
+  workspace that keeps only it and the other caches is still `cache-only`.
+
 - Class B without pushing: `remove --apply --bundle <path>` writes HEAD (a
   clone: every branch and tag) to a verified, self-contained bundle in
   `~/workspaces-archive/<YYYYMMDD>/bundles/<path>.bundle` with a `.refs.txt`

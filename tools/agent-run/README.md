@@ -98,7 +98,14 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   `tools/agent-auth store`, expiry watched by coord-watchdog through `agent-auth check`), its token is
   exported and a PATH shim in the attempt directory lets nested `claude` calls (reviews) read it
   from the file; without it the keychain login is used, which expires after a few days on a
-  headless host. The headless runner note is appended.
+  headless host. The headless runner note is appended (it also welcomes read-only Explore
+  subagents in the foreground for broad reading).
+- **Working rules by brief kind** (Claude only): a `brief-kind: report|code|deploy` line in the
+  first 15 lines of the brief appends `coordination/rules/brief-report.md`, `brief-code.md` or
+  `brief-code.md` plus `brief-deploy.md` right after the brief (`__W__` filled with
+  `~/workspaces/ws-<name>`), so coordinators write only the task. Any other value refuses the
+  start (exit 2, nothing runs); no header appends nothing. A Codex brief ignores the header: it
+  gets `rules/codex-common.md`.
 - Every brief (Claude and Codex) ends with a `Clock:` line: the attempt's recorded start
   (`started_at`) in UTC, so the worker can pace long steps (the rules' ~10-hour bound) against
   `date -u`.
@@ -120,11 +127,19 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   <gpt-6.2-sol|gpt-6.2-astra|gpt-6.3-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
   sandbox_workspace_write.network_access=true -c approval_policy=never --add-dir ~/.cache/uv
   --add-dir ~/.claude --add-dir ~/.cargo --add-dir ~/.npm --add-dir ~/.cache/heavy-slot
-  --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o <attempt>/report.out -`, nice 5. Any
-  other model or effort is refused (no model below GPT-6.2). `coordination/rules/codex-common.md`
-  is appended with its `__W__`/`__L__` placeholders filled.
+  --add-dir ~/.cache/prek --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o
+  <attempt>/report.out -`, nice 5. Any other model or effort is refused (no model below
+  GPT-6.2). `coordination/rules/codex-common.md` is appended with its `__W__`/`__L__`
+  placeholders filled. The sandbox cannot write uv's tool directories or prek's default home, so
+  the runner sets `UV_TOOL_DIR=<ws>/.cache/uv-tools`, `UV_TOOL_BIN_DIR=<ws>/.cache/uv-tool-bin`
+  (first on PATH; both workspace-gc payloads, the wheels still come from the shared
+  `~/.cache/uv`) and `PREK_HOME=~/.cache/prek` (shared, so hook environments are not rebuilt per
+  run). `ps`, `nice` and `setpriority` stay blocked: Codex offers no setting that opens them in
+  its seatbelt profile (codex-cli 0.177), so tests that need them are open checks for the clerk.
 - **Review relay** (Codex only): the runner serves the worker's review gate outside the sandbox
   (next section).
+- check-push-remote: `tools/guard-projects/bin` is on every worker's PATH (the rules name the
+  command before every push).
 - heavy-slot: `tools/heavy-slot/bin` comes first on every worker's PATH, so `heavy-slot -- <command>`
   works by name; workers call it themselves for every test run over about a minute, gate chains,
   cold builds and (with `--exclusive`) load tests (rules files, "Load cap"; a Claude brief gets the

@@ -136,8 +136,9 @@ retried in a fresh run directory after a wait of 5 minutes, then 15, then 45
 leaves room for the wait plus one whole review (`--review-deadline`) before
 the end of your run: the `Clock:` line of the brief plus your time limit
 (about 10 hours, `coordination/rules/common.md`). Wait without load: a shell
-`sleep 300`, or, where your harness refuses a foreground sleep, a background
-`sleep` that notifies you; never a polling loop. A quota failure
+`sleep 300`, or, where your harness refuses a foreground sleep (Claude Code
+does), a background `sleep 300` that notifies you or the `Monitor` tool with an
+until-loop; never a polling loop. A quota failure
 (`failure_kind` `quota`, the quota guard) does not wait; it takes its
 alternative at once. After the third failed retry, or when the clock leaves
 no room, the documented fallback above applies (the brief's alternative, else
@@ -415,14 +416,15 @@ cap". In short:
 - Runs that may take over a minute go through `heavy-slot --` with time limits
   inside the slot (`heavy-slot -- timeout 3600 <command>`), long runs in the
   background, one heavy step at a time.
-- Reviewers run at most the test files a finding is about, without parallel
-  workers, two minutes per run (`timeout -k 10 110`), never a suite, test
-  directory, end-to-end, GUI, browser or simulator run, load test or benchmark.
+- Reviewers read: they run no tests, linters, builds or installs (the review sandbox refused most such runs), at most a stdlib-only reproduction under `timeout -k 10 110`, with paths relative to its copy (shared `REVIEWER_GUIDANCE`, since 2026-12-15); when only a run could settle a question it says so in the finding.
   Testing the change stays the implementer's job.
 
 ## Running a review
 
-**Claude** (the harness runs in the foreground; no tmux, no polling):
+**Claude** (no tmux, no polling; in Claude Code start the harness with the
+Bash tool's `run_in_background` and a `timeout` of at least 3600000 ms and wait
+for the completion notification: a foreground call ends at the tool's 10-minute
+limit):
 
 ```bash
 reviewer_model="${REVIEWER_MODEL:-claude-opus-5-5}"
@@ -533,8 +535,8 @@ Evidence a repair offers:
 - A mutation result counts only when the unmutated tree builds and passes in
   the same run.
 - When successive rounds find new defects in one component, the design is the
-  finding: simplify it yourself (**Effort escalation**, step 4), do not patch a
-  fourth time, park or ask the owner.
+  finding: simplify it yourself (**Effort escalation**, step 4) instead of
+  patching a fourth time. Never park and never ask the owner instead.
 - Review a repair delta as a change of its own; repairs written against a
   narrowed view are where the last review's blind spot lives.
 - Update the backlog or work item as soon as implementation validation passes,

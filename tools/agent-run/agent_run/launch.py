@@ -18,12 +18,21 @@ CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}
 CODEX_EFFORTS = {"medium", "high", "xhigh"}
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 HEAVY_SLOT_BIN = Path(__file__).resolve().parents[2] / "heavy-slot" / "bin"
+GUARD_BIN = Path(__file__).resolve().parents[2] / "guard-projects" / "bin"  # check-push-remote
 AGENT_RUN_BIN = Path(__file__).resolve().parents[1] / "bin"
 NICE = 5
 RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends with your final "
                "message, and background subagents or background shell jobs still running then are "
                "lost. Do the work yourself in the foreground, or wait for every subagent you start "
-               "before you finish.\n")
+               "before you finish. Read-only Explore subagents in the foreground are welcome for broad "
+               "reading across many files: your context then holds their result instead of the file "
+               "contents.\n")
+# The working rules a brief names with a `brief-kind:` header (first 15 lines), appended by the runner
+# from coordination/rules instead of a block copied into every brief by hand. Claude workers only:
+# a Codex worker gets rules/codex-common.md, which already says how it works (no merge, push or
+# deploy), so the header is checked and then ignored there.
+BRIEF_KINDS = {"report": ("brief-report.md",), "code": ("brief-code.md",),
+               "deploy": ("brief-code.md", "brief-deploy.md")}
 CLOCK_NOTE = ("\n\nClock: this attempt started at {started} (UTC); `date -u` shows the current time."
               " Pace long steps against it.\n")
 # Claude workers get no rules file appended (Codex gets rules/codex-common.md with the same rule).
@@ -285,15 +294,33 @@ def previous_note(previous):
     return f"previous report {previous['attempt']}" if previous else "no previous report"
 
 
+def brief_kind(run):
+    """The ``brief-kind:`` header of the brief (report, code or deploy), None without one. Raises
+    LaunchRefused for any other value: a typo must not leave a worker without its rules."""
+    kind = brief_header(run.get("brief", ""), "brief-kind")
+    if kind is not None and kind not in BRIEF_KINDS:
+        raise LaunchRefused(f"refused brief-kind {kind!r} (report, code or deploy)", 2)
+    return kind
+
+
+def working_rules(kind, ws):
+    """The appended working rules of a brief kind, ``__W__`` filled with the run's workspace."""
+    return "".join("\n" + rules.read("rules", name).replace("__W__", str(ws))
+                   for name in BRIEF_KINDS[kind])
+
+
 def compose_brief(run, provider, ws, logs, clerk=None, started=None, previous=None):
     parts = [run.get("brief", "").rstrip("\n") + "\n"]
+    kind = brief_kind(run)
+    if kind and provider == "claude":
+        parts.append(working_rules(kind, ws))
     if provider == "codex":
         parts.append("\n" + rules.read("rules", "codex-common.md")
                      .replace("__W__", str(ws)).replace("__L__", str(logs)))
-    kind = run.get("kind")
-    if kind == "implement":
+    run_kind = run.get("kind")
+    if run_kind == "implement":
         parts.append(implement_closing(run, ws, logs))
-    elif kind == "clerk" and clerk:
+    elif run_kind == "clerk" and clerk:
         parts.append(clerk_closing(run, **clerk))
     if provider == "claude":
         parts.append(RUNNER_NOTE + LOAD_NOTE + problems.NOTE + "\n")
@@ -385,13 +412,29 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
     # cold builds; load tests with --exclusive).
     if HEAVY_SLOT_BIN.is_dir():
         env["PATH"] = f"{HEAVY_SLOT_BIN}:{env.get('PATH', '')}"
+    # `check-push-remote` by name: the briefs and rules name it before every push (47 harness
+    # problems "not on PATH" from 2026-12-03 to 15).
+    if GUARD_BIN.is_dir():
+        env["PATH"] = f"{GUARD_BIN}:{env.get('PATH', '')}"
     # `agent-run problem "<text>"` by name (harness problems for the final report).
     env["PATH"] = f"{AGENT_RUN_BIN}:{env.get('PATH', '')}"
+    brief_kind(run)  # an unknown kind refuses before anything starts
     if provider == "codex":
         model, effort = codex_model(run, dispatch)
         ws.mkdir(parents=True, exist_ok=True)
         heavy = Path(env.get("HOME", "~")).expanduser() / ".cache/heavy-slot"
         heavy.mkdir(parents=True, exist_ok=True)
+        # The sandbox cannot write uv's tool directories (~/.local/share/uv/tools, ~/.local/bin) or
+        # prek's home: `uvx`, `uv tool`, `just docs-build` and prek hooks failed (123 harness
+        # problems 2026-12-03 to 15). The tool directories go into the workspace (workspace-gc
+        # knows them as payload; the wheels still come from the shared ~/.cache/uv), prek's home is
+        # the shared ~/.cache/prek like the uv cache, so hook environments are not rebuilt per run.
+        prek = Path(env.get("HOME", "~")).expanduser() / ".cache/prek"
+        prek.mkdir(parents=True, exist_ok=True)
+        tool_bin = ws / ".cache" / "uv-tool-bin"
+        env.update(UV_TOOL_DIR=str(ws / ".cache" / "uv-tools"), UV_TOOL_BIN_DIR=str(tool_bin),
+                   PREK_HOME=str(prek))
+        env["PATH"] = f"{tool_bin}:{env.get('PATH', '')}"
         brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started, previous))
         os.chmod(brief_path, 0o600)
         # Right before the process start: Codex would spend paid credits instead of refusing.
@@ -409,7 +452,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
                 "-c", "sandbox_workspace_write.network_access=true", "-c", "approval_policy=never",
                 "--add-dir", f"{h}/.cache/uv", "--add-dir", f"{h}/.claude", "--add-dir",
                 f"{h}/.cargo", "--add-dir", f"{h}/.npm", "--add-dir", str(heavy),
-                "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
+                "--add-dir", str(prek), "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
         return Launch(argv, env, str(ws), brief_path, report, log, stdout_to_log=True,
                       notes=[f"codex model={model} effort={effort} review-relay", previous_note(previous)],
                       relay=True)

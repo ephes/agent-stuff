@@ -52,7 +52,8 @@ class CoordinationTests(unittest.TestCase):
 
     def test_expected_files(self):
         for p in ("rules/common.md", "rules/std.md", "rules/claude-common.md",
-                  "rules/codex-common.md", "templates/merge.md", "templates/round.md",
+                  "rules/codex-common.md", "rules/brief-report.md", "rules/brief-code.md",
+                  "rules/brief-deploy.md", "templates/merge.md", "templates/round.md",
                   "templates/scout.md", "templates/clerk.md", "templates/implement.md",
                   "skip.txt", "README.md"):
             self.assertTrue(os.path.isfile(rules.path(p)), p)

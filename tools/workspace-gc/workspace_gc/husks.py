@@ -53,7 +53,7 @@ from .inventory import (CODEX_MIN_IDLE_HOURS, DEFAULT_CODEX_DIR, SCOUT_RE, Inven
 from .signals import Signals
 
 # Workspace-level directories that tooling rebuilds (relative to the workspace).
-WORKSPACE_PAYLOADS = (".cache/uv", ".cache/uv-tools", ".cache/prek", "node_modules")
+WORKSPACE_PAYLOADS = (".cache/uv", ".cache/uv-tools", ".cache/uv-tool-bin", ".cache/prek", "node_modules")
 MAX_WALK = 2_000_000
 
 

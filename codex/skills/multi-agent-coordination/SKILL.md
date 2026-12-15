@@ -396,6 +396,23 @@ Every brief states the item slug, goal, acceptance criteria, the binding
 rules (`coordination/rules/common.md`, plus `rules/std.md` or a campaign
 add-on) and:
 
+- **Working rules by header, not by hand** (ops-meta
+  `reviews/session-patterns-20261215.md`, proposal 2: hand-copied blocks still
+  said "review until clean" in 25 of 33 briefs on 2026-12-15, after the rule
+  had changed): put `brief-kind: report`, `brief-kind: code` or
+  `brief-kind: deploy` in the first 15 lines and write only the task itself.
+  agent-run appends the matching block from `coordination/rules/brief-*.md`
+  to a Claude brief (report: read and report only, no review loop; code:
+  worktree, review, merge and push; deploy: code plus the ops-control deploy
+  steps); an unknown value refuses the start. Codex briefs get
+  `rules/codex-common.md` instead and ignore the header. Change the blocks
+  there, never by copying an edited block into briefs.
+- **Small research and plan runs**: the most expensive tenth of Claude runs
+  were research and plan briefs with long task texts that read a lot,
+  compacted and reviewed their own report. Cut such a brief into questions of
+  one run each (one source, one decision), and let the worker use read-only
+  Explore subagents for broad reading.
+
 - **Bundling**: 3-5 items in the same repo, sized for 30-60 minutes, with one
   review over the whole bundle (single small slices cost more in coordination
   and review than they deliver). List every item slug and one bundle slug for

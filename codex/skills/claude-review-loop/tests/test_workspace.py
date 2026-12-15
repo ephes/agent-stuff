@@ -286,12 +286,19 @@ class TestReviewCopy(unittest.TestCase):
 
 class TestReviewerGuidance(unittest.TestCase):
     def test_guidance_bounds_what_the_reviewer_runs(self):
-        # Owner 2026-12-09 (too many heavy test runs): a reviewer settles a
-        # finding with a focused, time-limited test; a suite is never the reviewer's to run.
+        # Owner 2026-12-09 (too many heavy test runs), and ops-meta
+        # session-patterns-20261215 (most reviewer test runs were refused by the
+        # review sandbox, and reads outside the copy made rounds invalid): the
+        # reviewer reads; it runs no tests, at most a tiny time-limited
+        # stdlib reproduction, and uses relative paths inside the copy only.
         text = workspace.REVIEWER_GUIDANCE
-        for phrase in ("Never start a whole suite", "a whole test directory",
-                       "no `-n`", "`timeout -k 10 110 <command>`"):
+        for phrase in ("do not run tests, linters, builds or installs",
+                       "`timeout -k 10 110 <command>`",
+                       "say so in the finding",
+                       "never `..` or an absolute path outside the copy"):
             self.assertIn(phrase, text)
+        for phrase in ("focused test", "may write and run anything"):
+            self.assertNotIn(phrase, text)
 
 
 class TestTerminateAsInterrupt(unittest.TestCase):

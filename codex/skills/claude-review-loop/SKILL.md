@@ -34,11 +34,7 @@ park a slice or ask the owner about rounds.
 Tests: your own checks between rounds and before the merge are the static
 checks and the affected tests (agent-stuff `coordination/rules/common.md`,
 "Test budget"; a whole suite only when the brief names it or the effect cannot
-be narrowed); a suite run is no part of a round. The reviewer's instruction
-(shared `REVIEWER_GUIDANCE`) limits it to the test files a finding is about,
-without parallel workers, each run ended by `timeout -k 10 110`; never a suite,
-a test directory, an end-to-end, GUI, browser or simulator run, a load test or
-a benchmark (it says so in the finding instead). Testing the change stays the
+be narrowed); a suite run is no part of a round. The reviewer's instruction: the reviewer reads and runs no tests, linters, builds or installs (the review sandbox refused most such runs), at most a stdlib-only reproduction under `timeout -k 10 110`, with paths relative to its copy (shared `REVIEWER_GUIDANCE`, since 2026-12-15); when only a run could settle a question it says so in the finding. Testing the change stays the
 caller's job.
 
 ## Run one review

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Findings of ops-meta `reviews/session-patterns-20261215.md`:
+  - `brief-kind: report|code|deploy` in the first 15 lines of a brief appends the working rules
+    from `coordination/rules/brief-*.md` to a Claude brief (proposal 2: hand-copied blocks went
+    stale); an unknown kind refuses the start with exit 2; Codex briefs ignore it.
+  - `tools/guard-projects/bin` is on every worker's PATH: `check-push-remote` works by name
+    (47 harness problems).
+  - Codex workers get `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` in the workspace and `PREK_HOME` in the shared,
+    writable `~/.cache/prek` (proposal 3: 123 harness problems with `uvx`, `just docs-build`,
+    prek). `ps`/`nice` stay blocked: Codex has no setting for its seatbelt profile.
+  - The headless runner note welcomes read-only Explore subagents in the foreground (proposal 6).
+
 - Implementation runs verify checkout origins before bundling work or reporting a clean handoff.
   A uniquely matching renamed clone works even when another checkout has the expected name.
 

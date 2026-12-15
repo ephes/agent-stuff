@@ -357,7 +357,7 @@ Every run also lists the direct children of the roots that hold no checkout
 (none found by discovery) and are not empty, for example the review logs,
 `review-*` directories and `.cache/uv` that a workspace keeps after its last
 checkout is removed. For each it reports the total size, how much of it is
-workspace-level caches (`.cache/uv`, `.cache/uv-tools`, `.cache/prek`,
+workspace-level caches (`.cache/uv`, `.cache/uv-tools`, `.cache/uv-tool-bin`, `.cache/prek`,
 `node_modules`), the number of other files, the top-level entries with sizes,
 any git repository found anywhere inside (deeper than discovery looks), and
 why it must not be touched (in use, an active work item, keep-listed or the
@@ -369,7 +369,7 @@ A directory that holds nothing but those workspace-level caches (no other
 file, no git repository inside, nothing unreadable), is not kept for any of the
 reasons above and has had no directory change for `--min-idle-hours` (default
 48h) is `cache-only, removable`. With `--apply` the run deletes its cache
-directories (`.cache/uv`, `.cache/uv-tools`, `.cache/prek`, `node_modules`),
+directories (`.cache/uv`, `.cache/uv-tools`, `.cache/uv-tool-bin`, `.cache/prek`, `node_modules`),
 each re-checked right before (fresh inspection and all ownership sources
 read again). The empty shell stays and is removed by the empty-directory rule
 once it is 6 hours old.

@@ -1,0 +1,10 @@
+## Arbeitsweise (Runner, `brief-kind: code`; agent-stuff coordination/rules/brief-code.md)
+- AGENTS.md des Repos lesen. Frischer Worktree je Repo in einem Unterordner: __W__/<repo> (nicht __W__ selbst), vom Default-Branch dieses Repos laut seiner AGENTS.md; `develop` gilt nur für django-cast. ~/projects nur `git fetch` und `git worktree add`. Relative Pfade im Auftrag meinen das Repo, nicht das Startverzeichnis des Runners.
+- Tests und Last: der Runner-Hinweis „Load cap“ und „Test budget“ unten (agent-stuff coordination/rules/common.md).
+- Review nur bis abnehmender Ertrag, nach coordination/rules/common.md „Review rounds“; ältere Vorgaben wie „bis sauber“ oder „nach zwei Runden parken“ gelten nicht. Claude-Läufe: codex-review-loop (gpt-6.2-sol, high), bei erschöpftem Codex-Kontingent claude-review-loop --model claude-opus-5-5 --effort high. Review-Läufe und alles, was länger als einige Minuten dauern kann, mit `run_in_background` und einem Timeout ab 3600000 ms starten und auf die Meldung warten. Nie parken, nie fragen, Unklares selbst entscheiden und begründen.
+- Mergen und pushen: `check-push-remote` (im PATH), direkt vor dem Push fetch und rebase, Push ohne Pipe, danach `git ls-remote`. Doku und CHANGELOG (Unreleased) im selben Change. Kein force-push, keine Remote-Branches löschen. Kein Release, kein Tag, kein PyPI/npm.
+- Git: statt `git reset --hard` einen frischen Worktree anlegen, statt `git checkout -- <pfad>` `git restore <pfad>`, nie `--no-verify`.
+- Warten: kein `sleep` im Vordergrund. Hintergrundläufe melden sich selbst; auf eine Bedingung wartet `Monitor` mit einer until-Schleife.
+- Lehnt der Auto-Modus oder eine Sicherheitsprüfung einen Schritt ab: nicht umgehen, im Bericht unter „offen“ nennen.
+- Grenzen: keine Secrets ausgeben, Commit-Messages ohne KI-Erwähnung, nicht in die Work-App schreiben, Prozesse nur per PID beenden.
+- Bericht kurz auf Deutsch: Commits auf dem Default-Branch, Deploy ja/nein mit Begründung, nach welcher Review-Runde und warum Schluss war, was offen bleibt.
