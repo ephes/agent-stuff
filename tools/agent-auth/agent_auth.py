@@ -16,7 +16,8 @@ Commands (none ever prints, logs or passes a token on a command line):
                        confirmation is the only manual step), reads the token off its screen without
                        showing it, checks it and puts it everywhere this account is used: the token
                        file on this host and on the other hosts (ssh, token on stdin), this user's
-                       Happy daemon (claude-main) and the vibe Happy daemon (one sudo per host).
+                       Happy daemon (claude-main) and the vibe Happy daemon (one sudo per host:
+                       `sudo -v` asks for the password as a step of its own, then `sudo -n`).
                        Ends with one line per place.
   sync [ACCOUNT ...] [--no-vibe]
                        the same distribution from this host's (checked) token file, for places a
@@ -473,17 +474,65 @@ def cmd_store(args) -> int:
 # ---------------------------------------------------------------- note
 
 
+# The lock file holds the PID of the run that holds the lock, in a record of fixed width (written
+# over in place, never truncated, so a reader sees an old or a new record, not an empty one) that the
+# holder blanks before it lets go.
+PID_RECORD = 24
+
+
+def _pid_record(pid: int | None) -> bytes:
+    return (str(pid) if pid else "").ljust(PID_RECORD - 1).encode() + b"\n"
+
+
+def _lock_holder(fd: int) -> str:
+    """The PID the lock file names, when that process is alive; else ""."""
+    try:
+        text = os.pread(fd, PID_RECORD, 0).decode("ascii", "replace").strip()
+        if not text.isdigit() or int(text) <= 0:
+            return ""
+        os.kill(int(text), 0)
+    except ProcessLookupError:
+        return ""
+    except PermissionError:  # alive, another user's
+        pass
+    except (OSError, ValueError, OverflowError):
+        return ""
+    return text
+
+
+@contextlib.contextmanager
+def visible_flock(path: Path, what: str):
+    """An exclusive flock on ``path``. When another process holds it, say so at once (stderr), with
+    the holder's PID where the lock file names a live one, and then wait."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pid = _lock_holder(fd)
+            holder = f" (PID {pid})" if pid else ""
+            print(f"agent-auth: waiting for a running agent-auth{holder} that holds {what}; "
+                  "it goes on when that one ends", file=sys.stderr, flush=True)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            print(f"agent-auth: {what} is free, going on", file=sys.stderr, flush=True)
+        with contextlib.suppress(OSError):
+            os.pwrite(fd, _pid_record(os.getpid()), 0)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                os.pwrite(fd, _pid_record(None), 0)
+    finally:
+        os.close(fd)
+
+
 @contextlib.contextmanager
 def dates_lock():
     """Read-modify-write of the dates file, shared by both accounts."""
     path = dates_file()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with visible_flock(path.with_name(path.name + ".lock"), f"the lock of {path}"):
         yield
-    finally:
-        os.close(fd)
 
 
 def note_date(name: str, created: dt.date, fp: str | None = None, days: int | None = None,
@@ -1070,14 +1119,12 @@ def token_lock(account: str):
     lock = home() / ACCOUNTS[account][0]
     lock = lock.with_name(lock.name + ".lock")
     lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with visible_flock(lock, f"the {account} lock ({lock})"):
         _LOCKS[account] = 1
-        yield
-    finally:
-        _LOCKS[account] = 0
-        os.close(fd)
+        try:
+            yield
+        finally:
+            _LOCKS[account] = 0
 
 
 _LOCKS: dict[str, int] = {}
@@ -1148,34 +1195,143 @@ def run_interactive(argv: list[str], **kwargs) -> int:
         return 127
 
 
+# sudo's own prompt (it reads the password from the terminal, echo off), so that it cannot be
+# mistaken for anything else on the screen. Double quotes only: the remote login shell may be fish.
+SUDO_PROMPT = "[sudo] password for %u on %h (input hidden): "
+# Exit codes of the remote sudo step: `sudo -v` did not confirm the password; the token file there
+# no longer holds the token this run places (and records); no terminal there to ask on.
+SUDO_REFUSED, TOKEN_CHANGED, NO_TTY = 90, 91, 92
+
+
+def terminal() -> int | None:
+    """This process's terminal (where sudo asks), opened without becoming its controller; None
+    without one: sudo then could not ask, and a refused sudo mails the owner."""
+    try:
+        return os.open(setting("TTY", "/dev/tty"), os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        return None
+
+
+def drop_typeahead(fd: int) -> bool:
+    """Discard what was typed on the terminal before the password prompt: sudo would read it as the
+    password. True when a whole line (a password typed early, with Enter) was waiting."""
+    import termios
+
+    try:
+        waiting = bool(select.select([fd], [], [], 0)[0])
+        termios.tcflush(fd, termios.TCIFLUSH)
+    except (OSError, ValueError, termios.error):
+        return False
+    return waiting
+
+
+def sudo_ready(host: str, account: str) -> tuple[bool, str]:
+    """Before a sudo step: a terminal to ask on, typed-ahead input gone, and a line that says the
+    password prompt comes now. (False, reason) without a terminal."""
+    fd = terminal()
+    if fd is None:
+        return False, (f"sudo on {host} needs a terminal to ask for the password; "
+                       f"later: `{COMMAND} sync {account}` in a terminal")
+    try:
+        early = drop_typeahead(fd)
+    finally:
+        os.close(fd)
+    if early:
+        print(f"{host}: input typed before the password prompt was discarded", flush=True)
+    print(f"{host}: no root login over ssh; sudo now asks for your password on {host} "
+          "(input hidden, type it at the prompt)", flush=True)
+    return True, ""
+
+
+def sudo_validate() -> int:
+    """The password step of its own: `sudo -v` on the terminal, stdin not redirected, so sudo's
+    prompt hides what is typed. The control tool then runs with `sudo -n`, which never asks."""
+    return run_interactive([sudo_bin(), "-v", "-p", SUDO_PROMPT])
+
+
 def put_vibe(host: str, account: str, token: str, created: float, user_home: str) -> dict:
     """The vibe Happy daemon on ``host``: happy-agent-ctl gets the token on stdin.
 
     As root over ssh where the host lets the owner's key in (studio; no password), otherwise with one
     sudo (here) or one sudo over ``ssh -t`` (another host; ctl then reads this user's token file
-    there, stdin being the terminal): either asks for the password once."""
-    if host != this_host():
-        return _put_vibe(host, account, token, created, user_home)
-    with token_lock(account):  # here: only while the token file still holds this token
-        held, _ = token_from_file(account)
-        if held != token:
-            return place(host, "vibe", "newer", f"the token file changed meanwhile; `{COMMAND} sync`")
-        return _put_vibe(host, account, token, created, user_home)
-
-
-def _put_vibe(host: str, account: str, token: str, created: float, user_home: str) -> dict:
+    there): either asks for the password once, as a step of its own (`sudo -v`), before the control
+    tool runs with `sudo -n`. Here the token lock is not held while the password is typed."""
     vibe_account = VIBE_ACCOUNT[account]
-    ctl = f"{shlex.quote(vibe_ctl())} claude-token {vibe_account}"
+    here = host == this_host()
     print(f"{host}: vibe's Happy daemon, account {vibe_account}", flush=True)
-    rc = run_interactive([*ssh_base(), f"root@{host}", ctl], input=token + "\n", text=True)
-    if rc == 255:  # no root login with the key: one sudo instead
-        print(f"{host}: no root login over ssh; sudo asks for your password on {host}", flush=True)
-        if host == this_host():
-            rc = run_interactive([sudo_bin(), vibe_ctl(), "claude-token", vibe_account],
-                                 input=token + "\n", text=True)
-        else:
-            token_path = shlex.quote(str(Path(user_home) / ACCOUNTS[account][0]))
-            rc = run_interactive([*ssh_base(tty=True), host, f"{shlex.quote(sudo_bin())} {ctl} < {token_path}"])
+    with token_lock(account) if here else contextlib.nullcontext():
+        if here and token_from_file(account)[0] != token:
+            return vibe_changed(host)
+        rc = run_interactive([*ssh_base(), f"root@{host}", vibe_ctl_command(vibe_account)],
+                             input=token + "\n", text=True)
+        if rc != 255:
+            return _vibe_done(host, account, token, created, rc)
+    # No root login with the key: one sudo instead.
+    ready, why = sudo_ready(host, account)
+    if not ready:
+        return place(host, "vibe", "missing", why)
+    if not here:
+        return _vibe_over_ssh(host, account, token, created, user_home)
+    rc = sudo_validate()
+    if rc != 0:
+        return _vibe_done(host, account, token, created, rc, refused=True)
+    with token_lock(account):  # only while the token file still holds this token
+        if token_from_file(account)[0] != token:
+            return vibe_changed(host)
+        rc = run_interactive([sudo_bin(), "-n", vibe_ctl(), "claude-token", vibe_account],
+                             input=token + "\n", text=True)
+        return _vibe_done(host, account, token, created, rc)
+
+
+def remote_sudo_script(account: str, token: str, user_home: str) -> str:
+    """The sh script of the sudo step on another host, run over ``ssh -t``: no sudo without a
+    terminal there, the password step, then the token from this user's token file there, but only
+    when it is the token this run places (its SHA-256; the token itself never is on a command line:
+    printf and echo are builtins; no backslash, which fish reads inside single quotes), on stdin
+    of `sudo -n happy-agent-ctl claude-token ACCOUNT`."""
+    token_path = shlex.quote(str(Path(user_home) / ACCOUNTS[account][0]))
+    sudo = shlex.quote(sudo_bin())
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    return (f"[ -t 0 ] || exit {NO_TTY}; "
+            f"{sudo} -v -p {shlex.quote(SUDO_PROMPT)} || exit {SUDO_REFUSED}; "
+            f't=$(tr -d "[:space:]" < {token_path}) || exit {TOKEN_CHANGED}; '
+            f'[ "$(printf "%s" "$t" | {{ shasum -a 256 2>/dev/null || sha256sum; }} | cut -c1-64)" = {digest} ]'
+            f" || exit {TOKEN_CHANGED}; "
+            f'echo "$t" | {sudo} -n {vibe_ctl_command(VIBE_ACCOUNT[account])}')
+
+
+def _vibe_over_ssh(host: str, account: str, token: str, created: float, user_home: str) -> dict:
+    fd = terminal()
+    if fd is None:
+        return place(host, "vibe", "missing", f"sudo on {host} needs a terminal to ask for the password; "
+                     f"later: `{COMMAND} sync {account}` in a terminal")
+    try:  # ssh -t gets a pty there only when its stdin is a terminal (`setup --paste` reads a pipe)
+        rc = run_interactive([*ssh_base(tty=True), host,
+                              "sh -c " + shlex.quote(remote_sudo_script(account, token, user_home))], stdin=fd)
+    finally:
+        os.close(fd)
+    if rc == NO_TTY:
+        return place(host, "vibe", "missing", f"no terminal on {host} for sudo; later: `{COMMAND} sync {account}`")
+    if rc == TOKEN_CHANGED:
+        return place(host, "vibe", "newer", f"the token file on {host} changed meanwhile; "
+                     f"`{COMMAND} sync` on {host}")
+    return _vibe_done(host, account, token, created, rc, refused=rc == SUDO_REFUSED)
+
+
+def vibe_ctl_command(vibe_account: str) -> str:
+    return f"{shlex.quote(vibe_ctl())} claude-token {vibe_account}"
+
+
+def vibe_changed(host: str) -> dict:
+    return place(host, "vibe", "newer", f"the token file changed meanwhile; `{COMMAND} sync`")
+
+
+def _vibe_done(host: str, account: str, token: str, created: float, rc: int,
+               refused: bool = False) -> dict:
+    vibe_account = VIBE_ACCOUNT[account]
+    if refused:
+        return place(host, "vibe", "missing", f"sudo did not confirm the password on {host} (exit {rc}); "
+                     f"later: `{COMMAND} sync {account}`")
     if rc != 0:
         return place(host, "vibe", "missing", f"happy-agent-ctl claude-token {vibe_account} failed (exit "
                      f"{rc}); later: `{COMMAND} sync {account}`")
@@ -1206,19 +1362,64 @@ def ssh_base(tty: bool = False) -> list[str]:
             *(["-t"] if tty else ["-T"])]
 
 
+# What the far end says about a lock it waits for (visible_flock): passed on at once, not after it.
+LOCK_NOTICE = re.compile(r"agent-auth: (waiting for a running agent-auth|.* is free, going on)")
+
+
 def ship(host: str, argv: list[str], payload: str = "") -> tuple[int, str, str]:
-    """Run this module on ``host`` with ``argv``; ``payload`` follows the module on stdin."""
+    """Run this module on ``host`` with ``argv``; ``payload`` follows the module on stdin. Lock
+    notices of the far end reach this terminal while it waits."""
+    import threading
+
     source = Path(__file__).read_bytes()
     header = json.dumps({"len": len(source), "argv": argv}).encode() + b"\n"
     remote = f"{setting('REMOTE_PYTHON', 'python3')} -I -c '{BOOTSTRAP}'"
     try:
-        r = subprocess.run([*ssh_base(), host, remote], input=header + source + payload.encode(),
-                           capture_output=True, timeout=600, check=False)
-    except subprocess.TimeoutExpired:
-        return 124, "", "timed out"
+        proc = subprocess.Popen([*ssh_base(), host, remote], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
         return 127, "", f"ssh did not run: {exc.strerror}"
-    return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+    out: list[bytes] = []
+    err: list[bytes] = []
+    done = threading.Event()  # after ship returns, a reader still held by a child of ssh stays quiet
+
+    def feed() -> None:
+        with contextlib.suppress(OSError):
+            proc.stdin.write(header + source + payload.encode())
+        with contextlib.suppress(OSError):
+            proc.stdin.close()
+
+    def read_err() -> None:
+        for line in iter(proc.stderr.readline, b""):
+            if done.is_set():
+                continue
+            err.append(line)
+            text = line.decode(errors="replace").strip()
+            if LOCK_NOTICE.match(text):
+                print(f"{host}: {scrub(text, 300)}", file=sys.stderr, flush=True)
+
+    threads = [threading.Thread(target=f, daemon=True)
+               for f in (feed, read_err, lambda: out.append(proc.stdout.read()))]
+    deadline = time.monotonic() + 600  # the process and its output together
+    try:
+        for t in threads:
+            t.start()
+        try:
+            proc.wait(timeout=600)
+        except subprocess.TimeoutExpired:
+            return 124, "", "timed out"
+        for t in threads:  # until the pipes close: a child of ssh may still hold them
+            t.join(max(0.0, deadline - time.monotonic()))
+        if any(t.is_alive() for t in threads):
+            return 124, "", "timed out (its output did not end)"
+        return (proc.returncode, b"".join(out).decode(errors="replace"),
+                b"".join(err).decode(errors="replace"))
+    finally:  # every way out (timeout, Ctrl-C): ssh ends and is reaped. The pipes are left to the
+        # daemon threads: closing one here would wait for a reader blocked on it.
+        done.set()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 def put_on_peer(host: str, account: str, token: str, created: float,

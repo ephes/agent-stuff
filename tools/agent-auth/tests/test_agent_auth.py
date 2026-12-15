@@ -9,6 +9,7 @@ import re
 import secrets
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -589,8 +590,13 @@ fi
 exec /bin/sh -c "$*"
 """
 FAKE_SUDO = """#!/bin/sh
-echo sudo >> "$FAKE_SUDO_LOG"
-exec "$@"
+# fake sudo: -v (the password step) and -n COMMAND (never asks); the mode is logged, no argument
+echo "sudo $1" >> "$FAKE_SUDO_LOG"
+case "$1" in
+  -v) [ "$2" = -p ] && [ -n "$3" ] || exit 2; exit "${FAKE_SUDO_V_RC:-0}" ;;
+  -n) shift; exec "$@" ;;
+esac
+exit 2
 """
 FAKE_CTL = """#!/bin/sh
 # fake happy-agent-ctl claude-token ACCOUNT: the token on stdin
@@ -617,6 +623,11 @@ class SetupTest(HappyBase):
             "FAKE_SUDO_LOG": str(self.tmp / "sudo.log"), "FAKE_VIBE": str(self.tmp / "vibe"),
             "LOCAL_HOST": "studio", "LOCAL_HOME": str(self.home),
         })
+        import pty
+        master, slave = pty.openpty()  # the owner's terminal: sudo asks there, ssh -t gets it as stdin
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.environ["AGENT_AUTH_TTY"] = os.ttyname(slave)
         self.atlas = self.hosts / "atlas"
 
     def setup(self, *extra: str, token: str = TOKEN):
@@ -779,7 +790,9 @@ class SetupTest(HappyBase):
         (self.hosts / "atlas.noroot").write_text("")
         rc, out, _ = self.run_cli("setup", "claude-katharina", "--paste", stdin=TOKEN + "\n")
         self.assertEqual(rc, 0, out)
-        self.assertEqual(len((self.tmp / "sudo.log").read_text().split()), 2)
+        # The password step first, then the control tool without a prompt; once per host.
+        self.assertEqual((self.tmp / "sudo.log").read_text().split("\n")[:-1], ["sudo -v", "sudo -n"] * 2)
+        self.assertIn("sudo now asks for your password on atlas", out)
         self.assertEqual((self.tmp / "vibe/studio-claude_2").read_text(), TOKEN + "\n")
         self.assertEqual((self.tmp / "vibe/atlas-claude_2").read_text(), TOKEN + "\n")
         self.assertNotIn("studio happy", self.lines(out))  # the Happy daemon: main account only
@@ -788,14 +801,169 @@ class SetupTest(HappyBase):
     def test_failed_sudo_is_missing_and_the_rest_done(self):
         (self.hosts / "studio.noroot").write_text("")
         (self.hosts / "atlas.noroot").write_text("")
-        (self.tmp / "sudo").write_text("#!/bin/sh\necho sudo >> \"$FAKE_SUDO_LOG\"\nexit 1\n")
+        os.environ["FAKE_SUDO_V_RC"] = "1"  # a wrong password
         rc, out, _ = self.setup()
         self.assertEqual(rc, 1)
         found = self.lines(out)
         self.assertEqual(found["studio vibe"], "missing")
         self.assertEqual(found["atlas vibe"], "missing")
+        self.assertIn("sudo did not confirm the password on studio (exit 1)", out)
+        self.assertIn(f"sudo did not confirm the password on atlas (exit {aa.SUDO_REFUSED})", out)
+        # Nothing ran with `sudo -n` after a refused password step.
+        self.assertEqual((self.tmp / "sudo.log").read_text().split("\n")[:-1], ["sudo -v"] * 2)
+        self.assertFalse((self.tmp / "vibe/ctl.log").exists())
         self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "ok")
         self.assertNotIn("vibe-claude", self.rows()[1])
+
+    def test_password_step_is_its_own_without_stdin_and_without_the_lock(self):
+        (self.hosts / "studio.noroot").write_text("")
+        (self.hosts / "atlas.env").write_text("export AGENT_AUTH_VIBE_CTL=/nonexistent\n")
+        calls = []
+        real = aa.run_interactive
+
+        def spy(argv, **kwargs):
+            calls.append((list(argv), dict(kwargs), aa._LOCKS.get("claude-main", 0)))
+            return real(argv, **kwargs)
+
+        with mock.patch.object(aa, "run_interactive", spy):
+            rc, out, err = self.setup()
+        self.assertEqual(rc, 0, out + err)
+        sudo = str(self.tmp / "sudo")
+        root, validate, ctl = calls
+        self.assertIn("root@studio", root[0])
+        self.assertEqual(validate[0], [sudo, "-v", "-p", aa.SUDO_PROMPT])
+        self.assertEqual(validate[1], {})  # stdin is the terminal, as it was: sudo hides the password
+        self.assertEqual(validate[2], 0)  # nobody else waits on the lock while the password is typed
+        self.assertEqual(ctl[0], [sudo, "-n", str(self.tmp / "ctl"), "claude-token", "claude"])
+        self.assertEqual(ctl[1]["input"], TOKEN + "\n")
+        self.assertEqual(ctl[2], 1)  # the token file is compared and the daemon set under the lock
+        self.assertEqual((self.tmp / "vibe/studio-claude").read_text(), TOKEN + "\n")
+        self.assertNotIn(TOKEN, out + err)
+
+    def test_token_file_changed_while_the_password_was_typed(self):
+        (self.hosts / "studio.noroot").write_text("")
+        (self.hosts / "atlas.env").write_text("export AGENT_AUTH_VIBE_CTL=/nonexistent\n")
+        real = aa.sudo_validate
+
+        def validate():
+            self.token_file(text=TOKEN[:-3] + "zzz\n")  # another setup meanwhile
+            return real()
+
+        with mock.patch.object(aa, "sudo_validate", validate):
+            rc, out, _ = self.setup()
+        self.assertEqual(self.lines(out)["studio vibe"], "newer")
+        self.assertEqual((self.tmp / "sudo.log").read_text(), "sudo -v\n")
+        self.assertFalse((self.tmp / "vibe/studio-claude").exists())
+
+    def test_peer_token_file_changed_while_the_password_was_typed(self):
+        (self.hosts / "studio.env").write_text("export AGENT_AUTH_VIBE_CTL=/nonexistent\n")
+        (self.hosts / "atlas.noroot").write_text("")
+        sudo = self.tmp / "sudo"
+        # Another run replaces atlas's token file while sudo asks there.
+        sudo.write_text(FAKE_SUDO.replace(
+            '-v) ', '-v) printf "%s\\n" "$OTHER" > "$HOME/.config/claude-main/oauth-token"; '))
+        os.environ["AGENT_AUTH_VIBE_CTL"] = str(self.tmp / "ctl")
+        os.environ["OTHER"] = TOKEN[:-3] + "zzz"
+        rc, out, err = self.setup()
+        found = self.lines(out)
+        self.assertEqual(found["atlas vibe"], "newer", out + err)
+        self.assertIn("the token file on atlas changed meanwhile", out)
+        self.assertFalse((self.tmp / "vibe/atlas-claude").exists())  # the replacement went nowhere
+        dates = self.atlas / ".config/agent-auth/dates.json"
+        self.assertNotIn("vibe-claude", json.loads(dates.read_text()) if dates.exists() else {})
+
+    def test_remote_sudo_step_needs_a_terminal_there(self):
+        (self.hosts / "studio.env").write_text("export AGENT_AUTH_VIBE_CTL=/nonexistent\n")
+        (self.hosts / "atlas.noroot").write_text("")
+        with mock.patch.object(aa, "terminal", lambda: os.open(os.devnull, os.O_RDWR)):
+            rc, out, _ = self.setup()
+        self.assertEqual(self.lines(out)["atlas vibe"], "missing")
+        self.assertIn("no terminal on atlas for sudo", out)
+        self.assertFalse((self.tmp / "sudo.log").exists())
+
+    def test_peer_token_file_with_crlf_is_the_same_token(self):
+        (self.hosts / "studio.env").write_text("export AGENT_AUTH_VIBE_CTL=/nonexistent\n")
+        (self.hosts / "atlas.noroot").write_text("")
+        self.setup()
+        remote = self.atlas / ".config/claude-main/oauth-token"
+        stamp = remote.stat().st_mtime
+        remote.write_text(TOKEN + "\r\n")  # written by hand on another system
+        os.utime(remote, (stamp, stamp))
+        (self.tmp / "vibe/atlas-claude").unlink()
+        rc, out, err = self.run_cli("sync", "claude-main")
+        self.assertEqual(self.lines(out)["atlas vibe"], "ok", out + err)
+        self.assertEqual((self.tmp / "vibe/atlas-claude").read_text(), TOKEN + "\n")
+
+    def test_remote_script_keeps_the_token_off_command_lines(self):
+        script = aa.remote_sudo_script("claude-main", TOKEN, "/Users/x")
+        self.assertNotIn(TOKEN, script)
+        self.assertNotIn("\\", script)  # fish reads backslashes inside single quotes
+        self.assertIn(aa.hashlib.sha256(TOKEN.encode()).hexdigest(), script)
+
+    def test_lock_notices_of_a_peer_arrive_while_it_waits(self):
+        go = self.tmp / "go"
+        fake = self.tmp / "slow-ssh"
+        fake.write_text(
+            "#!/bin/sh\ncat > /dev/null\n"
+            "echo 'agent-auth: waiting for a running agent-auth (PID 1) that holds the claude-main lock' >&2\n"
+            f"i=0; while [ ! -e {go} ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done\n"
+            f"[ -e {go} ] || exit 1\n"  # the notice did not arrive while this end waited
+            "echo 'some other line' >&2\n"
+            "echo '{\"rows\": []}'\n")
+        fake.chmod(0o755)
+        os.environ["AGENT_AUTH_SSH"] = str(fake)
+        err = io.StringIO()
+
+        def release():  # only once the notice is here: else the fake peer fails
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if "waiting for a running" in err.getvalue():
+                    go.write_text("")
+                    return
+                time.sleep(0.05)
+
+        threading.Thread(target=release, daemon=True).start()
+        with redirect_stderr(err):
+            rc, out, raw = aa.ship("atlas", ["receive"], TOKEN + "\n")
+        self.assertEqual(rc, 0)
+        self.assertTrue(go.exists())
+        self.assertIn("atlas: agent-auth: waiting for a running agent-auth (PID 1)", err.getvalue())
+        self.assertNotIn("some other line", err.getvalue())
+        self.assertIn("some other line", raw)
+        self.assertEqual(json.loads(out), {"rows": []})
+
+    def test_without_a_terminal_no_sudo_at_all(self):
+        (self.hosts / "studio.noroot").write_text("")
+        (self.hosts / "atlas.noroot").write_text("")
+        os.environ["AGENT_AUTH_TTY"] = str(self.tmp / "no" / "tty")
+        rc, out, _ = self.setup()
+        self.assertEqual(rc, 1)
+        found = self.lines(out)
+        self.assertEqual(found["studio vibe"], "missing")
+        self.assertEqual(found["atlas vibe"], "missing")
+        self.assertIn("needs a terminal", out)
+        self.assertFalse((self.tmp / "sudo.log").exists())  # a refused sudo would mail the owner
+        self.assertNotIn("sudo", (self.tmp / "ssh.log").read_text().replace("sudo.log", ""))
+
+    def test_input_typed_before_the_prompt_is_discarded(self):
+        import pty
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.write(master, b"typed too early\n")
+        os.environ["AGENT_AUTH_TTY"] = os.ttyname(slave)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(aa.sudo_ready("studio", "claude-main"), (True, ""))
+        self.assertIn("input typed before the password prompt was discarded", out.getvalue())
+        os.set_blocking(slave, False)
+        with self.assertRaises(BlockingIOError):
+            os.read(slave, 100)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            aa.sudo_ready("studio", "claude-main")
+        self.assertNotIn("discarded", out.getvalue())
+        self.assertIn("sudo now asks for your password on studio", out.getvalue())
 
     def test_warning_names_the_one_command(self):
         self.token_file("claude-main", 340)
@@ -804,6 +972,54 @@ class SetupTest(HappyBase):
         _, rows = self.rows()
         self.assertIn("agent-stuff/tools/agent-auth/bin/agent-auth setup claude-main`", rows["claude-main"]["detail"])
         self.assertIn("agent-stuff/tools/agent-auth/bin/agent-auth setup claude-katharina`", rows["vibe-claude-2"]["detail"])
+
+
+class LockTest(Base):
+    def test_a_waiting_run_says_so_with_the_holders_pid(self):
+        ready, go = self.tmp / "ready", self.tmp / "go"
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, time, pathlib; sys.path.insert(0, sys.argv[1]); import agent_auth as aa\n"
+             "with aa.token_lock('claude-main'):\n"
+             "    pathlib.Path(sys.argv[2]).write_text('x')\n"
+             "    end = time.monotonic() + 30\n"
+             "    while not pathlib.Path(sys.argv[3]).exists() and time.monotonic() < end:\n"
+             "        time.sleep(0.05)\n",
+             str(Path(aa.__file__).parent), str(ready), str(go)])
+        self.addCleanup(holder.wait)
+        deadline = time.monotonic() + 30
+        while not ready.exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        err = io.StringIO()
+
+        def release():  # the holder lets go once the waiter has said so (or after 30 s)
+            end = time.monotonic() + 30
+            while "waiting for a running" not in err.getvalue() and time.monotonic() < end:
+                time.sleep(0.05)
+            go.write_text("")
+
+        threading.Thread(target=release, daemon=True).start()
+        with redirect_stderr(err):
+            with aa.token_lock("claude-main"):
+                pass
+        self.assertIn(f"waiting for a running agent-auth (PID {holder.pid}) that holds the claude-main lock",
+                      err.getvalue())
+        self.assertIn("is free, going on", err.getvalue())
+        holder.wait()
+        err = io.StringIO()
+        with redirect_stderr(err):
+            with aa.token_lock("claude-main"):
+                pass
+        self.assertEqual(err.getvalue(), "")  # no holder: nothing said
+        lock = self.home / ".config/claude-main/oauth-token.lock"
+        self.assertEqual(lock.read_text().strip(), "")  # blanked on release
+        fd = os.open(lock, os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        os.pwrite(fd, aa._pid_record(holder.pid), 0)  # a record left by a run that has ended
+        self.assertEqual(aa._lock_holder(fd), "")
+        os.pwrite(fd, aa._pid_record(os.getpid()), 0)
+        self.assertEqual(aa._lock_holder(fd), str(os.getpid()))
 
 
 def dt_date(text: str):

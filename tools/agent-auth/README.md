@@ -139,7 +139,20 @@ login in `~/.codex/auth.json` and refreshes it itself, also headless. Rules:
      `happy-agent-ctl claude-token ACCOUNT`, the token on stdin; where root is
      not let in, one `sudo` (here, token on stdin) or one `sudo` over `ssh -t`
      (another host; there ctl reads this user's token file) instead, which
-     asks for the password once.
+     asks for the password once. The password is a step of its own: a line
+     says that sudo asks now, input typed before it is discarded (sudo would
+     take it for the password), then `sudo -v` asks on the terminal with
+     input hidden (`[sudo] password for USER on HOST (input hidden):`), stdin
+     untouched; only then does the control tool run, with `sudo -n` (never
+     asks; here with the token on stdin). Here the account's lock is not held
+     while the password is typed. On another host `ssh -t` gets this terminal
+     as stdin, the script there runs no sudo without a terminal, and it hands
+     on the token file's content only when that is the token this run places
+     (its SHA-256, compared without surrounding whitespace), so the date
+     recorded is the token's that went in; a file replaced meanwhile is
+     reported as `newer`. Without a terminal, or after a refused
+     password, no further sudo is tried (each refused sudo mails the owner):
+     the place is `missing` and `sync` catches up.
      `--no-vibe` skips these.
   5. Ends with one line per place (`ok`, `unchanged`, `newer`, `skipped`,
      `missing` with the reason); exit 1 when one is missing.
@@ -173,14 +186,22 @@ the short hostname), `AGENT_AUTH_SSH` (`ssh`), `AGENT_AUTH_REMOTE_PYTHON`
 (`/usr/local/libexec/happy-agent/happy-agent-ctl`), `AGENT_AUTH_SETUP_TIMEOUT`
 (seconds for the sign-in, default 900, above 0 and at most 7200),
 `AGENT_AUTH_SETUP_QUIET` (seconds of quiet after the token screen, default 2,
-above 0 and at most 60).
+above 0 and at most 60), `AGENT_AUTH_TTY` (the terminal sudo asks on, default
+`/dev/tty`; for the tests).
 
 On each host one lock per account (`~/.config/<account>/oauth-token.lock`)
 serializes everything that compares or places that account's token there
 (token file, Happy daemon, the local vibe step; the dates file has a lock of its
-own). Not covered: two `setup`s of the same account started at once from
-different hosts or terminals, whose ssh steps can then interleave on a peer;
-run one `setup` at a time (once a year, by the owner).
+own). A run that finds the lock held says so at once on stderr (`waiting for a
+running agent-auth (PID N) that holds the claude-main lock ...`) instead of
+waiting silently; the holder writes its PID into the lock file (blanked on
+release; a PID of a run that has ended is not shown). Notices of a peer that
+waits for its lock reach this terminal at once (`atlas: agent-auth: waiting
+...`). Not covered: two runs of the same account (`setup` or `sync`) started
+at once from different hosts or terminals, whose ssh steps can then
+interleave on a peer (its sudo step holds no lock there, so that the password
+prompt never blocks another run); run one at a time (`setup` once a year, by
+the owner), and `sync` again after an overlap.
 
 ## Owner steps
 
