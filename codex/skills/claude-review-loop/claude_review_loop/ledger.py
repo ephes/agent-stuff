@@ -297,11 +297,13 @@ def named_findings(reason, findings):
     for match in _FINDING_NUMBER.finditer(reason):
         first = int(match.group(1))
         last = int(match.group(2) or first)
-        if first <= last <= first + _MAX_RANGE:
+        if first <= last and last - first + 1 <= _MAX_RANGE:
             numbers.update(range(first, last + 1))
     for match in _FINDING_FINGERPRINT.finditer(reason):
-        numbers.update(n for n, f in enumerate(findings, 1)
-                       if f.get("fingerprint") == match.group(0))
+        matches = [n for n, f in enumerate(findings, 1)
+                   if f.get("fingerprint") == match.group(0)]
+        if len(matches) == 1:  # an ambiguous fingerprint needs #N, as for verdicts
+            numbers.update(matches)
     return sorted(n for n in numbers if 1 <= n <= len(findings))
 
 
@@ -309,11 +311,15 @@ def _rejected(verdict_records, round_no):
     """Numbers of the round's findings whose latest verdict is `rejected`."""
     latest = {}
     for record in verdict_records:
-        if record.get("round") != round_no:
+        if not isinstance(record, dict) or record.get("round") != round_no:
             continue
-        for entry in record.get("verdicts") or ():
-            if isinstance(entry, dict) and isinstance(entry.get("finding"), int):
-                latest[entry["finding"]] = entry.get("verdict")
+        entries = record.get("verdicts")
+        if not isinstance(entries, list):
+            continue  # a damaged line judges nothing
+        for entry in entries:
+            if (isinstance(entry, dict) and isinstance(entry.get("finding"), int)
+                    and entry.get("verdict") in VERDICTS):
+                latest[entry["finding"]] = entry["verdict"]
     return {n for n, verdict in latest.items() if verdict == "rejected"}
 
 
@@ -528,19 +534,31 @@ def append_verdicts(path, pairs, *, round_no=None, now=None, source=None):
 def read_verdicts(path):
     """Every verdict line of a slice, oldest first. A later line for the same
     finding supersedes an earlier one."""
-    out = []
+    return read_ledger(path)[1]
+
+
+def read_ledger(path):
+    """(rounds, verdict lines) of a slice from one read of the file, so the
+    round gate never judges rounds and verdicts of two different moments."""
+    rounds, verdicts = [], []
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(record, dict) and record.get("kind") == VERDICTS_KIND:
-                    out.append(record)
+            lines = fh.readlines()
     except OSError:
-        return []
-    return out
+        return [], []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if _is_round(record):
+            rounds.append(_clean_counts(record))
+        elif isinstance(record, dict) and record.get("kind") == VERDICTS_KIND:
+            verdicts.append(record)
+    return rounds, verdicts
 
 
 def add_gate_arguments(parser):
@@ -588,9 +606,9 @@ def before_round(ledger_dir, slice_id, *, continue_after, verdicts, prog):
             append_verdicts(path, verdicts, source=prog)
     except (OSError, ValueError) as exc:
         return GATE_VERDICTS, f"--verdicts: {exc}", None
-    rounds = read_rounds(path)
+    rounds, verdict_records = read_ledger(path)
     refusal = round_gate(rounds, continue_after, prog=prog, slice_id=slice_id,
-                         verdict_records=read_verdicts(path))
+                         verdict_records=verdict_records)
     if refusal is None:
         return None
     return GATE_REFUSED, refusal, len(rounds) + 1

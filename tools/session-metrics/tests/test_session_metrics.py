@@ -99,7 +99,7 @@ class ReviewTest(Fixture):
         after = gated["after_gate"]
         self.assertEqual((after["slices"], after["rounds"], after["rounds_per_slice"]), (2, 7, 3.5))
         self.assertEqual(after["slices_beyond_third_round"], 1)
-        self.assertEqual(after["rounds_beyond_third"], {"continue_after_finding": 1,
+        self.assertEqual(after["rounds_beyond_third"], {"continue_after_other": 1,
                                                         "continue_after_procedural": 1,
                                                         "rounds_beyond_third_without_reason": 0})
 

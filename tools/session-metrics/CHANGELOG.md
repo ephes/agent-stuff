@@ -4,8 +4,8 @@
 
 - `reviews.<model>.round_gate`: review rounds per slice of the slices opened since the round gate
   went live (`ROUND_GATE_SINCE`, 2026-12-15 15:48 UTC) beside those of the same window opened
-  before it, slices with a fourth round, and their rounds beyond the third by reason (a finding,
-  `rebase delta`/`red gate repair`, none). First run on studio (7 days): Sol 2.88 rounds per slice
+  before it, slices with a fourth round, and their rounds beyond the third by reason
+  (`rebase delta`/`red gate repair`, another stated reason, none). First run on studio (7 days): Sol 2.88 rounds per slice
   before (675 slices), 2.25 after (8 slices, first hours).
 - Review ledger verdict lines (`"kind": "verdicts"`, written by `codex-review-loop` and
   `pi-review-loop` since their round gate) are not counted as rounds; `finding_verdicts` reports

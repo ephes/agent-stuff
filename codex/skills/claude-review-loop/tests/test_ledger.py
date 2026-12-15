@@ -263,6 +263,20 @@ class TestRoundGate(unittest.TestCase):
                      "verdicts": [{"finding": 2, "verdict": "rejected"}]}]
         self.assertIn("is not a Critical", self.check(rounds, "#1", rejected))
         self.assertIsNone(self.check(rounds, "#2", rejected))
+        # Damaged verdict lines judge nothing and never crash the gate.
+        damaged = [{"kind": "verdicts", "round": 3, "verdicts": 1},
+                   {"kind": "verdicts", "round": 3, "verdicts": [{"finding": 1, "verdict": 7}]}]
+        self.assertIsNone(self.check(rounds, "#1", rejected[:1] + damaged))
+
+    def test_ranges_and_fingerprints_name_findings_exactly(self):
+        findings = [{"severity": "Critical", "fingerprint": "aaaaaaaaaaaa"}] * 2 + [
+            {"severity": "Warning"}] * 60
+        self.assertEqual(ledger.named_findings("#1-50", findings), list(range(1, 51)))
+        self.assertEqual(ledger.named_findings("#1-51", findings), [])  # over the limit
+        self.assertEqual(ledger.named_findings("#3-#2", findings), [])
+        # Two findings share the fingerprint: it names neither, #N is needed.
+        self.assertEqual(ledger.named_findings("aaaaaaaaaaaa", findings), [])
+        self.assertEqual(ledger.named_findings("round 3", findings), [])
 
     def test_a_round_without_eligible_findings_says_so(self):
         # The case that prompted the check: Warnings on new files, and a

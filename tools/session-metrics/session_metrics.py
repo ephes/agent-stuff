@@ -194,7 +194,7 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
             reason = r.get("continue_after")
             if isinstance(reason, str) and reason.strip():
                 procedural = reason.strip().casefold().startswith(PROCEDURAL_REASONS)
-                side["continue_after_procedural" if procedural else "continue_after_finding"] += 1
+                side["continue_after_procedural" if procedural else "continue_after_other"] += 1
             else:
                 side["rounds_beyond_third_without_reason"] += 1
         last = rounds[-1].get("counts")
@@ -224,12 +224,13 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
 
 def gate_side(c: Counter) -> dict:
     """Slices opened on one side of ROUND_GATE_SINCE: rounds per slice, slices with a fourth round,
-    and the reasons their rounds beyond the third gave (a finding, a procedural re-review, none; a
-    harness without the gate, such as claude-review-loop, gives none)."""
+    and the reasons their rounds beyond the third gave: `rebase delta`/`red gate repair`, another
+    stated reason (the gate checks it against the ledger only since 2026-12-15 evening; earlier ones
+    are unchecked), none (a harness without the gate, such as claude-review-loop)."""
     return {"slices": c["slices"], "rounds": c["rounds"],
             "rounds_per_slice": round(c["rounds"] / c["slices"], 2) if c["slices"] else None,
             "slices_beyond_third_round": c["slices_beyond_third_round"],
-            "rounds_beyond_third": {k: c[k] for k in ("continue_after_finding", "continue_after_procedural",
+            "rounds_beyond_third": {k: c[k] for k in ("continue_after_other", "continue_after_procedural",
                                                        "rounds_beyond_third_without_reason")}}
 
 
