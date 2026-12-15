@@ -457,11 +457,14 @@ def cmd_store(args) -> int:
 # ---------------------------------------------------------------- note
 
 
-def note_date(name: str, created: dt.date, fp: str | None = None, days: int | None = None) -> None:
+def note_date(name: str, created: dt.date, fp: str | None = None, days: int | None = None,
+              ts: float | None = None) -> None:
     data = read_dates()
     entry = {"created": created.isoformat(), "days": token_days() if days is None else days}
     if fp:
         entry["fp"] = fp
+    if ts is not None:
+        entry["ts"] = ts
     data[name] = entry
     write_private(dates_file(), json.dumps(data, indent=1, sort_keys=True) + "\n")
 
@@ -482,6 +485,9 @@ def cmd_note(args) -> int:
     if args.fingerprint and not re.fullmatch(r"[0-9a-f]{16}", args.fingerprint):
         print("agent-auth: --fingerprint: 16 hex digits", file=sys.stderr)
         return 2
+    if args.timestamp is not None and not 0 < args.timestamp < 1e11:
+        print("agent-auth: --timestamp: seconds since 1970", file=sys.stderr)
+        return 2
     data = read_dates()
     if args.remove:
         data.pop(args.name, None)
@@ -499,7 +505,7 @@ def cmd_note(args) -> int:
     if not 1 <= days <= MAX_DAYS:
         print(f"agent-auth: lifetime (--days or AGENT_AUTH_TOKEN_DAYS): 1..{MAX_DAYS}", file=sys.stderr)
         return 2
-    note_date(args.name, created, args.fingerprint, days)
+    note_date(args.name, created, args.fingerprint, days, args.timestamp)
     print(f"{args.name}: recorded {created.isoformat()}")
     return 0
 
@@ -570,11 +576,14 @@ def cmd_happy_store(args) -> int:
     ok, detail = happy_put(args.provider, token)
     print(f"happy: {detail}")
     if ok and args.provider == "claude":
-        note_date(HAPPY_NOTE, created, fingerprint(token))
+        note_date(HAPPY_NOTE, created, fingerprint(token), ts=path.stat().st_mtime)
     return 0 if ok else 1
 
 
 # ---------------------------------------------------------------- screen
+
+
+ALARM_RE = re.compile(r"sk-ant|OAuth token \(|token created")
 
 
 class Screen:
@@ -592,6 +601,7 @@ class Screen:
         self.saved = (0, 0)
         self.state, self.seq = "text", ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self.alarm = False  # sticky: the token screen began, even if it was erased within one read
 
     def resize(self, cols: int, rows: int) -> None:
         self.cols, self.rows = max(cols, 2), max(rows, 2)
@@ -613,8 +623,9 @@ class Screen:
         return found
 
     def shows_token(self) -> bool:
-        """The token screen has begun (or a token-shaped prefix is on screen)."""
-        return any(re.search(r"sk-ant|OAuth token \(|token created", line) for line in self.text())
+        """The token screen has begun (or a token-shaped prefix was drawn) since this screen started;
+        checked at every drawn character, so a draw and an erase within one read are caught too."""
+        return self.alarm
 
     def _line(self, y: int) -> list[str]:
         while len(self.lines) <= y:
@@ -640,6 +651,9 @@ class Screen:
         line[self.x] = ch
         if width == 2:
             line[self.x + 1] = ""
+        if not self.alarm:
+            window = "".join(line[max(0, self.x - 14):self.x + 15])
+            self.alarm = ALARM_RE.search(window) is not None
         self.x += width
 
     def _char(self, ch: str) -> None:
@@ -753,6 +767,8 @@ class Screen:
             del line[self.x:self.x + n]
         elif final == "@":
             line[self.x:self.x] = [" "] * n if self.x <= len(line) else []
+        if final in "P@" and not self.alarm:  # shifted cells can join into a marker
+            self.alarm = ALARM_RE.search("".join(line)) is not None
         elif final == "L":
             for _ in range(n):
                 self.lines.insert(self.y, [])
@@ -813,6 +829,11 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
     import termios
     import tty
 
+    try:
+        quiet = float(setting("SETUP_QUIET", "2"))
+        limit = float(setting("SETUP_TIMEOUT", "900"))
+    except ValueError:
+        return None, "AGENT_AUTH_SETUP_QUIET and AGENT_AUTH_SETUP_TIMEOUT: seconds"
     env = claude_env(account, None)
     env.setdefault("TERM", "xterm-256color")
     if not SIGN_IN[account][1]:
@@ -831,22 +852,21 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
             os.execvpe(argv[0], argv, env)
         finally:
             os._exit(127)
-    saved = None
-    if os.isatty(user_in):
-        saved = termios.tcgetattr(user_in)
-        tty.setraw(user_in)
+    saved = old_winch = None
     resized: list[int] = []
-    try:
-        old_winch = signal.signal(signal.SIGWINCH, lambda *_: resized.append(1))
-    except ValueError:  # not the main thread
-        old_winch = None
-    quiet = float(setting("SETUP_QUIET", "2"))
-    deadline = time.monotonic() + float(setting("SETUP_TIMEOUT", "900"))
+    deadline = time.monotonic() + limit
     hidden, in_open, last, pushes, other_keys = False, True, time.monotonic(), 0, False
     reset = (TERMINAL_RESET + "\r\n").encode()
     seen: set[str] = set()  # token-shaped runs while the token screen stood (it may be cleared at exit)
     reason = "`claude setup-token` ended without showing a token"
     try:
+        if os.isatty(user_in):
+            saved = termios.tcgetattr(user_in)
+            tty.setraw(user_in)
+        try:
+            old_winch = signal.signal(signal.SIGWINCH, lambda *_: resized.append(1))
+        except ValueError:  # not the main thread
+            old_winch = None
         while True:
             now = time.monotonic()
             if now > deadline:
@@ -877,9 +897,9 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
                     break
                 last = time.monotonic()
                 screen.feed(data)
-                if hidden or screen.shows_token():
+                if hidden or screen.shows_token() or b"sk-ant" in data:
                     seen |= screen.tokens()
-                if not hidden and screen.shows_token():
+                if not hidden and (screen.shows_token() or b"sk-ant" in data):
                     hidden = True
                     write_all(user_out, reset)
                 if not hidden:
@@ -952,7 +972,7 @@ def put_token_file(account: str, token: str, created: float, force: bool) -> dic
         held, held_created = token_from_file(account)
         if held == token:
             return place(host, user, "unchanged", f"{path} holds this token")
-        if held is not None and held_created > created + 60:
+        if held is not None and held_created >= created:  # a later (or equally old) other token stays
             return place(host, user, "newer", f"{path} holds a newer token; run `agent-auth sync` on {host}")
     ok, why = live_check(account, token)
     if not ok:
@@ -966,29 +986,48 @@ def put_token_file(account: str, token: str, created: float, force: bool) -> dic
     return place(host, user, "ok", f"{path}, expires about {expires}")
 
 
+def noted_newer(name: str, token: str, created: float) -> bool:
+    """The dates file says the daemon got another token at the same time or later than ``created``
+    (an entry without a timestamp: on the same day or later)."""
+    entry = noted(name)
+    if not entry or entry.get("fp") == fingerprint(token):
+        return False
+    ts = entry.get("ts")
+    if isinstance(ts, (int, float)):
+        return ts >= created
+    return str(entry.get("created", "")) >= day_of(created).isoformat()
+
+
+def record(name: str, token: str, created: float) -> str:
+    """Note a daemon's token date here; an error text, or "" when it was written."""
+    try:
+        note_date(name, day_of(created), fingerprint(token), ts=created)
+    except (OSError, SystemExit) as exc:
+        return f"its date was not recorded ({scrub(str(exc) or type(exc).__name__, 80)})"
+    return ""
+
+
 def put_happy(account: str, token: str, created: float, force: bool) -> dict | None:
-    """This user's own Happy daemon (main account only), where one runs on this host."""
+    """This user's own Happy daemon (main account only), where one runs on this host. Put again on
+    every sync (cheap, and it restores a daemon whose store was reset), unless it holds a newer token."""
     if account != "claude-main" or not (happy_dir() / "server.sock").exists():
         return None
-    host, entry = this_host(), noted(HAPPY_NOTE)
-    if not force and entry.get("fp") == fingerprint(token):
-        return place(host, "happy", "unchanged", "the Happy daemon holds this token")
-    if not force and str(entry.get("created", "")) > day_of(created).isoformat():
+    host = this_host()
+    if not force and noted_newer(HAPPY_NOTE, token, created):
         return place(host, "happy", "newer", f"the Happy daemon holds a newer token; `agent-auth sync` on {host}")
     ok, detail = happy_put("claude", token)
-    if ok:
-        note_date(HAPPY_NOTE, day_of(created), fingerprint(token))
+    problem = record(HAPPY_NOTE, token, created) if ok else ""
+    if problem:
+        return place(host, "happy", "missing", f"{detail}; {problem}")
     return place(host, "happy", "ok" if ok else "missing", detail)
 
 
-def vibe_state(account: str, token: str, created: float) -> str:
-    """absent (no vibe daemon here), current, newer or needed."""
+def vibe_state(account: str, token: str, created: float, force: bool) -> str:
+    """absent (no vibe daemon here), newer (sync only) or needed. A daemon that got this token
+    before is put again: its store may have been reset since."""
     if not os.path.exists(vibe_ctl()):
         return "absent"
-    entry = noted(VIBE_NOTE[account])
-    if entry.get("fp") == fingerprint(token):
-        return "current"
-    if str(entry.get("created", "")) > day_of(created).isoformat():
+    if not force and noted_newer(VIBE_NOTE[account], token, created):
         return "newer"
     return "needed"
 
@@ -1029,10 +1068,13 @@ def put_vibe(host: str, account: str, token: str, created: float, user_home: str
                      f"{rc}); later: `agent-auth sync {account}`")
     detail = f"vibe daemon account {vibe_account}"
     if host == this_host():
-        note_date(VIBE_NOTE[account], day_of(created), fingerprint(token))
-    elif ship(host, ["note", VIBE_NOTE[account], "--date", day_of(created).isoformat(),
-                     "--fingerprint", fingerprint(token)])[0] != 0:
-        detail += f"; recording its date on {host} failed (`agent-auth sync {account}` there)"
+        problem = record(VIBE_NOTE[account], token, created)
+    else:
+        rc = ship(host, ["note", VIBE_NOTE[account], "--date", day_of(created).isoformat(),
+                         "--fingerprint", fingerprint(token), "--timestamp", repr(created)])[0]
+        problem = "" if rc == 0 else f"its date was not recorded on {host} (exit {rc})"
+    if problem:  # without the date, `check` cannot warn before it expires
+        return place(host, "vibe", "missing", f"{detail} stored, but {problem}; `agent-auth sync {account}`")
     return place(host, "vibe", "ok", detail)
 
 
@@ -1096,7 +1138,7 @@ def cmd_receive(args) -> int:
     rows = [put_token_file(args.account, token, created, args.force)]
     happy = put_happy(args.account, token, created, args.force) if rows[0]["status"] != "missing" else None
     rows += [happy] if happy else []
-    vibe = vibe_state(args.account, token, created) if rows[0]["status"] in ("ok", "unchanged") else "absent"
+    vibe = vibe_state(args.account, token, created, args.force) if rows[0]["status"] in ("ok", "unchanged") else "absent"
     print(json.dumps({"rows": rows, "vibe": vibe, "home": str(home())}))
     return 0
 
@@ -1115,19 +1157,19 @@ def distribute(account: str, token: str, created: float, force: bool, vibe: bool
         happy = put_happy(account, token, created, force)
         rows += [happy] if happy else []
     vibe_hosts = []
-    state = vibe_state(account, token, created) if rows[0]["status"] != "missing" else "absent"
-    if state == "needed" or (force and state != "absent"):
+    state = vibe_state(account, token, created, force) if rows[0]["status"] in ("ok", "unchanged") else "absent"
+    if state == "needed":
         vibe_hosts.append((here, str(home())))
-    elif state in ("current", "newer"):
-        rows.append(place(here, "vibe", "unchanged" if state == "current" else "newer"))
+    elif state == "newer":
+        rows.append(place(here, "vibe", "newer", f"vibe's daemon holds a newer token; `agent-auth sync` on {here}"))
     for host in peers():
         print(f"{host}: storing the token over ssh ...", flush=True)
         peer_rows, peer_vibe, peer_home = put_on_peer(host, account, token, created, force)
         rows += peer_rows
-        if peer_vibe == "needed" or (force and peer_vibe in ("current", "newer")):
+        if peer_vibe == "needed":
             vibe_hosts.append((host, peer_home))
-        elif peer_vibe in ("current", "newer"):
-            rows.append(place(host, "vibe", "unchanged" if peer_vibe == "current" else "newer"))
+        elif peer_vibe == "newer":
+            rows.append(place(host, "vibe", "newer", f"vibe's daemon holds a newer token; `agent-auth sync` on {host}"))
     for host, user_home in vibe_hosts:
         if not vibe:
             rows.append(place(host, "vibe", "skipped", "--no-vibe"))
@@ -1198,6 +1240,12 @@ def cmd_sync(args) -> int:
             print(f"agent-auth: {account}: no usable token file here ({result['detail']})", file=sys.stderr)
             worst = max(worst, 2)
             continue
+        ok, why = live_check(account, token)  # a revoked token is not handed on
+        if not ok:
+            print(f"agent-auth: {account}: this host's token file: {why}; nothing synced "
+                  f"(`agent-auth setup {account}`)", file=sys.stderr)
+            worst = max(worst, 1)
+            continue
         worst = max(worst, summary(account, distribute(account, token, created, False, not args.no_vibe)))
     return worst
 
@@ -1222,6 +1270,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.add_argument("--days", type=int, help="lifetime in days (default: AGENT_AUTH_TOKEN_DAYS, 365)")
     p.add_argument("--fingerprint", help=argparse.SUPPRESS)
+    p.add_argument("--timestamp", type=float, help=argparse.SUPPRESS)
     p.add_argument("--remove", action="store_true")
     p = sub.add_parser("happy-store", help="put the claude-main token into this user's Happy daemon")
     p.add_argument("provider", nargs="?", default="claude")

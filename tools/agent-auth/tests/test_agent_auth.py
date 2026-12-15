@@ -404,6 +404,13 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(screen.tokens(), {token})
         self.assertTrue(screen.shows_token())
 
+    def test_token_drawn_and_erased_within_one_read_still_alarms(self):
+        token = "sk-ant-" + "oat01-" + "Q" * 60
+        screen = aa.Screen(200, 10)
+        screen.feed(("\x1b[2G" + token + "\r\x1b[2K").encode())
+        self.assertEqual(screen.tokens(), set())
+        self.assertTrue(screen.shows_token())
+
     def test_escapes_and_erases(self):
         screen = aa.Screen(80, 5)
         screen.feed(b"\x1b]8;id=1;https://x.invalid\x07link\x1b]8;;\x07 \x1b[38;5;1mred\x1b[0m\x1b[?25l")
@@ -510,6 +517,13 @@ class CaptureTest(Base):
         self.assertIsNone(token)
         self.assertIn("exit 1", reason)
         self.assertIn("OAuth error", shown)
+
+    def test_bad_timing_setting_starts_nothing(self):
+        os.environ["AGENT_AUTH_SETUP_TIMEOUT"] = "soon"
+        token, reason, _, _ = self.capture()
+        self.assertIsNone(token)
+        self.assertIn("seconds", reason)
+        self.assertFalse((self.tmp / "args").exists())
 
     def test_setup_without_a_terminal_is_refused(self):
         rc, _, err = self.run_cli("setup", "claude-main")
@@ -630,15 +644,19 @@ class SetupTest(HappyBase):
         found = self.lines(out)
         self.assertEqual(found["atlas vibe"], "ok")
         self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "ok")
-        self.assertEqual(sorted(v for k, v in found.items() if k.startswith("studio")), ["unchanged"] * 3)
-        self.assertEqual(ctl_log.read_text(), "studio claude\natlas claude\n")  # only atlas
+        self.assertEqual(found[f"studio {aa.getpass.getuser()}"], "unchanged")
+        # The daemons get the token again: a reset store comes back (as root over ssh, no password).
+        self.assertEqual(found["studio vibe"], "ok")
+        self.assertEqual(found["studio happy"], "ok")
+        self.assertEqual(ctl_log.read_text(), "studio claude\nstudio claude\natlas claude\n")
         local = self.home / ".config/claude-main/oauth-token"
         self.assertEqual((self.atlas / ".config/claude-main/oauth-token").stat().st_mtime,
                          local.stat().st_mtime)  # the creation date travels along
-        rc, out, _ = self.run_cli("sync", "claude-main")
+        rc, out, _ = self.run_cli("sync", "claude-main", "--no-vibe")
         self.assertEqual(rc, 0)
-        self.assertEqual(set(self.lines(out).values()), {"unchanged"})
-        self.assertEqual(ctl_log.read_text(), "studio claude\natlas claude\n")
+        found = self.lines(out)
+        self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "unchanged")
+        self.assertEqual(found["atlas vibe"], "skipped")
 
     def test_sync_never_replaces_a_newer_token(self):
         self.setup()
@@ -651,6 +669,34 @@ class SetupTest(HappyBase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.lines(out)[f"atlas {aa.getpass.getuser()}"], "newer")
         self.assertEqual((self.atlas / ".config/claude-main/oauth-token").read_text(), newer + "\n")
+
+    def test_sync_keeps_a_token_from_later_the_same_day(self):
+        self.setup()
+        local = self.home / ".config/claude-main/oauth-token"
+        stamp = local.stat().st_mtime
+        remote = self.atlas / ".config/claude-main/oauth-token"
+        later = TOKEN[:-3] + "zzz"
+        remote.write_text(later + "\n")
+        os.utime(remote, (stamp + 5, stamp + 5))  # seconds later, not a day
+        dates = self.atlas / ".config/agent-auth/dates.json"
+        data = json.loads(dates.read_text())
+        data["vibe-claude"].update(fp=aa.fingerprint(later), ts=stamp + 5)
+        dates.write_text(json.dumps(data))
+        rc, out, _ = self.run_cli("sync")
+        self.assertEqual(rc, 0, out)
+        found = self.lines(out)
+        self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "newer")
+        self.assertEqual(remote.read_text(), later + "\n")
+        self.assertNotIn("atlas vibe", found)  # the remote file was not taken: no vibe step there
+
+    def test_sync_does_not_hand_on_a_failing_token(self):
+        self.setup()
+        (self.tmp / "fail").write_text("")
+        (self.tmp / "ssh.log").unlink()
+        rc, _, err = self.run_cli("sync")
+        self.assertEqual(rc, 1)
+        self.assertIn("nothing synced", err)
+        self.assertFalse((self.tmp / "ssh.log").exists())
 
     def test_bad_token_goes_nowhere(self):
         (self.tmp / "fail").write_text("")

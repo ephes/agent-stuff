@@ -11,8 +11,10 @@
   run there), into this user's Happy daemon (main account) and into the vibe Happy daemon
   (`happy-agent-ctl claude-token` as root over ssh, or one sudo per host where root is not let
   in). Ends with one line per place. `agent-auth sync` catches up places a setup missed (a host
-  offline, a failed sudo) and leaves alone those holding this token or a newer one. Every
-  warning of `check` (and so of coord-watchdog) now names `agent-auth setup ACCOUNT`.
+  offline, a failed sudo): it checks the token first, leaves a token file that holds it alone,
+  puts it into the Happy daemons again and never overwrites a token created at the same time or
+  later. Every warning of `check` (and so of coord-watchdog) about a Claude token now names
+  `agent-auth setup ACCOUNT`.
 - New tool (owner 2026-12-15, long-lived agent tokens): `store` writes a checked
   `claude setup-token` token to `~/.config/claude-main/oauth-token` or
   `~/.config/claude-katharina/oauth-token` (mode 600, atomic); `check` reports the

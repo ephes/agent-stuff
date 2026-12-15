@@ -80,7 +80,9 @@ meant for inference. Interactive sessions keep the keychain login as well.
   creation date recorded in `~/.config/agent-auth/dates.json` of that host (dates
   and a 16-digit hash prefix that tells tokens apart, mode 600; `setup` and `sync`
   write it, `note` by hand); `check` treats them like the token files. Every
-  warning names the one command that fixes it: `agent-auth setup ACCOUNT`.
+  warning about a Claude token (token files, the Happy daemons' `happy-claude`,
+  `vibe-claude`, `vibe-claude-2`) names the one command that fixes it:
+  `agent-auth setup ACCOUNT`; Codex warnings name the Codex steps below.
 - coord-watchdog (studio and atlas, LaunchAgent every 5 minutes) runs
   `check --json` every hour on its own host. A warning becomes the finding
   `agent-auth:<login>:warn`, a broken login `agent-auth:<login>:crit`; both go to the owner at
@@ -142,9 +144,13 @@ login in `~/.codex/auth.json` and refreshes it itself, also headless. Rules:
      `missing` with the reason); exit 1 when one is missing.
 - `sync [ACCOUNT ...] [--no-vibe]`: the same steps 2 to 5 from this host's token
   file (all accounts that have one, or the named ones) for the places a `setup`
-  missed (a host offline, a failed sudo). A place that already holds the token
-  is left alone (`unchanged`, no sudo), one with a newer token too (`newer`:
-  run `sync` on the host that has it).
+  missed (a host offline, a failed sudo). The token is checked here first (one
+  inference call); a failing one is not handed on. A token file that already
+  holds it is left alone (`unchanged`); the Happy daemons get it again (their
+  store may have been reset; for vibe that is root over ssh, or one sudo where
+  root is not let in). A place holding another token created at the same time
+  or later is never overwritten (`newer`: run `sync` on the host that has it);
+  the dates file keeps the exact creation time for that.
 - `check [--json]`: one row per login (`claude-main`, `claude-katharina`,
   `codex`, noted names) with status, source, detail and, for tokens, the
   expiry date. Starts `claude auth status` only for an account without a token
