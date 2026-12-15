@@ -74,6 +74,7 @@ class Stubs:
             ),
             # Prints what ``claude -p --output-format json --json-schema`` prints: one result event
             # whose ``structured_output`` is the answer (``model.txt`` overrides the reported model).
+            "OBS_TRIAGE_CLAUDE_TOKEN_FILE": str(root / "no-token-file"),
             "OBS_TRIAGE_CLAUDE_BIN": script(
                 root / "claude",
                 f'printf "%s\\n" "$@" > {root}/claude-args.log\nenv > {root}/claude-env.log; pwd > {root}/claude-cwd.log\n'
@@ -165,6 +166,47 @@ class RunTests(unittest.TestCase):
         self.assertIn('"old-thing"', prompt)
         self.assertNotIn("done-long-ago", prompt)
         self.assertTrue(list((self.root / "state/runs").glob(f"{TODAY}-*.json")))
+
+    def test_the_katharina_token_file_is_the_login_where_stored(self) -> None:
+        token = self.root / "oauth-token"
+        env = {"OBS_TRIAGE_CLAUDE_TOKEN_FILE": str(token), "CLAUDE_CODE_OAUTH_TOKEN": "inherited",
+               "ANTHROPIC_API_KEY": "sk-test"}  # fmt: skip
+        with mock.patch.dict(os.environ, env):
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", ot.model_env(self.root))
+            token.write_text("from-the-file\n")
+            pinned = ot.model_env(self.root)
+        self.assertEqual(pinned["CLAUDE_CODE_OAUTH_TOKEN"], "from-the-file")
+        self.assertEqual(pinned["CLAUDE_CONFIG_DIR"], str(Path.home() / ".claude-katharina"))
+        self.assertNotIn("ANTHROPIC_API_KEY", pinned)
+
+    def test_claude_diagnostics_are_logged_without_the_token(self) -> None:
+        token = self.root / "oauth-token"
+        token.write_text("secret-value-123\n")
+        claude = self.root / "echo-claude"
+        claude.write_text('#!/bin/bash\ncat > /dev/null\necho "boom $CLAUDE_CODE_OAUTH_TOKEN" >&2\nexit 1\n')
+        claude.chmod(0o755)
+        env = {"OBS_TRIAGE_CLAUDE_TOKEN_FILE": str(token), "OBS_TRIAGE_CLAUDE_BIN": str(claude),
+               "OBS_TRIAGE_STATE": str(self.root / "state")}  # fmt: skip
+        (self.root / "state").mkdir()
+        logged = []
+        with mock.patch.dict(os.environ, env), mock.patch.object(ot, "log", logged.append), \
+                self.assertRaises(ot.Skipped):
+            ot.run_model("prompt", 600)
+        self.assertTrue(logged)
+        self.assertNotIn("secret-value-123", " ".join(logged))
+        self.assertIn("<redacted>", " ".join(logged))
+        # A JSON result that spells the token with escapes is decoded first, then redacted.
+        escaped = '{"type": "result", "is_error": true, "result": "' + "x" * 290 + '\\u0073ecret-value-123"}'
+        self.assertEqual(json.loads(escaped)["result"][290:], "secret-value-123")
+        logged.clear()
+        with mock.patch.object(ot, "log", logged.append), self.assertRaises(ot.Skipped):
+            ot.model_answer(1, escaped, "", "secret-value-123")
+        self.assertNotIn("secret", " ".join(logged))  # not even the part before the 300-character cut
+        answer = {"findings": [{"title": "t secret-value-123"}], "known": [], "note": "secret-value-123"}
+        event = {"type": "result", "is_error": False, "modelUsage": {ot.MODEL: {}}, "structured_output": answer}
+        got = ot.model_answer(0, json.dumps(event), "", "secret-value-123")
+        self.assertEqual(got["note"], "<redacted>")
+        self.assertNotIn("secret-value", json.dumps(got))
 
     def test_daily_counter_window_survives_retries_until_the_investigation_finishes(self) -> None:
         stubs = Stubs(self.root)

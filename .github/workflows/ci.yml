@@ -69,6 +69,9 @@ jobs:
           - name: lock-audit
             dir: tools/lock-audit
             args: discover -s tests -t .
+          - name: agent-auth
+            dir: tools/agent-auth
+            args: discover -s tests -t .
     steps:
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2

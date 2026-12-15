@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Agent logins (owner 2026-12-15, long-lived agent tokens): every `AUTH_CHECK_MIN` (60) minutes
+  the watchdog reads `tools/agent-auth check --json` on its own host (studio and atlas, also as
+  the secondary) and reports one finding per login and level: `agent-auth:<login>:warn`
+  (`auth-expiring`: a token within 30 days of its end, keychain login only, Codex not refreshed
+  for 14 days or on an API key), `agent-auth:<login>:crit` (`auth-broken`), and `agent-auth-check`
+  (`auth-check-failed`) when the tool gives no JSON. These skip the diagnosis run and
+  go to the owner at once (notification log, herdr, work-app note on `coord-watchdog`). The
+  diagnosis run uses its account's long-lived token file where one is stored, so it also works
+  headless on atlas; then it drops inherited `ANTHROPIC_*`/`CLAUDE_CODE_USE_*` variables. The
+  diagnosis run's output is now read by two threads into memory and written to `summary.md` and
+  `claude.log` after the run, with any token replaced by `<redacted>`; the run ends when Claude
+  exits, also if a detached child (a restarted feeder) keeps a pipe open (30 s drain). Owner-step findings go out as one note per
+  login, so several at once never overflow one work-app note.
+
 - Preserve pending notes, cursors and escalation stages on state read errors.
   The affected job reports the file and exits 2. The other job can still run.
 

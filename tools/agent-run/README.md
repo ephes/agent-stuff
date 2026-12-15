@@ -94,7 +94,8 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   account with `work run create … --account katharina` (the account name; the pool slug
   `claude-katharina` works as well). Where the pool's long-lived
   token file is readable (`~/.config/claude-main/oauth-token` or
-  `~/.config/claude-katharina/oauth-token`, from `claude setup-token`, mode 600), its token is
+  `~/.config/claude-katharina/oauth-token`, from `claude setup-token`, mode 600, stored with
+  `tools/agent-auth store`, expiry watched by coord-watchdog through `agent-auth check`), its token is
   exported and a PATH shim in the attempt directory lets nested `claude` calls (reviews) read it
   from the file; without it the keychain login is used, which expires after a few days on a
   headless host. The headless runner note is appended.

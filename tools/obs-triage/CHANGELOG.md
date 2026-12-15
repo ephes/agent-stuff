@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The model call uses the claude-katharina account's long-lived token from
+  `~/.config/claude-katharina/oauth-token` (`OBS_TRIAGE_CLAUDE_TOKEN_FILE`) where it is readable,
+  instead of the keychain login that can end without notice; an inherited
+  `CLAUDE_CODE_OAUTH_TOKEN` is still never handed on, and the token is replaced by `<redacted>` in
+  Claude's diagnostics (after JSON decoding, before any cut) and in the structured answer.
+
 - The ten-minute `launchd-check` now counts starts since a counter reset
   toward the five-start crash loop threshold. A first observation or a
   successful last exit still raises no alarm.

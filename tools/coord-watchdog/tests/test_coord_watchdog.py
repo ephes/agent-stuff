@@ -12,6 +12,9 @@ from unittest import mock
 
 TOOL = Path(__file__).resolve().parents[1]
 os.environ["COORD_SOURCE_FILE"] = os.devnull  # the host's real cutover switch never leaks into tests
+# The real agent-auth would read this host's logins (and start `claude auth status`): off unless a
+# test sets it (AgentAuthTest).
+os.environ["CW_AUTH_CHECK_MIN"] = "0"
 sys.path.insert(0, str(TOOL))
 
 import coord_watchdog as cw  # noqa: E402
@@ -650,6 +653,176 @@ class EscalationTest(Fixture):
         self.assertEqual(rc, 3)
 
 
+class AgentAuthTest(Fixture):
+    """The hourly `agent-auth check --json` (a stub run with PYTHON_BIN) and its owner-step findings."""
+
+    def setUp(self):
+        super().setUp()
+        self.auth_out = self.tmp / "auth.json"
+        self.auth_count = self.tmp / "auth.count"
+        stub = self.tmp / "agent-auth-stub"
+        stub.write_text(
+            "import pathlib, sys\n"
+            f"c = pathlib.Path({str(self.auth_count)!r})\n"
+            "c.write_text(str(int(c.read_text() or 0) + 1) if c.exists() else '1')\n"
+            f"text = pathlib.Path({str(self.auth_out)!r}).read_text()\n"
+            "print(text)\n"
+            "sys.exit(2 if 'crit' in text else 1 if 'warn' in text else 0)\n")
+        self.env.update(CW_AUTH_CHECK_MIN="60", CW_AGENT_AUTH_BIN=str(stub))
+        self.auth_rows(("claude-main", "ok", "token created 2026-12-01"))
+
+    def auth_rows(self, *rows):
+        self.auth_out.write_text(json.dumps(
+            {"rows": [{"name": n, "status": st, "detail": d, "source": "x"} for n, st, d in rows]}))
+
+    def runs(self) -> int:
+        return int(self.auth_count.read_text()) if self.auth_count.exists() else 0
+
+    def notifications(self) -> list[str]:
+        p = self.coord / "watchdog" / "notifications.log"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def test_ok_is_info_only_and_read_hourly(self):
+        rc, out = self.run_check(T0, args=("check", "-v"))
+        self.assertEqual((rc, self.keys(out)), (0, []))
+        self.assertIn("# agent logins claude-main=ok", out)
+        self.run_check(T0 + 30 * MIN)
+        self.assertEqual(self.runs(), 1)
+        self.run_check(T0 + 61 * MIN)
+        self.assertEqual(self.runs(), 2)
+
+    def test_warning_and_critical_go_to_the_owner_at_once_without_diag(self):
+        self.auth_rows(("claude-main", "warn", "expires on 2027-01-02 (18 days)"),
+                       ("codex", "crit", "auth.json missing"))
+        rc, out = self.run_check(T0)
+        self.assertEqual((rc, sorted(self.keys(out))),
+                         (1, ["agent-auth:claude-main:warn", "agent-auth:codex:crit"]))
+        findings = self.state()["findings"]
+        self.assertEqual(findings["agent-auth:claude-main:warn"]["kind"], "auth-expiring")
+        self.assertEqual(findings["agent-auth:codex:crit"]["kind"], "auth-broken")
+        self.assertTrue(all(f["diag"] == "owner-step" and f["notified"] for f in findings.values()))
+        notes = sorted(self.notifications())  # one note per login
+        self.assertEqual(len(notes), 2)
+        self.assertIn("claude-main on", notes[0])
+        self.assertIn("expires on 2027-01-02", notes[0])
+        self.assertIn("auth.json missing", notes[1])
+        self.assertTrue(all("Eigentümerschritt" in n for n in notes))
+        self.assertEqual(self.calls_text().count("work note coord-watchdog"), 2)
+        # Persisting findings: no diagnosis run and no further notification.
+        self.run_check(T0 + 20 * MIN)
+        self.run_check(T0 + 70 * MIN)
+        self.assertEqual(len(self.notifications()), 2)
+        self.assertNotIn("claude -p", self.calls_text())
+        self.assertNotIn("diag", self.state())
+        # The owner stored a token: resolved at the next hourly read.
+        self.auth_rows(("claude-main", "ok", "token created 2026-12-15"))
+        rc, out = self.run_check(T0 + 131 * MIN)
+        self.assertEqual((rc, self.keys(out)), (0, []))
+        self.assertEqual(self.state()["findings"], {})
+
+    def test_a_warning_turning_critical_notifies_again(self):
+        self.auth_rows(("claude-main", "warn", "expires soon"))
+        self.run_check(T0)
+        self.auth_rows(("claude-main", "crit", "expired"))
+        self.run_check(T0 + 61 * MIN)
+        self.assertEqual(len(self.notifications()), 2)
+        # A second login breaking while another is still open is new as well.
+        self.auth_rows(("claude-main", "crit", "expired"), ("codex", "crit", "missing"))
+        self.run_check(T0 + 122 * MIN)
+        self.assertEqual(len(self.notifications()), 3)
+        self.assertIn("codex", self.notifications()[-1])
+
+    def test_unreadable_output_is_a_finding(self):
+        self.auth_out.write_text("Traceback: boom")
+        _, out = self.run_check(T0)
+        self.assertEqual(self.keys(out), ["agent-auth-check"])
+        self.assertEqual(self.state()["findings"]["agent-auth-check"]["diag"], "owner-step")
+
+    def test_disabled(self):
+        self.auth_rows(("codex", "crit", "missing"))
+        rc, _ = self.run_check(T0, extra={"CW_AUTH_CHECK_MIN": "0"})
+        self.assertEqual((rc, self.runs()), (0, 0))
+
+    def test_bad_cached_reading_is_invalid_state(self):
+        self.assertFalse(cw.valid_state({"findings": {}, "agent_auth": {"checked": "x"}}, daily_file=False))
+        self.assertFalse(cw.valid_state({"findings": {}, "agent_auth": {"rows": [1]}}, daily_file=False))
+        self.assertFalse(cw.valid_state({"findings": {}, "agent_auth": {"rows": [{"status": "crit"}]}},
+                                        daily_file=False))
+        row = {"name": "codex", "status": "crit", "detail": "x"}
+        self.assertTrue(cw.valid_state({"findings": {}, "agent_auth": {"checked": 1.0, "rows": [row]}},
+                                       daily_file=False))
+
+
+class DiagTokenTest(unittest.TestCase):
+    """The diagnosis run uses the account's long-lived token file where one is stored."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="cw-home-"))
+        patcher = mock.patch.object(cw, "HOME", self.home)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cfg = cw.Config.load(None, {"CW_SOURCE": "workapp"})
+
+    def test_katharina_token_file(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "inherited"}):
+            env = cw.claude_env(self.cfg)
+        self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(self.home / ".claude-katharina"))
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+        tok = self.home / ".config/claude-katharina/oauth-token"
+        tok.parent.mkdir(parents=True)
+        tok.write_text("value-from-file\n")
+        with mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "http://elsewhere", "CLAUDE_CODE_USE_BEDROCK": "1"}):
+            env = cw.claude_env(self.cfg)
+        self.assertEqual(env["CLAUDE_CODE_OAUTH_TOKEN"], "value-from-file")
+        self.assertNotIn("ANTHROPIC_BASE_URL", env)
+        self.assertNotIn("CLAUDE_CODE_USE_BEDROCK", env)
+
+    def test_diag_output_never_keeps_the_token(self):
+        tok = self.home / ".config/claude-katharina/oauth-token"
+        tok.parent.mkdir(parents=True)
+        tok.write_text("secret-value-123\n")
+        run_dir = self.home / "diag"
+        run_dir.mkdir()
+        (run_dir / "brief.md").write_text("brief")
+        claude = write_exe(self.home / "claude", 'cat > /dev/null; echo "out $CLAUDE_CODE_OAUTH_TOKEN";'
+                           ' echo "err $CLAUDE_CODE_OAUTH_TOKEN" >&2\n')
+        cfg = cw.Config.load(None, {"CW_SOURCE": "workapp", "CW_CLAUDE_BIN": str(claude)})
+        cw.diag_run(cfg, run_dir)
+        self.assertEqual((run_dir / "summary.md").read_text(), "out <redacted>\n")
+        self.assertEqual((run_dir / "claude.log").read_text(), "err <redacted>\n")
+
+    def test_time_limit_covers_an_unread_brief_and_kills_the_group(self):
+        run_dir = self.home / "diag3"
+        run_dir.mkdir()
+        (run_dir / "brief.md").write_text("x" * 1_000_000)  # more than a pipe buffer, never read
+        marker = self.home / "survivor"
+        claude = write_exe(self.home / "claude3",
+                           f'(trap "" TERM; sleep 3; touch {marker}) & sleep 60\n')
+        cfg = cw.Config.load(None, {"CW_SOURCE": "workapp", "CW_CLAUDE_BIN": str(claude),
+                                    "CW_DIAG_TIMEOUT_MIN": "0.02"})
+        started = time.time()
+        cw.diag_run(cfg, run_dir)
+        self.assertLess(time.time() - started, 40)
+        self.assertTrue(json.loads((run_dir / "status.json").read_text())["timed_out"])
+        time.sleep(4)
+        self.assertFalse(marker.exists(), "a child that ignored SIGTERM survived")
+
+    def test_a_detached_child_holding_the_pipe_does_not_hold_the_run(self):
+        run_dir = self.home / "diag2"
+        run_dir.mkdir()
+        (run_dir / "brief.md").write_text("brief")
+        # Like a restarted feeder: a child in its own session that keeps stdout open for a while.
+        claude = write_exe(self.home / "claude2", 'cat > /dev/null; (sleep 60 &) ; printf "done"\n')
+        cfg = cw.Config.load(None, {"CW_SOURCE": "workapp", "CW_CLAUDE_BIN": str(claude),
+                                    "CW_DIAG_TIMEOUT_MIN": "5"})
+        started = time.time()
+        cw.diag_run(cfg, run_dir)
+        self.assertLess(time.time() - started, 45)
+        status = json.loads((run_dir / "status.json").read_text())
+        self.assertEqual((status["rc"], status["timed_out"]), (0, False))
+        self.assertEqual((run_dir / "summary.md").read_text(), "done")
+
+
 class RestartFeederTest(Fixture):
     def setUp(self):
         super().setUp()
@@ -936,6 +1109,15 @@ class WorkAppMode(unittest.TestCase):
         self.assertEqual(note(), "findings 0 load1=1.00 cores=16 waiting=1")
         status([line])  # read again: still stopped since T0 + 90 min
         self.assertEqual(self.keys(self.run_check(now=T0 + 151 * MIN)[1]), ["stopped-waiter:79201"])
+
+    def test_the_secondary_reports_its_own_agent_logins(self):
+        stub = self.tmp / "agent-auth-stub"
+        stub.write_text('print(\'{"rows": [{"name": "claude-main", "status": "crit", "detail": "x"}]}\')\n'
+                        "raise SystemExit(2)\n")
+        self.flags([{"name": "watchdog_primary", "value": "atlas"}])
+        self.beats({"coordinator": 120, "watchdog-atlas": 1})
+        rc, out = self.run_check(extra={"CW_AUTH_CHECK_MIN": "60", "CW_AGENT_AUTH_BIN": str(stub)})
+        self.assertEqual((rc, self.keys(out)), (1, ["agent-auth:claude-main:crit"]))
 
     def test_the_secondary_reports_its_own_stopped_waiters(self):
         snap = {"load1": 1.0, "cores": 18, "waiting": 0, "stopped": 1,

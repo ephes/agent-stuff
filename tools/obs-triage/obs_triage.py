@@ -60,6 +60,9 @@ WEEKLY_BRIEF = HERE / "weekly-brief.md"
 MODEL = "claude-opus-5-5"
 EFFORT = "medium"
 CLAUDE_CONFIG_DIR = Path.home() / ".claude-katharina"
+# That account's long-lived token (`claude setup-token`, stored with agent-stuff tools/agent-auth): used
+# where readable, because the keychain login can end without notice.
+CLAUDE_TOKEN_FILE = Path.home() / ".config/claude-katharina/oauth-token"
 MODEL_TIMEOUT = 25 * 60  # one round
 MIN_ROUND = 60  # no round starts with less time than this
 MAX_ROUNDS = 6  # model calls per day: up to five with drill-down queries, then the answer
@@ -455,11 +458,18 @@ ENV_ALLOW = ("HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "TERM", "LANG
 
 
 def model_env(work: Path) -> dict[str, str]:
-    """An allowlisted environment (no ``ANTHROPIC_*`` key, token or base URL, no ``CLAUDE_CODE_*``
-    overrides) with a pinned ``CLAUDE_CONFIG_DIR``: the claude-katharina login, never another."""
+    """An allowlisted environment (no ``ANTHROPIC_*`` key, token or base URL, no inherited
+    ``CLAUDE_CODE_*`` overrides) with a pinned ``CLAUDE_CONFIG_DIR``: the claude-katharina login, never
+    another. Where that account's token file is readable, its token is the login."""
 
     pinned = {key: os.environ[key] for key in ENV_ALLOW if key in os.environ}
     pinned["CLAUDE_CONFIG_DIR"] = env("OBS_TRIAGE_CLAUDE_CONFIG_DIR", str(CLAUDE_CONFIG_DIR))
+    try:
+        token = Path(env("OBS_TRIAGE_CLAUDE_TOKEN_FILE", str(CLAUDE_TOKEN_FILE))).expanduser().read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        token = ""
+    if token:
+        pinned["CLAUDE_CODE_OAUTH_TOKEN"] = token
     pinned["CLAUDE_CODE_TMPDIR"] = str(work.resolve())
     return pinned
 
@@ -490,6 +500,7 @@ def run_model(text: str, timeout: int = MODEL_TIMEOUT) -> dict[str, Any]:
     root.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="run-", dir=root) as tmp:
         work = Path(tmp)
+        environment = model_env(work)
         # Start and registration happen with SIGTERM/SIGINT held back, so a stop signal always finds
         # the process group in _RUNNING.
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
@@ -503,7 +514,7 @@ def run_model(text: str, timeout: int = MODEL_TIMEOUT) -> dict[str, Any]:
                 text=True,
                 errors="backslashreplace",
                 start_new_session=True,
-                env=model_env(work),
+                env=environment,
             )
             _RUNNING.append(process)
         except OSError as error:
@@ -519,12 +530,30 @@ def run_model(text: str, timeout: int = MODEL_TIMEOUT) -> dict[str, Any]:
             raise Skipped(f"Claude brauchte für eine Runde länger als {timeout // 60} Minuten") from None
         finally:
             _RUNNING.remove(process)
-    return model_answer(process.returncode, stdout or "", stderr or "")
+    # Claude's diagnostics may be logged: never with the token it was given.
+    return model_answer(process.returncode, stdout or "", stderr or "",
+                        environment.get("CLAUDE_CODE_OAUTH_TOKEN"))
 
 
-def model_answer(returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
+def model_answer(returncode: int, stdout: str, stderr: str, secret: str | None = None) -> dict[str, Any]:
     """The structured answer from ``claude -p --output-format json``, or Skipped with a fixed reason
-    (Claude's own diagnostics stay in the log; the message carries only codes)."""
+    (Claude's own diagnostics stay in the log, without ``secret``, the token Claude was given, which
+    is replaced after JSON decoding and before any cut; the message carries only codes)."""
+
+    def clean(text: str) -> str:
+        return text.replace(secret, "<redacted>") if secret else text
+
+    def say(text: str) -> None:
+        log(clean(text))
+
+    def scrub(value: Any) -> Any:
+        if isinstance(value, str):
+            return clean(value)
+        if isinstance(value, list):
+            return [scrub(v) for v in value]
+        if isinstance(value, dict):
+            return {scrub(k): scrub(v) for k, v in value.items()}
+        return value
 
     try:
         event = json.loads(stdout)
@@ -532,11 +561,11 @@ def model_answer(returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
         event = None
     if not isinstance(event, dict) or event.get("type") != "result":
         last = stderr.strip().splitlines()[-1:] or [""]
-        log(f"claude exit {returncode}: {last[0][:300]}")
+        say(f"claude exit {returncode}: {clean(last[0])[:300]}")
         raise Skipped(f"Claude endete mit exit {returncode}")
     if event.get("is_error") or returncode != 0:
         status = event.get("api_error_status")
-        log(f"claude exit {returncode}: {event.get('terminal_reason')} {status}: {str(event.get('result'))[:300]}")
+        say(f"claude exit {returncode}: {event.get('terminal_reason')} {status}: {clean(str(event.get('result')))[:300]}")
         if status == 429:
             raise Skipped("Claude-Kontingent ist aufgebraucht (HTTP 429)")
         if isinstance(status, int) and 100 <= status <= 599:
@@ -545,9 +574,9 @@ def model_answer(returncode: int, stdout: str, stderr: str) -> dict[str, Any]:
     # No fallback: the round counts only when the requested model, and no other, answered it.
     models = event.get("modelUsage")
     if not isinstance(models, dict) or set(models) != {MODEL}:
-        log(f"claude answered with {sorted(models) if isinstance(models, dict) else models!r}, not {MODEL}")
+        say(f"claude answered with {sorted(models) if isinstance(models, dict) else models!r}, not {MODEL}")
         raise Skipped("Claude antwortete nicht mit dem verlangten Modell")
-    answer = event.get("structured_output")
+    answer = scrub(event.get("structured_output"))
     valid = (
         isinstance(answer, dict)
         and isinstance(answer.get("findings"), list)

@@ -24,6 +24,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +77,12 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     # Workapp heartbeat: this host's load and heavy-slot queue (`heavy-slot --status --json`), read by
     # the work app's host placement (work-ledger docs/runs-api.md, "Host placement").
     "HEAVY_SLOT_BIN": (str(Path(__file__).resolve().parents[1] / "heavy-slot/bin/heavy-slot"), "str"),
+    # Agent logins of this host (tools/agent-auth): token files, keychain, Codex; checked every
+    # AUTH_CHECK_MIN minutes on every host (0 disables). A warning (expiring within the tool's 30 days,
+    # keychain only) and a broken or expired login are separate findings; both go to the owner at
+    # once, without a diagnosis run (only the owner can create a token).
+    "AUTH_CHECK_MIN": ("60", "float"),
+    "AGENT_AUTH_BIN": (str(Path(__file__).resolve().parents[1] / "agent-auth/bin/agent-auth"), "str"),
     # Daily duties, only on DAILY_HOST (one fixed host, so no duty runs twice; 0 disables one). Harness problems: the
     # `## Runner: harness problems` sections of finished attempts (work-app mode only).
     "DAILY_HOST": ("studio", "str"),
@@ -814,6 +821,47 @@ def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult
                 " end it on that host")
 
 
+AUTH_KINDS = {"warn": "auth-expiring", "crit": "auth-broken"}
+AUTH_NAME = re.compile(r"[a-z0-9][a-z0-9@._-]{0,39}")
+# Findings only the owner can resolve: no diagnosis run, the notification goes out at once.
+OWNER_STEP_KINDS = {"auth-expiring", "auth-broken", "auth-check-failed"}
+
+
+def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
+    """This host's agent logins (``agent-auth check --json``), read every AUTH_CHECK_MIN minutes; between
+    reads the last reading stands. The tool prints names, states and dates, never a token."""
+    if cfg.f("AUTH_CHECK_MIN") <= 0:
+        return
+    cached = state.get("agent_auth") if isinstance(state.get("agent_auth"), dict) else {}
+    if now - cached.get("checked", 0) >= cfg.f("AUTH_CHECK_MIN") * 60:
+        cached = {"checked": now}
+        try:
+            r = subprocess.run([cfg.s("PYTHON_BIN"), cfg.s("AGENT_AUTH_BIN"), "check", "--json"],
+                               capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
+                               check=False)
+            rows = json.loads(r.stdout)["rows"]
+            if r.returncode not in (0, 1, 2) or not isinstance(rows, list):
+                raise ValueError(f"exit {r.returncode}")
+            cached["rows"] = [{k: str(x.get(k, ""))[:300] for k in ("name", "status", "detail")}
+                              for x in rows if isinstance(x, dict)]
+        except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
+            cached["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        state["agent_auth"] = cached
+    if cached.get("error"):
+        res.add("agent-auth-check", "auth-check-failed",
+                f"agent-auth check on {cfg.host} failed: {cached['error']}")
+        return
+    rows = cached.get("rows") or []
+    # One finding per login and level: each new problem, and a warning that turns critical, is new.
+    for r in rows:
+        kind = AUTH_KINDS.get(r.get("status"))
+        name = r.get("name") if AUTH_NAME.fullmatch(str(r.get("name"))) else "unknown"
+        if kind:
+            res.add(f"agent-auth:{name}:{r['status']}", kind,
+                    f"agent login {name} on {cfg.host}: {r.get('detail', '')}"[:600])
+    res.info.append("agent logins " + ", ".join(f"{r.get('name')}={r.get('status')}" for r in rows))
+
+
 def capacity_note(cfg: Config, snap: dict | None = None) -> str:
     """``load1=… cores=… slots=… held=… held_above=… waiting=… stopped=… max_load=…`` of this host for the
     work app's host placement, from ``snap`` (``heavy_slot_status``; read here when None). Best effort:
@@ -860,6 +908,8 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         # watchdog can see it, so the secondary reports it too.
         res.slots = heavy_slot_status(cfg)
         check_stopped_waiters(cfg, now, state, res)
+        # Host-local too: only this host's watchdog can read its logins.
+        check_agent_auth(cfg, now, state, res)
         return res
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)
@@ -868,6 +918,7 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
     check_heartbeat(cfg, now, res)
     check_load(cfg, now, state, res)
     check_swap(cfg, now, state, res)
+    check_agent_auth(cfg, now, state, res)
     return res
 
 
@@ -1009,7 +1060,8 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
         entry = known.get(f.key)
         if entry is None:
             entry = known[f.key] = {"kind": f.kind, "first_seen": now, "message": False,
-                                    "diag": None, "notified": False}
+                                    "diag": "owner-step" if f.kind in OWNER_STEP_KINDS else None,
+                                    "notified": False}
             log_line(cfg, "watchdog.log", f"new {f.key}: {f.detail}", now)
             fresh.append(f)
         entry["detail"] = f.detail
@@ -1062,9 +1114,16 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
 
     reasons = {"disabled": "Diagnose deaktiviert",
                "failed": "Diagnoselauf konnte nicht starten",
+               "owner-step": "Eigentümerschritt nötig, kein Diagnoselauf (tools/agent-auth/README.md)",
                "rate-limited": "kein neuer Diagnoselauf (letzter vor weniger als "
                                f"{cfg.f('DIAG_MIN_INTERVAL_MIN'):.0f} min)"}
     direct = [k for k, e in known.items() if e["diag"] in reasons and not e["notified"]]
+    # Owner steps one note each: several logins failing together never overflow one work-app note.
+    for k in [k for k in direct if known[k]["diag"] == "owner-step"]:
+        notify(cfg, "Koordinations-Watchdog: Anmeldung prüfen",
+               f"{k}: {known[k]['detail']} | {reasons['owner-step']}", now)
+        known[k]["notified"] = True
+    direct = [k for k in direct if not known[k]["notified"]]
     if direct:
         why = "; ".join(sorted({reasons[known[k]["diag"]] for k in direct}))
         notify(cfg, f"Koordinations-Watchdog: {len(direct)} Befund(e) offen",
@@ -1372,11 +1431,26 @@ def claude_env(cfg: Config) -> dict[str, str]:
             (cfg.coord_dir / "katharina" / "account.main").read_text().strip() or 0)
     except (OSError, ValueError):
         until = 0
+    env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
     if time.time() < until:
         env.pop("CLAUDE_CONFIG_DIR", None)
+        token = HOME / ".config/claude-main/oauth-token"
     else:
         env["CLAUDE_CONFIG_DIR"] = str(HOME / ".claude-katharina")
+        token = HOME / ".config/claude-katharina/oauth-token"
+    # The account's long-lived token (tools/agent-auth) where stored: the keychain login is not
+    # readable headless on atlas and can end without notice.
+    try:
+        value = token.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        value = ""
+    if value:
+        # The token goes only to Anthropic's own endpoint: no inherited base URL, key or provider switch.
+        for key in [k for k in env if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))]:
+            del env[key]
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = value
     return env
+
 
 
 def diag_run(cfg: Config, run_dir: Path) -> int:
@@ -1388,29 +1462,65 @@ def diag_run(cfg: Config, run_dir: Path) -> int:
     timeout = cfg.f("DIAG_TIMEOUT_MIN") * 60
     workdir = HOME / "workspaces"
     status = {"rc": None, "timed_out": False, "started": time.time()}
-    with open(run_dir / "summary.md", "w") as out, open(run_dir / "claude.log", "w") as err:
-        try:
-            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True,
-                                    cwd=workdir if workdir.is_dir() else None,
-                                    env=claude_env(cfg), start_new_session=True)
-        except OSError as exc:
-            status.update(rc=-1, error=str(exc))
-        else:
+    env = claude_env(cfg)
+    # Output is kept in memory and written only after the token (if one was given) is replaced, so
+    # the token never reaches summary.md or claude.log, also when this supervisor dies mid-run. The
+    # pipes are read by threads: the run ends when Claude exits, even if a detached child (a restarted
+    # feeder) kept a pipe open; what was read until then (at most 30 s later) is kept.
+    chunks: dict[str, list[bytes]] = {"out": [], "err": []}
+
+    def drain(fd: int, key: str) -> None:
+        while True:
             try:
-                proc.communicate(brief, timeout=timeout)
-                status["rc"] = proc.returncode
-            except subprocess.TimeoutExpired:
-                status["timed_out"] = True
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    proc.wait(timeout=30)
-                except (OSError, subprocess.TimeoutExpired):
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except OSError:
-                        pass
-                    proc.wait()
-                status["rc"] = proc.returncode
+                data = os.read(fd, 65536)
+            except OSError:
+                return
+            if not data:
+                return
+            chunks[key].append(data)
+
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, cwd=workdir if workdir.is_dir() else None,
+                                env=env, start_new_session=True)
+    except OSError as exc:
+        status.update(rc=-1, error=str(exc))
+    else:
+        def feed() -> None:
+            try:
+                proc.stdin.write(brief.encode())
+                proc.stdin.close()
+            except OSError:
+                pass
+
+        # The brief goes in from a thread too, so the time limit also covers a Claude that never reads.
+        readers = [threading.Thread(target=drain, args=(s.fileno(), k), daemon=True)
+                   for s, k in ((proc.stdout, "out"), (proc.stderr, "err"))]
+        for thread in [*readers, threading.Thread(target=feed, daemon=True)]:
+            thread.start()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            status["timed_out"] = True
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=30)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            # Whatever of the group survived SIGTERM (Claude or a child of it) is killed.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+        status["rc"] = proc.returncode
+        deadline = time.time() + 30
+        for reader in readers:
+            reader.join(timeout=max(0.0, deadline - time.time()))
+    secret = env.get("CLAUDE_CODE_OAUTH_TOKEN")
+    for name, key in (("summary.md", "out"), ("claude.log", "err")):
+        text = b"".join(list(chunks[key])).decode(errors="replace")
+        (run_dir / name).write_text(text.replace(secret, "<redacted>") if secret else text)
     status["finished"] = time.time()
     tmp = run_dir / "status.json.tmp"
     tmp.write_text(json.dumps(status))
@@ -1510,6 +1620,12 @@ def valid_state(state: object, *, daily_file: bool) -> bool:
     if not isinstance(workers, dict) or not all(
             isinstance(w, dict) and number(w.get("progress_at")) and number(w.get("cpu", 0))
             and number(w.get("cpu_acc", 0)) for w in workers.values()):
+        return False
+    auth = state.get("agent_auth", {})
+    if not isinstance(auth, dict) or not number(auth.get("checked", 0)) or not isinstance(
+            auth.get("rows", []), list) or not isinstance(auth.get("error", ""), str) or not all(
+            isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("name", "status", "detail"))
+            for r in auth.get("rows", [])):
         return False
     waiters = state.get("stopped_waiters", {})
     if not isinstance(waiters, dict) or not all(number(t) for t in waiters.values()):

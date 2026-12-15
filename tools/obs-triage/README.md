@@ -55,9 +55,11 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    slash commands or MCP servers, no saved session and no `--fallback-model`.
    It starts in a fresh work directory under the state directory (also its
    `CLAUDE_CODE_TMPDIR`, removed after the round) with an allowlisted
-   environment (no `ANTHROPIC_*` key, token or base URL, no `CLAUDE_CODE_*`
-   overrides) and a pinned `CLAUDE_CONFIG_DIR` (`~/.claude-katharina`, the
-   login it uses), the prompt on standard
+   environment (no `ANTHROPIC_*` key, token or base URL, no inherited
+   `CLAUDE_CODE_*` overrides) and a pinned `CLAUDE_CONFIG_DIR` (`~/.claude-katharina`, the
+   login it uses; where `~/.config/claude-katharina/oauth-token` is readable,
+   that account's long-lived token from `claude setup-token` is the login, see
+   `tools/agent-auth`), the prompt on standard
    input; SIGTERM/SIGINT kill the process group it started. The prompt is
    the brief (`triage-brief.md`), the pack, the launchd jobs and the items
    (the same in every round, first, so the provider can cache it), then the
@@ -265,6 +267,7 @@ The item `obs-weekly` must exist (`OBS_TRIAGE_WEEKLY_ITEM` names another).
 | `OBS_TRIAGE_WEEKLY_ITEM` | `obs-weekly` (work-app mode: item of the weekly run) |
 | `OBS_TRIAGE_AGENT_RUN` | `~/projects/agent-stuff/tools/agent-run/bin/agent-run` (work-app mode) |
 | `OBS_TRIAGE_CLAUDE_CONFIG_DIR` | `~/.claude-katharina` |
+| `OBS_TRIAGE_CLAUDE_TOKEN_FILE` | `~/.config/claude-katharina/oauth-token` (used where readable) |
 | `OBS_TRIAGE_SSH_BIN`, `OBS_TRIAGE_WORK_BIN`, `OBS_TRIAGE_CLAUDE_BIN`, `OBS_TRIAGE_LAUNCHCTL` | `ssh`, `work`, `claude`, `launchctl` |
 
 ## Studio install

@@ -36,6 +36,9 @@ configuration or unreadable/invalid state, 3 another check holds the lock.
 | `heartbeat` | `heartbeat-stale` | `coordinator.heartbeat` is missing or older than `HEARTBEAT_MIN` |
 | `load` | `load-high` | the 5-minute load average stayed above `LOAD_THRESHOLD` for `LOAD_SUSTAIN_MIN` |
 | `stopped-waiter:<pid>` | `waiter-stopped` | work-app mode: a heavy-slot waiter stayed stopped (`ps` state T, `stopped_waiters` of `heavy-slot --status --json`) for `STOPPED_WAITER_MIN`; since when is this watchdog's own observation, so the hour starts at the first cycle that sees it stopped; a status without the list (unreadable, or `ps` gave heavy-slot no answer) opens nothing and keeps an open finding open; the secondary host reports it too (only it can see its own waiters) |
+| `agent-auth:<login>:warn` | `auth-expiring` | every `AUTH_CHECK_MIN` (one reading stands until the next): `agent-auth check --json` (tools/agent-auth) reports a warning for that login of this host: a token that expires within 30 days, a Claude account without a token file (keychain login only), a Codex login not refreshed for 14 days or on an API key; on every host, also the secondary (only it can read its own logins) |
+| `agent-auth:<login>:crit` | `auth-broken` | the same reading reports that login broken: expired token, token file with a wrong mode or content, no login at all, Codex `auth.json` missing |
+| `agent-auth-check` | `auth-check-failed` | `agent-auth check` did not answer with its JSON |
 | `swap` | `swap-high` | swap in use (`sysctl -n vm.swapusage`) stayed above `SWAP_THRESHOLD_GB` for `SWAP_SUSTAIN_MIN`; an unreadable value never opens the finding but keeps an open one open (a failed read is no recovery) |
 
 Notes:
@@ -96,7 +99,13 @@ resolved and its state dropped (a recurrence is a new episode).
    DIAG_MODEL` with the brief `diag-brief.md` (findings filled in), on the
    same account `katharina/run.sh` would use (`katharina/account.main`
    holding a future epoch: the main account; otherwise
-   `CLAUDE_CONFIG_DIR=~/.claude-katharina`), started from `~/workspaces` and
+   `CLAUDE_CONFIG_DIR=~/.claude-katharina`; that account's long-lived token
+   from `~/.config/claude-main/oauth-token` or
+   `~/.config/claude-katharina/oauth-token` where stored, see `tools/agent-auth`;
+   then without inherited `ANTHROPIC_*` or `CLAUDE_CODE_USE_*` variables, and
+   Claude's output is held in memory and written to `summary.md` and
+   `claude.log` only with the token replaced by `<redacted>`),
+   started from `~/workspaces` and
    killed (process group) after `DIAG_TIMEOUT_MIN`. It diagnoses read-only
    and may make one fix only: restart a dead feeder through
    `coord-watchdog restart-feeder`, which checks again that no feeder runs
@@ -116,7 +125,10 @@ resolved and its state dropped (a recurrence is a new episode).
 3. **(c) Owner notification**, once per finding: when its diagnosis run has
    finished (with the summary and whether the findings are still open), or
    right away when no run was possible (`DIAG_ENABLED=0`, start failed, or
-   rate-limited). There is no phone push channel for agents today (no ntfy,
+   rate-limited) or useful: the `agent-auth*` findings skip stage (b) (only
+   the owner can create a token) and are sent in the first cycle that sees
+   them, one note per login; a warning that turns critical is a new finding
+   and is sent again. There is no phone push channel for agents today (no ntfy,
    Pushover or similar in agent-stuff or the ops repos), so it goes to:
    - `watchdog/notifications.log` (always);
    - `herdr notification show` on the Studio (when `NOTIFY_HERDR=1`; best
@@ -223,6 +235,8 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `COORD_DIR` | `~/workspaces/ws-work-planning/coordination` | coordination directory (file mode) |
 | `STATE_DIR` | `<COORD_DIR>/watchdog`; work-app mode `~/.local/state/coord-watchdog` | state, logs, diagnosis runs |
 | `HOST` | short hostname | name in the `watchdog-<host>` heartbeat and the primary rule |
+| `AUTH_CHECK_MIN` | 60 | minutes between two `agent-auth check` readings; 0 disables the check |
+| `AGENT_AUTH_BIN` | `../agent-auth/bin/agent-auth` | run with `PYTHON_BIN` |
 | `HEAVY_SLOT_BIN` | `../heavy-slot/bin/heavy-slot` | read with `PYTHON_BIN` for the capacity in the work-app heartbeat |
 | `COORDINATOR_AGENT` | `coordinator` | heartbeat agent of the coordinator (work-app mode) |
 | `HUNG_HEARTBEAT_MIN` | 15 | work-app mode: minutes without attempt heartbeat before `worker-stuck` |
