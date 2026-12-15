@@ -230,7 +230,56 @@ class TestRoundGate(unittest.TestCase):
         self.assertIn("merge", refusal)
         self.assertIn("Do not park", refusal)
         self.assertIn('--continue-after "rebase delta" or "red gate repair"', refusal)
-        self.assertIsNone(self.gate(5, "accepted Critical #2"))
+        self.assertIsNone(self.gate(5, "#1 survived the repair"))
+
+    def check(self, rounds, reason, verdicts=()):
+        return ledger.round_gate(rounds, reason, prog="h", slice_id="s",
+                                 verdict_records=verdicts)
+
+    def test_a_reason_must_name_an_eligible_finding_of_the_previous_round(self):
+        earlier = [round_record([item(path="a.py")])] * 2
+        latest = round_record([item("Critical", "c.py", "lost write"),
+                               item("Warning", "a.py", "guard again"),
+                               item("Warning", "new.py", "fresh nit"),
+                               item("Suggestion", "a.py", "rename")])
+        rounds = earlier + [latest]
+        self.assertIsNone(self.check(rounds, "Critical #1 accepted"))
+        self.assertIsNone(self.check(rounds, "#2 survived the repair"))
+        fingerprint = latest["findings"][0]["fingerprint"]
+        self.assertIsNone(self.check(rounds, f"finding {fingerprint}"))
+        self.assertIsNone(self.check(rounds, "#3-#4 and #1"))
+        for reason in ("round 3 accepted Criticals", "#3 new Warning",
+                       "#4 suggestion", "#9", "a1b2c3d4e5f6"):
+            refusal = self.check(rounds, reason)
+            self.assertIn("does not allow round 4", refusal, reason)
+            self.assertIn("eligible: #1 (Critical), #2 (Warning that survived "
+                          "a repair)", refusal)
+        # A finding recorded as rejected no longer counts; the latest verdict wins.
+        rejected = [{"kind": "verdicts", "round": 3,
+                     "verdicts": [{"finding": 1, "verdict": "accepted"}]},
+                    {"kind": "verdicts", "round": 3,
+                     "verdicts": [{"finding": 1, "verdict": "rejected"}]},
+                    {"kind": "verdicts", "round": 2,
+                     "verdicts": [{"finding": 2, "verdict": "rejected"}]}]
+        self.assertIn("is not a Critical", self.check(rounds, "#1", rejected))
+        self.assertIsNone(self.check(rounds, "#2", rejected))
+
+    def test_a_round_without_eligible_findings_says_so(self):
+        # The case that prompted the check: Warnings on new files, and a
+        # reason copied from another slice that claimed accepted Criticals.
+        rounds = [round_record([item(path="a.py")]), round_record([item(path="b.py")]),
+                  round_record([item(path="c.py"), item(path="d.py")])]
+        refusal = self.check(rounds, "round 3 accepted Criticals; design simplified")
+        self.assertIn("names no finding of round 3", refusal)
+        self.assertIn("round 3 has no finding that allows another round", refusal)
+        clean = rounds[:2] + [round_record([], state="CLEAN")]
+        self.assertIn("names no finding", self.check(clean, "#1"))
+
+    def test_the_procedural_re_reviews_need_no_finding(self):
+        rounds = [round_record([], state="CLEAN")] * 3
+        for reason in ("rebase delta", "Rebase delta onto 1a2b3c", "red gate repair: tests"):
+            self.assertIsNone(self.check(rounds, reason), reason)
+        self.assertIsNotNone(self.check(rounds, "after the rebase delta"))
 
     def test_the_reason_is_recorded_only_when_given(self):
         class R:
@@ -252,9 +301,15 @@ class TestRoundGate(unittest.TestCase):
             prog="h")
         self.assertEqual((kind, nxt), (ledger.GATE_REFUSED, 4))
         self.assertEqual(len(ledger.read_verdicts(path)), 1)
+        # The verdict just recorded rejected the only finding.
+        kind, message, _ = ledger.before_round(
+            directory, "s", continue_after="#1 survived", verdicts=None,
+            prog="h")
+        self.assertEqual(kind, ledger.GATE_REFUSED)
+        self.assertIn("recorded as rejected", message)
         self.assertIsNone(ledger.before_round(
-            directory, "s", continue_after="Critical #1", verdicts=None,
-            prog="h"))
+            directory, "s", continue_after="#1 survived after all",
+            verdicts={"1": "accepted"}, prog="h"))
         kind, message, _ = ledger.before_round(
             directory, "s", continue_after="x", verdicts={"9": "accepted"},
             prog="h")

@@ -136,7 +136,10 @@ Ledger lines (JSONL, one file per `--slice-id`, `<slug>-<sha1 prefix>.jsonl`):
 
 Round gate: `codex-review-loop` and `pi-review-loop` refuse a round beyond the
 third of a slice with exit `5` (nothing runs) unless the call passes
-`--continue-after`; both also take `--verdicts` and a `verdict` subcommand
+`--continue-after` with a reason the ledger bears out (`ledger.reason_problem`:
+it names a previous-round Critical, or a Warning on a file an earlier round
+flagged, not recorded as rejected; or starts with `rebase delta` or `red gate
+repair`); both also take `--verdicts` and a `verdict` subcommand
 that write verdict lines (codex-review-loop SKILL.md, "Round gate and
 verdicts"). `claude-review-loop` records rounds but has no gate: its main
 `--slice-id` caller is the `agent-run review` relay, whose Codex workers

@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Review rounds (`coordination/rules/common.md`, `cross-agent-review-cycle`): the round gate of
+  `codex-review-loop` and `pi-review-loop` now checks a `--continue-after` reason against the
+  slice's ledger (it names the previous round's Critical, or a Warning that survived a repair, as
+  `#N`); `session-metrics` reports review rounds per slice before and after the gate.
 - Findings of ops-meta `reviews/session-patterns-20261215.md` (owner 2026-12-15: implement all
   proposals):
   - Working rules by brief kind: `coordination/rules/brief-report.md`, `brief-code.md` and

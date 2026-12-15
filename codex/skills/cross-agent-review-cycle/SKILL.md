@@ -183,7 +183,9 @@ The loop:
    on a Critical the worker accepts as real or a behaviour finding that
    already survived a repair. `codex-review-loop` and `pi-review-loop`
    enforce this for `--slice-id` runs: such a round needs `--continue-after
-   "<finding id or one-line reason>"` (recorded in the ledger), and without
+   "#<n>: <one line>"` naming that finding (checked against the ledger: a
+   Critical of the previous round, or a Warning on a file an earlier round
+   already flagged, not recorded as rejected; then recorded), and without
    it they exit `5` before anything runs, which ends the loop (step 3), never
    a retry. The commit gate's required re-reviews are not such rounds: pass
    `--continue-after "rebase delta"` for a delta a rebase changed and

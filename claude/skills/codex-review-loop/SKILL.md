@@ -250,13 +250,22 @@ and no gate.
   harness failure. The loop ends: regression tests for the repairs made after
   the last round, static checks and affected tests, merge, and report after
   which round and why the loop ended. Never park, never ask the owner.
-- `--continue-after "<finding id or one-line reason>"`: run round 4 or later
-  because of a Critical you accepted as real in the previous round or a
-  behaviour finding that survived a repair; nothing else qualifies. Raise the
-  effort and simplify the design first. The commit gate's re-reviews are
-  required whatever the round: `--continue-after "rebase delta"` for a delta
-  a rebase changed, `--continue-after "red gate repair"` for a repair after a
-  red gate.
+- `--continue-after "#<n>: <one line>"`: run round 4 or later because of a
+  Critical you accepted as real in the previous round or a behaviour finding
+  that survived a repair; nothing else qualifies. Raise the effort and
+  simplify the design first. The harness checks the claim against the ledger
+  (since 2026-12-15): the reason must name a finding of the previous round as
+  `#N` (the printed number; `#N-M` for a range) or by its 12-character
+  fingerprint, and at least one named finding must be a Critical, or a
+  Warning on a file an earlier round of the slice already flagged with a
+  Critical or Warning ("survived a repair"; fingerprints rarely match across
+  rounds, the path does), and not recorded as `rejected` (the latest verdict
+  counts; `--verdicts` in the same call are recorded first). A reason that
+  names nothing, a Suggestion, a new Warning or a rejected finding exits `5`
+  like a missing one, with the eligible findings of that round in the
+  message. The commit gate's re-reviews are required whatever the round and
+  need no finding: a reason that starts with `rebase delta` (a delta a rebase
+  changed) or `red gate repair` (a repair after a red gate).
   The reason goes into the round's ledger line as `continue_after`; through
   the relay it is `agent-run review --continue-after`.
 - Verdicts: findings print numbered (`- #1 [Warning] ...`). Record your

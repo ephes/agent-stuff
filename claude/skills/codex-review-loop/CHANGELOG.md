@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Round gate checks the reason (2026-12-15, ops-meta `reviews/session-patterns-20261215.md`,
+  Nachtrag "Offen": it only recorded it). `--continue-after` must name a finding of the previous
+  round (`#N`, `#N-M` or its fingerprint) that is a Critical, or a Warning on a file an earlier
+  round of the slice already flagged with a Critical or Warning, and whose latest verdict is not
+  `rejected`; `rebase delta` and `red gate repair` pass as before. Otherwise exit `5`, nothing
+  ran, and the message lists the eligible findings. Of the three reasons recorded before, one
+  ("round 3 accepted Criticals") stood on a round without any Critical. Shared ledger code, so
+  `pi-review-loop` checks the same way.
 - Reviewer guidance (shared `REVIEWER_GUIDANCE`, 2026-12-15, ops-meta
   `reviews/session-patterns-20261215.md`): the reviewer reads and runs no tests, linters, builds or
   installs (the review sandbox refused most such runs), at most a stdlib-only reproduction under

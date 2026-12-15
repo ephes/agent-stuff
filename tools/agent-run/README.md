@@ -207,8 +207,9 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   worker's writable log directory), waits for `<attempt>/relay/<id>/done.json`, prints the
   harness output and exits with the harness's status (0 clean, 1 findings, 2 failure or refused,
   3 lock busy, 4 not converging, 5 round gate: `codex` refused a fourth or later round of the
-  slice and nothing ran). `--continue-after` carries the reason such a round is due (an accepted
-  Critical, a behaviour finding that survived a repair, a rebase delta, a red-gate repair) to `codex-review-loop`;
+  slice and nothing ran). `--continue-after` carries the reason such a round is due (`#N` of an accepted
+  Critical or of a Warning that survived a repair, which the harness checks against the slice's
+  ledger, or `rebase delta`, `red gate repair`) to `codex-review-loop`;
   `claude-review-loop` has no round gate and does not get it. Without `<attempt>/relay/ready.json` (no relay: an older
   runner) it gives up after 15 s with exit 2. On its own timeout it only stops waiting: the
   review of those fixed commits may still run and its result still lands there.

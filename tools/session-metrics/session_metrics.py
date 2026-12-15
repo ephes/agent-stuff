@@ -49,6 +49,12 @@ PROBLEM_CLASSES = (
 )
 STALE_REVIEW_RULE = re.compile(r"(?<!nicht )bis sauber(?! dauert)|(?<!not )until (the last round is )?clean"
                                r"|nach zwei runden parken", re.I)
+# When the round gate of codex-review-loop and pi-review-loop went live (agent-stuff 478db68, pushed
+# 2026-12-15 16:48 +01:00; the hosts run the tools from their ~/projects checkout). Slices are split by
+# their first round: before it, or at and after it.
+ROUND_GATE_SINCE = "2026-12-15T15:48:35Z"
+# Reasons the gate takes without a finding (claude_review_loop/ledger.py, PROCEDURAL_REASONS).
+PROCEDURAL_REASONS = ("rebase delta", "red gate repair")
 HAND_BLOCK = re.compile(r"^Arbeitsweise:\s*$", re.M)
 BRIEF_KIND = re.compile(r"^brief-kind:([^\n]*)$", re.M)  # one line, never the next
 KNOWN_KINDS = ("report", "code", "deploy")
@@ -138,7 +144,9 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
     by_model = defaultdict(lambda: {"slices": 0, "rounds": 0, "cw_by_round": defaultdict(list),
                                     "r1_clean": 0, "rounds_after_3": 0, "ended_with_cw": 0,
                                     "late_findings": 0, "late_on_flagged_files": 0, "other_model": 0,
-                                    "verdicts": Counter()})
+                                    "verdicts": Counter(),
+                                    "gate": {side: Counter() for side in ("before", "after")}})
+    gate_since = instant(ROUND_GATE_SINCE)
     if not ledger.is_dir():
         return {}
     for path in sorted(ledger.glob("*.jsonl")):
@@ -178,6 +186,17 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
                 if isinstance(e, dict) and e.get("verdict") in ("accepted", "rejected"):
                     judged[(str(v.get("round")), str(e.get("finding")))] = e["verdict"]
         m["verdicts"].update(judged.values())
+        side = m["gate"]["after" if instant(rounds[0]["at"]) >= gate_since else "before"]
+        side["slices"] += 1
+        side["rounds"] += len(rounds)
+        side["slices_beyond_third_round"] += len(rounds) > 3
+        for r in rounds[3:]:
+            reason = r.get("continue_after")
+            if isinstance(reason, str) and reason.strip():
+                procedural = reason.strip().casefold().startswith(PROCEDURAL_REASONS)
+                side["continue_after_procedural" if procedural else "continue_after_finding"] += 1
+            else:
+                side["rounds_beyond_third_without_reason"] += 1
         last = rounds[-1].get("counts")
         if isinstance(last, dict) and (count(last.get("Critical")) or count(last.get("Warning"))):
             m["ended_with_cw"] += 1
@@ -195,8 +214,23 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
             "slices_ending_with_critical_or_warning": m["ended_with_cw"],
             "late_findings_on_flagged_files": share(m["late_on_flagged_files"], m["late_findings"]),
             "finding_verdicts": {k: m["verdicts"][k] for k in ("accepted", "rejected")},
+            # Review rounds per slice after the round gate went live, beside the slices of the same
+            # window opened before it: whether the gate shortens the loops.
+            "round_gate": {"since": ROUND_GATE_SINCE,
+                           **{f"{side}_gate": gate_side(m["gate"][side]) for side in ("before", "after")}},
         }
     return out
+
+
+def gate_side(c: Counter) -> dict:
+    """Slices opened on one side of ROUND_GATE_SINCE: rounds per slice, slices with a fourth round,
+    and the reasons their rounds beyond the third gave (a finding, a procedural re-review, none; a
+    harness without the gate, such as claude-review-loop, gives none)."""
+    return {"slices": c["slices"], "rounds": c["rounds"],
+            "rounds_per_slice": round(c["rounds"] / c["slices"], 2) if c["slices"] else None,
+            "slices_beyond_third_round": c["slices_beyond_third_round"],
+            "rounds_beyond_third": {k: c[k] for k in ("continue_after_finding", "continue_after_procedural",
+                                                       "rounds_beyond_third_without_reason")}}
 
 
 def classify(text: str) -> str:

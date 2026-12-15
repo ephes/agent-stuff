@@ -79,6 +79,30 @@ class ReviewTest(Fixture):
         self.assertEqual(sol["critical_warning_per_round"], {"1": 1.0, "2": 0.0})
 
 
+    def test_rounds_per_slice_before_and_after_the_round_gate(self):
+        gate = sm.instant(sm.ROUND_GATE_SINCE)
+        now = gate + 2 * DAY
+        self.slice("before", "gpt-6.2-sol", [(1, 0)] * 5, start=gate - DAY)
+        self.slice("after", "gpt-6.2-sol", [(1, 0)] * 2, start=gate + 60)
+        self.slice("gated", "gpt-6.2-sol", [(1, 0)] * 3, start=gate + 120)
+        path = self.ledger / "gated.jsonl"
+        lines = path.read_text().splitlines()
+        for reason in ("#1 survived the repair", "rebase delta onto main"):
+            lines.append(json.dumps({"at": gate + 900 + len(lines), "model": "gpt-6.2-sol",
+                                     "findings": [], "continue_after": reason,
+                                     "counts": {"Critical": 0, "Warning": 0, "Suggestion": 0}}))
+        path.write_text("\n".join(lines) + "\n")
+        gated = sm.collect(7, self.ledger, self.runs, self.heavy, now=now)["reviews"]["gpt-6.2-sol"]["round_gate"]
+        self.assertEqual(gated["since"], sm.ROUND_GATE_SINCE)
+        self.assertEqual(gated["before_gate"]["rounds_per_slice"], 5.0)
+        self.assertEqual(gated["before_gate"]["rounds_beyond_third"]["rounds_beyond_third_without_reason"], 2)
+        after = gated["after_gate"]
+        self.assertEqual((after["slices"], after["rounds"], after["rounds_per_slice"]), (2, 7, 3.5))
+        self.assertEqual(after["slices_beyond_third_round"], 1)
+        self.assertEqual(after["rounds_beyond_third"], {"continue_after_finding": 1,
+                                                        "continue_after_procedural": 1,
+                                                        "rounds_beyond_third_without_reason": 0})
+
     def test_verdict_lines_are_not_rounds_and_count_per_finding(self):
         finding = {"severity": "Warning", "path": "a.py", "fingerprint": "abcdefabcdef"}
         lines = [{"at": NOW - DAY, "model": "gpt-6.2-sol", "counts": {"Warning": 2},

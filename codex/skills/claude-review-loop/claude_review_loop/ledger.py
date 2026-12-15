@@ -14,7 +14,8 @@ repository content.
 
 Two more kinds of line share the file. A round record may carry
 `continue_after`, the reason its caller gave for running a round beyond
-ROUND_GATE_LIMIT. A line with `"kind": "verdicts"` is not a round: it records
+ROUND_GATE_LIMIT (checked against the rounds and verdicts before the round
+runs, `reason_problem`). A line with `"kind": "verdicts"` is not a round: it records
 the caller's judgement (accepted or rejected) of findings of an earlier round.
 Round lines carry no `kind`, so every older ledger still reads unchanged.
 """
@@ -277,15 +278,132 @@ def record_for(*, result, model, effort, run_dir, baseline_ref=None,
     return record
 
 
-def round_gate(rounds, continue_after=None, *, prog, slice_id):
+# The two re-reviews the rule requires whatever the findings were
+# (coordination/rules/common.md, "Review rounds"): a reason that starts with one
+# of these needs no finding of the previous round.
+PROCEDURAL_REASONS = ("rebase delta", "red gate repair")
+REQUIRED_SEVERITIES = ("Critical", "Warning")
+_FINDING_NUMBER = re.compile(r"#(\d+)(?:\s*-\s*#?(\d+))?")
+_FINDING_FINGERPRINT = re.compile(r"(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])")
+# A range in a reason names at most this many findings.
+_MAX_RANGE = 50
+
+
+def named_findings(reason, findings):
+    """The 1-based numbers of the previous round's findings a reason names:
+    `#N`, a range `#N-M` or `#N-#M`, or a 12-character fingerprint. A bare
+    number ("round 3") names nothing."""
+    numbers = set()
+    for match in _FINDING_NUMBER.finditer(reason):
+        first = int(match.group(1))
+        last = int(match.group(2) or first)
+        if first <= last <= first + _MAX_RANGE:
+            numbers.update(range(first, last + 1))
+    for match in _FINDING_FINGERPRINT.finditer(reason):
+        numbers.update(n for n, f in enumerate(findings, 1)
+                       if f.get("fingerprint") == match.group(0))
+    return sorted(n for n in numbers if 1 <= n <= len(findings))
+
+
+def _rejected(verdict_records, round_no):
+    """Numbers of the round's findings whose latest verdict is `rejected`."""
+    latest = {}
+    for record in verdict_records:
+        if record.get("round") != round_no:
+            continue
+        for entry in record.get("verdicts") or ():
+            if isinstance(entry, dict) and isinstance(entry.get("finding"), int):
+                latest[entry["finding"]] = entry.get("verdict")
+    return {n for n, verdict in latest.items() if verdict == "rejected"}
+
+
+def _survived(finding, earlier_rounds):
+    """A Warning "survived a repair" when an earlier round already raised a
+    Critical or Warning on the same file. Fingerprints rarely match across
+    rounds (reviewers reword), the path does."""
+    path = finding.get("path")
+    return bool(path) and any(
+        f.get("path") == path and f.get("severity") in REQUIRED_SEVERITIES
+        for r in earlier_rounds for f in r.get("findings") or ())
+
+
+def eligible_findings(rounds, verdict_records=()):
+    """{number: why} for the latest round's findings that allow another
+    round: a Critical not recorded as rejected, or a Warning not recorded as
+    rejected that survived a repair (`_survived`)."""
+    if not rounds:
+        return {}
+    latest = rounds[-1].get("findings") or []
+    rejected = _rejected(verdict_records, len(rounds))
+    eligible = {}
+    for number, finding in enumerate(latest, 1):
+        if number in rejected:
+            continue
+        severity = finding.get("severity")
+        if severity == "Critical":
+            eligible[number] = "Critical"
+        elif severity == "Warning" and _survived(finding, rounds[:-1]):
+            eligible[number] = "Warning that survived a repair"
+    return eligible
+
+
+def reason_problem(rounds, continue_after, verdict_records=()):
+    """None when `continue_after` meets the rule, else what is wrong with it.
+
+    The harness cannot judge a finding, but it can check the claim against the
+    ledger: the reason names a finding of the previous round (`#N` or its
+    fingerprint) that is a Critical, or a Warning on a file an earlier round
+    already flagged, and that is not recorded as rejected. The two procedural
+    re-reviews (`PROCEDURAL_REASONS`) pass as they are.
+    """
+    folded = continue_after.casefold()
+    if folded.startswith(PROCEDURAL_REASONS):
+        return None
+    findings = rounds[-1].get("findings") or [] if rounds else []
+    named = named_findings(continue_after, findings)
+    eligible = eligible_findings(rounds, verdict_records)
+    if any(n in eligible for n in named):
+        return None
+    listed = ", ".join(f"#{n} ({why})" for n, why in sorted(eligible.items()))
+    if not named:
+        problem = ("it names no finding of round "
+                   f"{len(rounds)} (write #N as the harness printed it, or the "
+                   "finding's fingerprint)")
+    else:
+        problem = (f"{', '.join(f'#{n}' for n in named)} of round "
+                   f"{len(rounds)} is not a Critical, or a Warning that "
+                   "survived a repair, or it is recorded as rejected")
+    return problem + (f"; eligible: {listed}" if listed else
+                      f"; round {len(rounds)} has no finding that allows "
+                      "another round")
+
+
+def round_gate(rounds, continue_after=None, *, prog, slice_id,
+               verdict_records=()):
     """None when the next round of the slice may run, else why it may not.
 
-    Rounds 1 to ROUND_GATE_LIMIT always may. A later one runs only when the
-    caller states the reason the rule allows; the harness cannot judge that
-    reason, it only makes it explicit and records it.
+    Rounds 1 to ROUND_GATE_LIMIT always may. A later one runs only with a
+    reason the ledger bears out (`reason_problem`); the harness cannot judge
+    the finding itself, it checks the claim and records it.
     """
-    if len(rounds) < ROUND_GATE_LIMIT or continue_after:
+    if len(rounds) < ROUND_GATE_LIMIT:
         return None
+    if continue_after:
+        problem = reason_problem(rounds, continue_after, verdict_records)
+        if problem is None:
+            return None
+        return (
+            f"slice {slice_id!r}: --continue-after {continue_after!r} does not "
+            f"allow round {len(rounds) + 1}: {problem}. Nothing ran. A round "
+            f"{ROUND_GATE_LIMIT + 1} or later follows only a Critical you "
+            "accepted as real in the previous round or a behaviour finding "
+            "that survived a repair (coordination/rules/common.md, \"Review "
+            "rounds\"). Otherwise the loop ends here: give each repair a "
+            "regression test, run the static checks and the affected tests, "
+            "merge, and report after which round and why the loop ended. The "
+            "re-review of a rebase delta or of a repair after a red gate takes "
+            f"--continue-after \"rebase delta\" or \"red gate repair\" ({prog})."
+        )
     return (
         f"slice {slice_id!r} already has {len(rounds)} recorded review rounds; "
         f"round {len(rounds) + 1} is refused and nothing ran. A round "
@@ -297,9 +415,12 @@ def round_gate(rounds, continue_after=None, *, prog, slice_id):
         "affected tests, merge, and report after which round and why the loop "
         "ended. Do not park the slice and do not ask the owner. If such a "
         "finding exists, rerun with raised effort and a simpler design, adding "
-        f"--continue-after \"<finding id or one-line reason>\" ({prog}); the "
-        "required re-review of a rebase delta or of a repair after a red gate "
-        "takes --continue-after \"rebase delta\" or \"red gate repair\"."
+        f"--continue-after \"#<finding number>: <one line>\" ({prog}); the "
+        "harness checks that the previous round has that finding as a Critical, "
+        "or as a Warning on a file an earlier round already flagged, not "
+        "recorded as rejected. The required re-review of a rebase delta or of a "
+        "repair after a red gate takes --continue-after \"rebase delta\" or "
+        "\"red gate repair\"."
     )
 
 
@@ -429,8 +550,10 @@ def add_gate_arguments(parser):
         "--continue-after", type=_reason, metavar="REASON",
         help="with --slice-id: run a round beyond the third of the slice. "
              "REASON names the Critical accepted as real in the previous "
-             "round, or the behaviour finding that survived a repair (finding "
-             "id or one line); it is written to the ledger")
+             "round, or the Warning that survived a repair, as #N (the number "
+             "the harness printed) or its fingerprint, plus one line; the "
+             "harness checks it against the ledger and records it. "
+             "\"rebase delta\" and \"red gate repair\" need no finding")
     parser.add_argument(
         "--verdicts", action="append", default=[], metavar="SPEC",
         help="with --slice-id: before this round, record the verdicts on the "
@@ -466,7 +589,8 @@ def before_round(ledger_dir, slice_id, *, continue_after, verdicts, prog):
     except (OSError, ValueError) as exc:
         return GATE_VERDICTS, f"--verdicts: {exc}", None
     rounds = read_rounds(path)
-    refusal = round_gate(rounds, continue_after, prog=prog, slice_id=slice_id)
+    refusal = round_gate(rounds, continue_after, prog=prog, slice_id=slice_id,
+                         verdict_records=read_verdicts(path))
     if refusal is None:
         return None
     return GATE_REFUSED, refusal, len(rounds) + 1
