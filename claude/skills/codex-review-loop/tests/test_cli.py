@@ -9,6 +9,7 @@ import unittest
 
 from codex_review_loop import env as env_mod
 from codex_review_loop._shared import ledger as ledger_mod
+from codex_review_loop import cli
 from tests.helpers import BIN, FAKE, RepoFixture
 
 
@@ -691,6 +692,60 @@ class TestCliRounds(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(result["state"], "INVALID")
         self.assertIn("--cumulative needs --baseline-ref", result["error"])
+        self.assertFalse(os.path.exists(os.path.join(self.fx.home, "last-argv.json")))
+
+
+class TestSourceRecord(unittest.TestCase):
+    """The developer instructions name the reviewed checkout, so a session
+    archive can judge the transcript, whose working directory is the copy."""
+
+    def setUp(self):
+        self.fx = RepoFixture()
+
+    def tearDown(self):
+        self.fx.cleanup()
+
+    def _instruction(self):
+        import tomllib
+        with open(os.path.join(self.fx.home, "last-argv.json")) as fh:
+            argv = json.load(fh)
+        override = [a for a in argv if a.startswith("developer_instructions=")][0]
+        return tomllib.loads(override)["developer_instructions"]
+
+    def test_the_label_is_the_one_daybook_parses(self):
+        # daybook's `sessions.REVIEW_SOURCE_LABEL` matches this text exactly;
+        # change both together.
+        self.assertEqual(cli.SOURCE_RECORD_LABEL,
+                         "Review source checkout (session record only; outside "
+                         "your sandbox, never read it)")
+        self.assertEqual(cli.source_record("/a/ws-mail/r\u00e9"),
+                         'Review source checkout (session record only; outside '
+                         'your sandbox, never read it): "/a/ws-mail/r\\u00e9"')
+
+    def test_the_worktree_root_is_recorded_by_default(self):
+        os.makedirs(os.path.join(self.fx.repo, "sub"), exist_ok=True)
+        proc, _, _ = self.fx.run("clean", "--repo", os.path.join(self.fx.repo, "sub"))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(cli.source_record(os.path.realpath(self.fx.repo)),
+                      self._instruction())
+
+    def test_a_given_source_path_is_recorded_json_encoded(self):
+        source = "/Users/x/workspaces/ws-mail-bayes/r\u00e9po \"q\""
+        proc, _, _ = self.fx.run("clean", "--source-path", source)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        instruction = self._instruction()
+        line = [ln for ln in instruction.splitlines()
+                if ln.startswith(cli.SOURCE_RECORD_LABEL + ": ")][0]
+        recorded = line.removeprefix(cli.SOURCE_RECORD_LABEL + ": ")
+        self.assertTrue(recorded.isascii())
+        self.assertEqual(json.loads(recorded), source)
+        self.assertNotIn(os.path.realpath(self.fx.repo), instruction)
+
+    def test_a_relative_source_path_is_refused(self):
+        proc, result, _ = self.fx.run("clean", "--source-path", "ws-mail/repo")
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(result["state"], "INVALID")
+        self.assertIn("--source-path must be an absolute path", result["error"])
         self.assertFalse(os.path.exists(os.path.join(self.fx.home, "last-argv.json")))
 
 

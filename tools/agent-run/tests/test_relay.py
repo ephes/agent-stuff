@@ -157,6 +157,15 @@ class RelayUnitTests(RelayBase):
         self.assertFalse(any(a.startswith("--continue-after")
                              for a in relay.harness_argv(req, adir, self.repo, "r1")))
 
+    def test_the_worker_clone_is_recorded_as_codex_review_source(self):
+        adir = self.tmp / "attempt"
+        for reviewer, expected in (("codex", True), ("claude", False)):
+            req = relay.check_request(self.req(reviewer=reviewer), self.ws)
+            argv = relay.harness_argv(req, adir, self.tmp / "snap", "r1")
+            source = f"--source-path={os.path.realpath(self.repo)}"
+            self.assertEqual(expected, source in argv, argv)
+            self.assertEqual(expected, any(a.startswith("--source-path") for a in argv), argv)
+
     def test_off_shape_requests_are_refused(self):
         self.refused("request has unknown fields", model="some-model")
         self.refused("request has unknown fields", context_files=["/etc/hosts"])

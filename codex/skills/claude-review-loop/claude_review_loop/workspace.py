@@ -108,6 +108,8 @@ class ReviewCopy:
     # The reviewer's own temporary root outside `root` (CLAUDE_CODE_TMPDIR);
     # the harness creates and removes it around the review.
     reviewer_tmp: str | None = None
+    # The source repository's worktree root, as git resolved it.
+    source_toplevel: str = ""
 
     def summary(self):
         return {"head": self.head, "tree": self.tree,
@@ -283,7 +285,8 @@ def create_copy(repo, root, *, staged_only=False):
     copy = ReviewCopy(root=root, path=os.path.join(root, COPY_NAME),
                       home=os.path.join(root, HOME_NAME),
                       tmp=os.path.join(root, TMP_NAME),
-                      source_objects=source_objects, head=head, tree="")
+                      source_objects=source_objects, head=head, tree="",
+                      source_toplevel=os.path.realpath(toplevel))
     os.mkdir(root, 0o700)
     try:
         os.mkdir(copy.home, 0o700)

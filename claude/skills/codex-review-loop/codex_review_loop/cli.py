@@ -67,6 +67,20 @@ change, otherwise ISSUES with one finding per problem. Severity is Critical \
 commit) or Suggestion (optional). `path` names the file; `message` says what \
 is wrong, why, and where."""
 
+# Codex keeps the review's session transcript, and its working directory is
+# the throwaway copy (`<run dir>/workspace/repo`), so the transcript alone does
+# not say which checkout was reviewed. This line in the developer instructions
+# records it (JSON-encoded, ASCII only), ahead of any message, so a session
+# archive (daybook) can keep reviews of excluded project folders out.
+SOURCE_RECORD_LABEL = ("Review source checkout (session record only; outside "
+                       "your sandbox, never read it)")
+
+
+def source_record(path):
+    """The instruction line naming the reviewed checkout."""
+    return f"{SOURCE_RECORD_LABEL}: {json.dumps(path)}"
+
+
 DELTA_INSTRUCTION = """\
 This is a re-review. The bundle holds only what changed since the previous \
 review of this slice, not the whole change. Verify that the findings from that \
@@ -153,6 +167,13 @@ def _build_parser():
         except argparse.ArgumentTypeError as exc:
             p.error(f"CODEX_REVIEW_MAX_CONCURRENT={env_limit!r}: {exc}")
     p.add_argument("--repo", default=".")
+    p.add_argument(
+        "--source-path",
+        help="absolute path of the checkout the reviewed changes come from, "
+             "recorded in the session transcript (default: the worktree root "
+             "of --repo); "
+             "agent-run's review relay passes the worker's clone, since it "
+             "reviews a snapshot of it")
     p.add_argument("--run-dir", required=True)
     p.add_argument("--lock-dir",
                    default=os.path.expanduser("~/.cache/codex-review-loop/locks"))
@@ -302,6 +323,8 @@ def _review_in_copy(args, copy, b, evidence, review_root, codex_bin, extra_env,
     3 when no review slot was free."""
     delta = bool(args.baseline_ref) and not args.cumulative
     instruction = REVIEW_INSTRUCTION + ("\n\n" + DELTA_INSTRUCTION if delta else "")
+    instruction += "\n\n" + source_record(
+        args.source_path or copy.source_toplevel or repo_abs)
     schema_path = os.path.join(args.run_dir, "output-schema.json")
     last_message_path = os.path.join(args.run_dir, "last-message.json")
     prompt_path = os.path.join(args.run_dir, "review-prompt.txt")
@@ -381,6 +404,11 @@ def main(argv=None, *, codex_bin=None, extra_env=None, quota_check=None):
         args = parser.parse_args(argv)
         if args.cumulative and not args.baseline_ref:
             parser.error("--cumulative needs --baseline-ref")
+        if args.source_path is not None and (
+                not os.path.isabs(args.source_path)
+                or not args.source_path.isprintable()):
+            parser.error("--source-path must be an absolute path of printable "
+                         "characters")
         if (args.continue_after or args.verdicts) and not args.slice_id:
             parser.error("--continue-after and --verdicts need --slice-id")
         verdicts = (ledger_mod.parse_verdicts(args.verdicts)

@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `codex-review-loop` records the reviewed checkout in the Codex session transcript
+  (`--source-path`, default: the worktree root of `--repo`; agent-run's review relay passes the worker's clone), so
+  daybook keeps reviews of excluded project folders out of the session store (ops-meta
+  `reviews/tagesreview-20261215.md`, Offen 2). Details in the harness and agent-run changelogs.
 - Review rounds (`coordination/rules/common.md`, `cross-agent-review-cycle`): the round gate of
   `codex-review-loop` and `pi-review-loop` now checks a `--continue-after` reason against the
   slice's ledger (it names the previous round's Critical, or a Warning that survived a repair, as

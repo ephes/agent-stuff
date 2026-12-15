@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Source record (ops-meta `reviews/tagesreview-20261215.md`, Offen 2): the developer
+  instructions end with one line `Review source checkout (session record only; outside your
+  sandbox, never read it): "<path>"`, the path JSON-encoded (ASCII). Codex keeps the review's
+  session transcript, whose working directory is the copy (`<run-dir>/workspace/repo`), so a
+  review of a checkout in an excluded folder (`ws-mail`, ...) reached daybook's session store as
+  project `repo`; daybook now judges the transcript by this line too. `--source-path <absolute
+  path>` names the checkout (default: the worktree root of `--repo`); agent-run's review relay passes the worker's clone.
+  The reviewer's boundary is unchanged: the source worktree stays unreadable.
+
 - Round gate: `--continue-after "pre-action check"` passes for a changed plan of a B-class live
   step, which needs a clean round before it runs, whatever the round; the gate refused it. A path
   with line numbers (`a.py:12`) counts as the file when the gate looks for a Warning that survived a

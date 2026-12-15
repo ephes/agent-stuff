@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Review relay: a `codex` review gets `--source-path=<the worker's clone>` (ops-meta
+  `reviews/tagesreview-20261215.md`, Offen 2): Codex keeps the review's transcript, and its working
+  directory is a copy of the relay's snapshot, so a review of a clone in an excluded workspace
+  (`ws-mail`, ...) reached the session store as project `repo`. `claude-review-loop` keeps no
+  transcript and gets no such flag.
+
 - Findings of ops-meta `reviews/session-patterns-20261215.md`:
   - `brief-kind: report|code|deploy` in the first 15 lines of a brief appends the working rules
     from `coordination/rules/brief-*.md` to a Claude brief (proposal 2: hand-copied blocks went

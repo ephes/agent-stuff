@@ -161,6 +161,11 @@ def harness_argv(req, adir, snap, rid):
     # Only codex-review-loop has the round gate (claude-review-loop takes no such flag).
     if req.get("continue_after") and req["reviewer"] == "codex":
         argv.append(f"--continue-after={req['continue_after']}")
+    # Codex keeps the review's transcript, whose working directory is a copy of the snapshot: the
+    # worker's clone is recorded in it, so a session archive can apply its folder exclusions (a
+    # review of a clone in an excluded workspace stays out). Claude and Pi keep no transcript.
+    if req["reviewer"] == "codex":
+        argv.append(f"--source-path={req['repo']}")
     return argv
 
 

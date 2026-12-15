@@ -218,7 +218,9 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   `claude` = `codex/skills/claude-review-loop` `--model claude-opus-5-5 --effort high` (default,
   the other family), `codex` = `claude/skills/codex-review-loop` `--model gpt-6.2-sol --effort
   high` (the documented same-family exception when the Claude reviewer cannot run); always
-  `--record-baseline`. Run directory `<attempt>/relay/<id>/run` and ledger
+  `--record-baseline`; `codex` also gets `--source-path=<the worker's clone>`, so the Codex session
+  transcript names the reviewed checkout rather than only the snapshot's copy (daybook keeps reviews
+  of excluded workspaces out of the session store by it). Run directory `<attempt>/relay/<id>/run` and ledger
   `<attempt>/relay/ledger` are the runner's, outside the sandbox's writable paths, so the worker
   cannot edit a verdict. The Claude review runs on the account of pool
   `AGENT_RUN_RELAY_CLAUDE_POOL` (default `claude`, with its token file where readable, as for

@@ -191,7 +191,11 @@ the home (`~/.ssh`, `~/.codex`, other projects), cannot read `/tmp`,
 read the caller's environment (allowlist only), and cannot delegate. The user's
 global `~/.codex/AGENTS.md` still reaches its context: keep secrets out of it.
 The user's Codex configuration is not written, and the reviewed repository's
-own `.codex/config.toml` is never loaded. Re-run the canary after a Codex
+own `.codex/config.toml` is never loaded. Codex keeps the review's session
+transcript (`~/.codex/sessions`); its working directory is the copy, so the
+developer instructions end with a line naming the reviewed checkout
+(`--source-path`, default: the worktree root of `--repo`), by which daybook keeps reviews of excluded
+project folders out of its session store. Re-run the canary after a Codex
 upgrade or a change to `command.py` or the copy builder:
 
 ```bash
@@ -290,7 +294,8 @@ and no gate.
 (`standard`, `daybreak_blue`, `daybreak_red`; security reviews only),
 `--context-file`, `--evidence-file`, `--record-baseline`, `--baseline-ref`,
 `--cumulative`, `--slice-id`, `--ledger-dir` (shared ledger), `--continue-after`,
-`--verdicts` (round gate and verdicts, above), `--staged-only`,
+`--verdicts` (round gate and verdicts, above), `--source-path` (the checkout
+recorded in the session transcript; default: the worktree root of `--repo`), `--staged-only`,
 `--max-bundle-bytes` (2 MB), `--max-file-size`, `--max-diff-bytes-per-file`,
 `--max-context-file-size`, `--max-evidence-file-size`, `--stall-timeout`,
 `--startup-timeout`, `--review-deadline`, `--exit-grace`, `--lock-dir`,
