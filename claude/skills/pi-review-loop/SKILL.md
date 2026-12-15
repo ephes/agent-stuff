@@ -174,8 +174,10 @@ shared ledger code: with `--slice-id`, a round beyond the third of the slice
 exits `5` before anything runs (`INVALID` result naming the refused `round`)
 unless `--continue-after "<finding id or one-line reason>"` names a Critical
 accepted as real in the previous round or a behaviour finding that survived a
-repair; the reason is recorded in the ledger. After exit `5` the loop ends
-(merge, report); never park, never ask. Findings print numbered; record
+repair; the reason is recorded in the ledger. The commit gate's re-reviews
+run whatever the round: `--continue-after "rebase delta"` or `"red gate
+repair"`. Otherwise, after exit `5` the loop ends (merge, report); never park,
+never ask. Findings print numbered; record
 verdicts with `--verdicts accepted:1,rejected:2` on the next round or
 `pi-review-loop verdict --slice-id <id> accepted:1,rejected:2` after the last.
 

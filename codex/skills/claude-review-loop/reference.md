@@ -131,7 +131,8 @@ Ledger lines (JSONL, one file per `--slice-id`, `<slug>-<sha1 prefix>.jsonl`):
   `path` and `verdict` (`accepted` or `rejected`). A later line for the same
   finding supersedes an earlier one. Readers that count rounds skip every
   line with a `kind`. An append after a torn last line (no newline) ends that
-  line first, so the new record stays readable.
+  line first, so the new record stays readable; a short or failed append is
+  cut back to the length before it and reported as not written.
 
 Round gate: `codex-review-loop` and `pi-review-loop` refuse a round beyond the
 third of a slice with exit `5` (nothing runs) unless the call passes

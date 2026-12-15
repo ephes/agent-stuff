@@ -203,7 +203,7 @@ def _locked(path, build):
                 # A torn last write: end it first, or this line would be glued
                 # to it and both would be unreadable.
                 line = "\n" + line
-            _write_all(fd, line.encode("utf-8"))
+            _append_all_or_nothing(fd, line.encode("utf-8"), len(raw))
             if _is_round(record):
                 rounds.append(_clean_counts(json.loads(json.dumps(record))))
     finally:
@@ -212,14 +212,21 @@ def _locked(path, build):
     return rounds
 
 
-def _write_all(fd, data):
-    """os.write may write less than asked (a filling disk); a partial line
-    reported as recorded would be dropped by the next reader."""
-    while data:
+def _append_all_or_nothing(fd, data, size):
+    """Append the whole line or leave the file as it was. A short or failed
+    write (a filling disk) is cut back to `size`, the length read under the
+    same lock, and raises OSError: the caller reports the record as not
+    written, and no part of it is left for a reader to count."""
+    try:
         written = os.write(fd, data)
-        if written <= 0:
-            raise OSError("ledger write made no progress")
-        data = data[written:]
+        if written != len(data):
+            raise OSError(f"short ledger write ({written} of {len(data)} bytes)")
+    except BaseException:
+        try:
+            os.ftruncate(fd, size)
+        except OSError:
+            pass
+        raise
 
 
 def _read_all(fd):

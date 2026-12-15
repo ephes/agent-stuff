@@ -323,16 +323,22 @@ class TestVerdicts(unittest.TestCase):
         self.assertEqual(len(rounds), 3)
         self.assertEqual(len(ledger.read_rounds(self.path)), 3)
 
-    def test_a_short_write_is_finished(self):
+    def test_a_short_write_leaves_the_ledger_as_it_was(self):
         from unittest import mock
         real = os.write
-        with mock.patch.object(ledger.os, "write",
-                               side_effect=lambda fd, data: real(fd, data[:7])):
-            ledger.append_verdicts(self.path, {"1": "rejected"})
-        self.assertEqual(len(ledger.read_verdicts(self.path)), 1)
-        with mock.patch.object(ledger.os, "write", return_value=0):
-            with self.assertRaises(OSError):
-                ledger.append_verdicts(self.path, {"1": "accepted"})
+        with open(self.path, "rb") as fh:
+            before = fh.read()
+        # Everything but the final newline lands: the JSON body alone is readable.
+        for cut in (lambda data: data[:-1], lambda data: data[:7]):
+            with mock.patch.object(ledger.os, "write",
+                                   side_effect=lambda fd, data: real(fd, cut(data))):
+                with self.assertRaises(OSError):
+                    ledger.append_verdicts(self.path, {"1": "rejected"})
+                with self.assertRaises(OSError):
+                    ledger.append_and_read(self.path, round_record([]))
+            with open(self.path, "rb") as fh:
+                self.assertEqual(fh.read(), before)
+        self.assertEqual(len(ledger.read_rounds(self.path)), 2)
 
     def test_fingerprints_win_over_numbers_and_must_be_unique(self):
         path = os.path.join(self.tmp.name, "fp.jsonl")

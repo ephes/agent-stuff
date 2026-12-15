@@ -22,7 +22,7 @@
   `agent-run review --continue-after` carries the reason to a relayed `codex-review-loop`. The
   commit gate's re-reviews pass `--continue-after "rebase delta"` or `"red gate repair"`.
   Appends to a ledger whose last line is torn now end that line first (it used to swallow the next
-  round), and a short write is finished instead of leaving half a line.
+  round), and a short or failed write is cut back so no partial record is left.
 - Daybreak without the model aliases: OpenAI turns off `gpt-daybreak-blue-latest` and
   `gpt-daybreak-red-latest` on 2026-12-18 and asks headless runs for a concrete Daybreak-capable
   model with `-c daybreak=true`. Checked live on 2026-12-15 (Codex 0.177.4): the catalogue marks
