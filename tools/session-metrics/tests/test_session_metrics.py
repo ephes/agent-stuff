@@ -79,6 +79,21 @@ class ReviewTest(Fixture):
         self.assertEqual(sol["critical_warning_per_round"], {"1": 1.0, "2": 0.0})
 
 
+    def test_verdict_lines_are_not_rounds_and_count_per_finding(self):
+        finding = {"severity": "Warning", "path": "a.py", "fingerprint": "abcdefabcdef"}
+        lines = [{"at": NOW - DAY, "model": "gpt-6.2-sol", "counts": {"Warning": 2},
+                  "findings": [finding, finding]},
+                 {"kind": "verdicts", "at": NOW - DAY + 1, "round": 1,
+                  "verdicts": [{"finding": 1, "verdict": "accepted"},
+                               {"finding": 2, "verdict": "accepted"}]},
+                 {"kind": "verdicts", "at": NOW - DAY + 2, "round": 1,  # supersedes finding 2
+                  "verdicts": [{"finding": 2, "verdict": "rejected"}, {"finding": 3, "verdict": "x"}]}]
+        (self.ledger / "judged.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
+        sol = self.collect()["reviews"]["gpt-6.2-sol"]
+        self.assertEqual((sol["slices"], sol["rounds"]), (1, 1))
+        self.assertEqual(sol["finding_verdicts"], {"accepted": 1, "rejected": 1})
+
+
 class AgentRunTest(Fixture):
     def test_pools_states_minutes_problems_and_briefs(self):
         self.attempt("r1", "a1", "claude", "# r1\nbrief-kind: code\nDo it.\n\nRunner note: until clean\n",

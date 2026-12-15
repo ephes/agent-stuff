@@ -137,14 +137,17 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
     flagged before, and how many of those rounds another model reviewed."""
     by_model = defaultdict(lambda: {"slices": 0, "rounds": 0, "cw_by_round": defaultdict(list),
                                     "r1_clean": 0, "rounds_after_3": 0, "ended_with_cw": 0,
-                                    "late_findings": 0, "late_on_flagged_files": 0, "other_model": 0})
+                                    "late_findings": 0, "late_on_flagged_files": 0, "other_model": 0,
+                                    "verdicts": Counter()})
     if not ledger.is_dir():
         return {}
     for path in sorted(ledger.glob("*.jsonl")):
         text = read_text(path, skipped, ledger)
         if text is None:
             continue
-        rounds = [r for r in json_lines(text) if instant(r.get("at")) is not None]
+        records = list(json_lines(text))
+        # Round lines carry no `kind`; `"kind": "verdicts"` lines judge findings of a round.
+        rounds = [r for r in records if "kind" not in r and instant(r.get("at")) is not None]
         rounds.sort(key=lambda r: instant(r["at"]))
         if not rounds or instant(rounds[0]["at"]) < since:
             continue
@@ -169,6 +172,13 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
                     m["late_findings"] += 1
                     m["late_on_flagged_files"] += f.get("path") in flagged
             flagged.update(f.get("path") for f in r.get("findings") or [] if isinstance(f, dict))
+        judged = {}  # (round, finding) -> the latest verdict
+        for v in sorted((r for r in records if r.get("kind") == "verdicts"
+                         and instant(r.get("at")) is not None), key=lambda r: instant(r["at"])):
+            for e in v.get("verdicts") if isinstance(v.get("verdicts"), list) else []:
+                if isinstance(e, dict) and e.get("verdict") in ("accepted", "rejected"):
+                    judged[(str(v.get("round")), str(e.get("finding")))] = e["verdict"]
+        m["verdicts"].update(judged.values())
         last = rounds[-1].get("counts")
         if isinstance(last, dict) and (count(last.get("Critical")) or count(last.get("Warning"))):
             m["ended_with_cw"] += 1
@@ -185,6 +195,7 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
             "rounds_after_third": share(m["rounds_after_3"], m["rounds"]),
             "slices_ending_with_critical_or_warning": m["ended_with_cw"],
             "late_findings_on_flagged_files": share(m["late_on_flagged_files"], m["late_findings"]),
+            "finding_verdicts": {k: m["verdicts"][k] for k in ("accepted", "rejected")},
         }
     return out
 
