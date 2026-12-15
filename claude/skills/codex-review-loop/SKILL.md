@@ -255,8 +255,9 @@ and no gate.
   that survived a repair; nothing else qualifies. Raise the effort and
   simplify the design first. The harness checks the claim against the ledger
   (since 2026-12-15): the reason must name a finding of the previous round as
-  `#N` (the printed number; `#N-M` for a range) or by its 12-character
-  fingerprint, and at least one named finding must be a Critical, or a
+  `#N` (the printed number; `#N-M` for a range of at most 50) or by its
+  12-character fingerprint (one that two findings share names neither: use
+  `#N`), and at least one named finding must be a Critical, or a
   Warning on a file an earlier round of the slice already flagged with a
   Critical or Warning ("survived a repair"; fingerprints rarely match across
   rounds, the path does), and not recorded as `rejected` (the latest verdict

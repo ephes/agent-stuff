@@ -267,6 +267,10 @@ class TestRoundGate(unittest.TestCase):
         damaged = [{"kind": "verdicts", "round": 3, "verdicts": 1},
                    {"kind": "verdicts", "round": 3, "verdicts": [{"finding": 1, "verdict": 7}]}]
         self.assertIsNone(self.check(rounds, "#1", rejected[:1] + damaged))
+        # A malformed acceptance (True == 1 in Python) leaves the rejection in force.
+        forged = [{"kind": "verdicts", "round": 3, "verdicts": [{"finding": True, "verdict": "accepted"}]},
+                  {"kind": "verdicts", "round": True, "verdicts": [{"finding": 1, "verdict": "accepted"}]}]
+        self.assertIsNotNone(self.check(rounds, "#1", rejected[:2] + forged))
 
     def test_ranges_and_fingerprints_name_findings_exactly(self):
         findings = [{"severity": "Critical", "fingerprint": "aaaaaaaaaaaa"}] * 2 + [

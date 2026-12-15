@@ -311,14 +311,15 @@ def _rejected(verdict_records, round_no):
     """Numbers of the round's findings whose latest verdict is `rejected`."""
     latest = {}
     for record in verdict_records:
-        if not isinstance(record, dict) or record.get("round") != round_no:
+        if (not isinstance(record, dict) or type(record.get("round")) is not int
+                or record["round"] != round_no):
             continue
         entries = record.get("verdicts")
         if not isinstance(entries, list):
             continue  # a damaged line judges nothing
         for entry in entries:
-            if (isinstance(entry, dict) and isinstance(entry.get("finding"), int)
-                    and entry.get("verdict") in VERDICTS):
+            finding = entry.get("finding") if isinstance(entry, dict) else None
+            if (type(finding) is int and entry.get("verdict") in VERDICTS):
                 latest[entry["finding"]] = entry["verdict"]
     return {n for n, verdict in latest.items() if verdict == "rejected"}
 
@@ -543,7 +544,13 @@ def read_ledger(path):
     rounds, verdicts = [], []
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
+            # Shared lock: never a line a writer is still appending (or
+            # about to cut back after a short write).
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
+            try:
+                lines = fh.readlines()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError:
         return [], []
     for line in lines:
