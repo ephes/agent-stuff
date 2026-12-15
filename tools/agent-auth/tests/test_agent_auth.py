@@ -438,6 +438,9 @@ out("\r\n\x1b[2G" + "x" * k + token[k] + "\r\n")
 out("\x1b[2A\r\x1b[2GLong-lived\x1b[13Gauthentication\x1b[28Gtoken\x1b[34Gcreated\r\n")
 out("\r\x1b[2G" + token[:k] + "\x1b[%dG" % (k + 3) + token[k + 1:] + "\r\n")
 out("\x1b[2GStore\x1b[8Gthis\x1b[13Gtoken\r\n\x1b[?2004l\x1b[<u")
+if os.environ.get("STUB_SETUP_MODE") == "clear":
+    out("\x1b[2J\x1b[H")
+    sys.exit(0)
 if os.environ.get("STUB_SETUP_MODE") != "exit":
     time.sleep(30)
 """
@@ -493,6 +496,12 @@ class CaptureTest(Base):
         os.environ["STUB_SETUP_MODE"] = "exit"
         token, _, shown, _ = self.capture()
         self.assertEqual(token, self.token)
+        no_secret_part(self, self.token, shown)
+
+    def test_screen_cleared_at_exit(self):
+        os.environ["STUB_SETUP_MODE"] = "clear"
+        token, reason, shown, _ = self.capture()
+        self.assertEqual(token, self.token, reason)
         no_secret_part(self, self.token, shown)
 
     def test_failed_sign_in_returns_no_token(self):

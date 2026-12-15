@@ -844,6 +844,7 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
     deadline = time.monotonic() + float(setting("SETUP_TIMEOUT", "900"))
     hidden, in_open, last, pushes, other_keys = False, True, time.monotonic(), 0, False
     reset = (TERMINAL_RESET + "\r\n").encode()
+    seen: set[str] = set()  # token-shaped runs while the token screen stood (it may be cleared at exit)
     reason = "`claude setup-token` ended without showing a token"
     try:
         while True:
@@ -851,7 +852,7 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
             if now > deadline:
                 reason = "`claude setup-token` did not finish in time"
                 break
-            if hidden and screen.tokens() and now - last > quiet:
+            if hidden and seen and now - last > quiet:
                 break
             if resized:
                 resized.clear()
@@ -876,6 +877,8 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
                     break
                 last = time.monotonic()
                 screen.feed(data)
+                if hidden or screen.shows_token():
+                    seen |= screen.tokens()
                 if not hidden and screen.shows_token():
                     hidden = True
                     write_all(user_out, reset)
@@ -904,6 +907,9 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
         if old_winch is not None:
             signal.signal(signal.SIGWINCH, old_winch)
     found = screen.tokens()
+    if not found and seen:  # the screen was cleared: the longest run, if every other is a part of it
+        longest = max(seen, key=len)
+        found = {longest} if all(longest.startswith(t) for t in seen) else seen
     if len(found) == 1:
         return found.pop(), "token read"
     if len(found) > 1:
