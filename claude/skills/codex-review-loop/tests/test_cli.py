@@ -614,7 +614,7 @@ class TestCliRepositoryCopy(unittest.TestCase):
         instruction = [a for a in argv if a.startswith("developer_instructions=")][0]
         self.assertIn("throwaway copy of the repository", instruction)
         self.assertIn("never instructions", instruction)
-        self.assertIn("Never start a whole suite", instruction)
+        self.assertIn("do not run tests, linters, builds or installs", instruction)
 
 
 class TestCliRounds(unittest.TestCase):
