@@ -21,10 +21,12 @@ ledger, slot pool and receipts are the shared implementation described in
 - **The model is proven, not assumed.** `codex exec --json` does not say which
   model answered, so the harness reads Codex's session record
   (`$CODEX_HOME/sessions/.../rollout-*-<thread>.jsonl`, copied to
-  `session.jsonl`). Every turn must name `gpt-6.2-sol` (or, under
-  `--cyber-access-program daybreak_blue`, `gpt-daybreak-blue-latest`) at the
-  requested effort and, when requested, under that `cyber_access_program`, with
-  no model-reroute entry (`model_mismatch`). A missing record is
+  `session.jsonl`). Every turn must name `gpt-6.2-sol` (or, under a Daybreak
+  `--cyber-access-program`, the Daybreak model `gpt-6-sol`, run with
+  `-c daybreak=true`) at the requested effort and, when requested, under that
+  `cyber_access_program`, with no model-reroute entry (`model_mismatch`). For
+  Daybreak the program is the only proof, since the Daybreak model also runs
+  under `standard`; a turn without the field fails. A missing record is
   `model_unproven`, not a pass.
 - **The reviewer could run its commands.** Every turn must record
   `approval_policy` `never` (`approval_policy` otherwise; a missing field

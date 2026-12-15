@@ -272,7 +272,7 @@ class TestModelFloor(unittest.TestCase):
 
     def test_newer_and_unnumbered_ids_are_not_below_the_floor(self):
         for current in ("openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.2-astra",
-                        "gpt-7", "openai-codex/gpt-daybreak-blue-latest"):
+                        "gpt-7", "openai-codex/codex-auto-review"):
             self.assertFalse(model.below_floor(current), current)
 
     def test_a_pi_that_lists_only_older_sol_models_is_unavailable(self):

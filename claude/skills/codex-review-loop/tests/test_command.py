@@ -22,9 +22,26 @@ PRE_62 = ("gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol",  # model-floor: allow
 class TestModelFloor(unittest.TestCase):
     def test_every_pinned_model_meets_the_floor(self):
         self.assertEqual(command.MIN_GPT_VERSION, (6, 2))
-        for model in command.REVIEW_MODELS:
-            self.assertFalse(command.below_floor(model), model)
+        self.assertFalse(command.below_floor(command.REVIEW_MODEL))
         self.assertEqual(command.gpt_version(command.REVIEW_MODEL), (6, 2))
+        # The Daybreak model is the one exception, and only under its program.
+        for program, model in command.PROGRAM_MODELS.items():
+            self.assertEqual(model, command.DAYBREAK_MODEL)
+            command.check_floor(model, program)
+            for other in (None, "standard"):
+                with self.assertRaisesRegex(ValueError, "older than GPT-6.2"):
+                    command.check_floor(model, other)
+        self.assertEqual(command.REVIEW_MODELS,
+                         (command.REVIEW_MODEL, command.DAYBREAK_MODEL))
+
+    def test_the_floor_exception_names_no_other_model(self):
+        for old in PRE_62:
+            if old == command.DAYBREAK_MODEL:
+                continue
+            for program in command.ACCESS_PROGRAMS:
+                with self.subTest(model=old, program=program), \
+                        self.assertRaisesRegex(ValueError, "older than GPT-6.2"):
+                    command.check_floor(old, program)
 
     def test_older_generations_are_below_the_floor(self):
         for old in PRE_62:
@@ -34,12 +51,12 @@ class TestModelFloor(unittest.TestCase):
 
     def test_current_and_unnumbered_ids_are_not(self):
         for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.10-sol", "gpt-7",
-                      "gpt-daybreak-blue-latest", "codex-auto-review"):
+                      "codex-auto-review"):
             self.assertFalse(command.below_floor(model), model)
             command.check_floor(model)
         self.assertEqual(command.gpt_version("gpt-6.2-astra"), (6, 2))
         self.assertEqual(command.gpt_version("gpt-6-sol"), (6, 0))  # model-floor: allow
-        self.assertIsNone(command.gpt_version("gpt-daybreak-blue-latest"))
+        self.assertIsNone(command.gpt_version("codex-auto-review"))
 
 
 class TestCommand(unittest.TestCase):
@@ -199,18 +216,25 @@ class TestCommand(unittest.TestCase):
         kw = dict(codex_bin="codex", review_root=self.root, copy=self.copy,
                   schema_path="s.json", last_message_path="m.json",
                   instruction="x")
-        cmd = command.codex_cmd(access_program="daybreak_blue", **kw)
-        self.assertEqual(cmd[cmd.index("--cyber-access-program") + 1],
-                         "daybreak_blue")
-        self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-daybreak-blue-latest")
-        self.assertEqual(cmd[-1], "-")
-        cmd = command.codex_cmd(access_program="standard", **kw)
-        self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-6.2-sol")
+        for program in ("daybreak_blue", "daybreak_red"):
+            cmd = command.codex_cmd(access_program=program, **kw)
+            self.assertEqual(cmd[cmd.index("--cyber-access-program") + 1],
+                             program)
+            self.assertEqual(cmd[cmd.index("-m") + 1], command.DAYBREAK_MODEL)
+            self.assertIn("daybreak=true", cmd)
+            self.assertEqual(cmd[cmd.index("daybreak=true") - 1], "-c")
+            self.assertEqual(cmd[-1], "-")
+        for program in (None, "standard"):
+            cmd = command.codex_cmd(access_program=program, **kw)
+            self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-6.2-sol")
+            self.assertFalse(any("daybreak" in a for a in cmd), cmd)
         with self.assertRaises(ValueError):
             command.codex_cmd(access_program="daybreak_blue",
                               model="gpt-6.2-sol", **kw)
-        with self.assertRaises(ValueError):
-            command.codex_cmd(model="gpt-daybreak-blue-latest", **kw)
+        for program in (None, "standard"):
+            with self.subTest(program=program), self.assertRaises(ValueError):
+                command.codex_cmd(model=command.DAYBREAK_MODEL,
+                                  access_program=program, **kw)
         with self.assertRaises(ValueError):
             command.codex_cmd(access_program="daybreak", **kw)
 
@@ -218,9 +242,9 @@ class TestCommand(unittest.TestCase):
         self.assertEqual(command.model_for(None), "gpt-6.2-sol")
         self.assertEqual(command.model_for("standard"), "gpt-6.2-sol")
         self.assertEqual(command.model_for("daybreak_blue"),
-                         "gpt-daybreak-blue-latest")
+                         command.DAYBREAK_MODEL)
         self.assertEqual(command.model_for("daybreak_red"),
-                         "gpt-daybreak-red-latest")
+                         command.DAYBREAK_MODEL)
 
     def test_no_model_below_gpt_6_2_ever_builds_a_command(self):
         kw = dict(codex_bin="codex", review_root=self.root, copy=self.copy,

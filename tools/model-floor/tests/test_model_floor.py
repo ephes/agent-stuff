@@ -29,7 +29,7 @@ class TestIds(unittest.TestCase):
 
     def test_current_and_unnumbered_ids_are_not(self):
         for text in ("gpt-6.2-sol", "gpt-6.2-astra", "GPT-6.2 Sol", "gpt-6.10-sol",
-                     "gpt-7-sol", "gpt-9000-turbo", "gpt-daybreak-blue-latest",
+                     "gpt-7-sol", "gpt-9000-turbo", "gpt-reserve",
                      "codex-auto-review", "chatgpt-6", "my_gpt-5", "gpt-6.2.1"):
             with self.subTest(text=text):
                 self.assertEqual(model_floor.old_ids(text), [])
@@ -38,7 +38,23 @@ class TestIds(unittest.TestCase):
         self.assertTrue(model_floor.below_floor("openai-codex/gpt-6.1-sol"))
         self.assertTrue(model_floor.below_floor("gpt-6-sol"))
         self.assertFalse(model_floor.below_floor("openai-codex/gpt-6.2-sol"))
-        self.assertFalse(model_floor.below_floor("gpt-daybreak-blue-latest"))
+        self.assertFalse(model_floor.below_floor("gpt-reserve"))
+        # The Daybreak exception is a scan rule, not a version rule.
+        self.assertTrue(model_floor.below_floor("gpt-6-sol"))
+
+    def test_the_daybreak_model_passes_only_on_a_daybreak_line(self):
+        for text, ids in (
+            ("Daybreak runs `gpt-6-sol` with -c daybreak=true", []),
+            ("DAYBREAK_MODEL = \"gpt-6-sol\"", []),
+            ("--cyber-access-program daybreak_blue -m openai/GPT-6-SOL", []),
+            ("review on gpt-6-sol at high", ["gpt-6"]),
+            ("GPT-6 Sol under Daybreak", ["GPT-6"]),
+            ("Daybreak: gpt-6-sol-mini, gpt-6-sol.1, gpt-6-astra, gpt-6.1-sol",
+             ["gpt-6", "gpt-6", "gpt-6", "gpt-6.1"]),
+            ("Daybreak gpt-6-sol and gpt-6-luna", ["gpt-6"]),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(model_floor.old_ids(text), ids)
 
     def test_orders_oversized_version_components(self):
         for version, expected in (

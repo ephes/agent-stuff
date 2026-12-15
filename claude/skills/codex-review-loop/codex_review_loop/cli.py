@@ -101,7 +101,8 @@ def _positive_float(value):
 
 
 def _model(value):
-    if command_mod.below_floor(value):
+    if (command_mod.below_floor(value)
+            and value not in command_mod.PROGRAM_MODELS.values()):
         floor = ".".join(map(str, command_mod.MIN_GPT_VERSION))
         raise argparse.ArgumentTypeError(
             f"{value} is older than GPT-{floor}; only "
@@ -125,10 +126,13 @@ def _resolve_model(args, parser):
             parser.error(
                 f"--cyber-access-program {args.cyber_access_program} runs only "
                 f"{required}, not {args.model}")
-        parser.error(
-            f"--model {args.model} needs --cyber-access-program "
-            + next(p for p, m in command_mod.PROGRAM_MODELS.items()
-                   if m == args.model))
+        program = next(p for p, m in command_mod.PROGRAM_MODELS.items()
+                       if m == args.model)
+        floor = ".".join(map(str, command_mod.MIN_GPT_VERSION))
+        older = (f" is older than GPT-{floor} and"
+                 if command_mod.below_floor(args.model) else "")
+        parser.error(f"--model {args.model}{older} needs "
+                     f"--cyber-access-program {program}")
     return required
 
 
@@ -153,7 +157,8 @@ def _build_parser():
     p.add_argument("--model", type=_model, default=None,
                    help=f"review model: {command_mod.REVIEW_MODEL} (default), "
                         "or the Daybreak model its --cyber-access-program "
-                        "requires (derived when omitted)")
+                        "requires (derived when omitted; it also sets "
+                        f"-c {command_mod.DAYBREAK_CONFIG})")
     p.add_argument("--cyber-access-program", choices=command_mod.ACCESS_PROGRAMS,
                    help="pass `--cyber-access-program` to Codex and prove it "
                         "from the session record. daybreak_blue/daybreak_red "

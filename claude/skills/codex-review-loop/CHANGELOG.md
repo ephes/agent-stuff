@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Daybreak without the model aliases: OpenAI turns off `gpt-daybreak-blue-latest` and
+  `gpt-daybreak-red-latest` on 2026-12-18 and asks headless runs for a concrete Daybreak-capable
+  model with `-c daybreak=true`. Checked live on 2026-12-15 (Codex 0.177.4): the catalogue marks
+  `gpt-6.2-sol` and every newer model unavailable for Daybreak (`gpt-6.2-sol` with
+  `-c daybreak=true` fails), `gpt-6-sol` with it records `cyber_access_program` `daybreak_blue`,
+  and the same model under `daybreak_red` is refused. Both Daybreak programs now run `gpt-6-sol`
+  with `-c daybreak=true` plus their `--cyber-access-program`; it is the one exception to the
+  GPT-6.2 floor (`check_floor(model, access_program)`), refused without a Daybreak program by the
+  CLI, the command builder and `audit.judge`. Because the Daybreak model also runs under
+  `standard`, the proof is the `cyber_access_program` of every turn, which the audit already
+  pinned (a missing field fails). The fake reviewer records `daybreak_blue` for
+  `-c daybreak=true` without the flag, as Codex does.
 - Codex 0.176.0 (atlas, sr-integrate49, 2026-12-11): every command the reviewer ran was
   rejected with "approval request failed", and three rounds ended as ISSUES "review blocked"
   instead of a review. From 0.176.0 the global `codex -a never exec` no longer reaches `exec`,

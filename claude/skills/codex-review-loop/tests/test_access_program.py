@@ -4,9 +4,10 @@ import json
 import os
 import unittest
 
+from codex_review_loop.command import DAYBREAK_MODEL
 from tests.helpers import RepoFixture
 
-BLUE_MODEL = "gpt-daybreak-blue-latest"
+BLUE_MODEL = DAYBREAK_MODEL
 
 
 class TestAccessProgram(unittest.TestCase):
@@ -28,6 +29,7 @@ class TestAccessProgram(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         argv = self.argv()
         self.assertNotIn("--cyber-access-program", argv)
+        self.assertNotIn("daybreak=true", argv)
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-sol")
         self.assertIsNone(result["access_program"])
         self.assertEqual(result["model"], "gpt-6.2-sol")
@@ -43,6 +45,7 @@ class TestAccessProgram(unittest.TestCase):
         self.assertEqual(argv[argv.index("--cyber-access-program") + 1],
                          "daybreak_blue")
         self.assertEqual(argv[argv.index("-m") + 1], BLUE_MODEL)
+        self.assertEqual(argv[argv.index("daybreak=true") - 1], "-c")
         self.assertIn('model_reasoning_effort="high"', argv)
         self.assertEqual(result["state"], "CLEAN")
         self.assertEqual(result["model"], BLUE_MODEL)
@@ -67,6 +70,7 @@ class TestAccessProgram(unittest.TestCase):
         argv = self.argv()
         self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-sol")
         self.assertEqual(argv[argv.index("--cyber-access-program") + 1], "standard")
+        self.assertNotIn("daybreak=true", argv)
         self.assertEqual(result["access_program"], "standard")
 
     def test_a_daybreak_program_with_sol_is_refused_before_anything_runs(self):
@@ -78,9 +82,21 @@ class TestAccessProgram(unittest.TestCase):
         self.assertIn(f"runs only {BLUE_MODEL}", result["error"])
         self.assertNotRun()
 
+    def test_daybreak_red_runs_the_same_model_and_proves_red(self):
+        # No model serves Daybreak Red for the owner's account, so a real
+        # run ends PROVIDER_ERROR; the command and the proof stay exact.
+        proc, result, _ = self.fx.run("clean", "--cyber-access-program",
+                                      "daybreak_red", "--model", BLUE_MODEL)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        argv = self.argv()
+        self.assertEqual(argv[argv.index("-m") + 1], BLUE_MODEL)
+        self.assertEqual(argv[argv.index("--cyber-access-program") + 1],
+                         "daybreak_red")
+        self.assertIn("daybreak=true", argv)
+        self.assertEqual(result["observed_access_programs"], ["daybreak_red"])
+
     def test_a_daybreak_model_without_its_program_is_refused(self):
-        for extra in ([], ["--cyber-access-program", "standard"],
-                      ["--cyber-access-program", "daybreak_red"]):
+        for extra in ([], ["--cyber-access-program", "standard"]):
             with self.subTest(extra=extra):
                 proc, result, _ = self.fx.run("clean", "--model", BLUE_MODEL, *extra)
                 self.assertEqual(proc.returncode, 2)
@@ -111,6 +127,12 @@ class TestAccessProgram(unittest.TestCase):
         self.assertIn("access program standard, not daybreak_blue", result["error"])
         self.assertIsNone(result["baseline_commit"])
 
+    def test_the_daybreak_model_named_without_a_program_is_floor_checked(self):
+        proc, result, _ = self.fx.run("clean", "--model", BLUE_MODEL)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("--cyber-access-program daybreak_blue", result["error"])
+        self.assertNotRun()
+
     def test_the_cyber_filter_is_its_own_failure_with_a_hint(self):
         proc, result, _ = self.fx.run("cyber_policy", "--slice-id", "s1",
                                       "--record-baseline")
@@ -118,6 +140,7 @@ class TestAccessProgram(unittest.TestCase):
         self.assertEqual((result["state"], result["failure_kind"]),
                          ("PROVIDER_ERROR", "cyber_policy"))
         self.assertIn("--cyber-access-program daybreak_blue", result["error"])
+        self.assertIn(f"runs {BLUE_MODEL} with -c daybreak=true", result["error"])
         self.assertIn("flagged for possible cybersecurity risk", result["error"])
         self.assertIn("cyber_policy", proc.stderr)
         self.assertIsNone(result["baseline_commit"])

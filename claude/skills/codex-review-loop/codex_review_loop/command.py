@@ -55,10 +55,11 @@ the installed Codex (0.158.0) rather than assumed:
   `.codex/config.toml` - its MCP servers, hooks and exec policies - which is
   repository data under review, never configuration for the reviewer.
 - `--cyber-access-program` is passed only when the caller asked for one. It is
-  a per-turn `codex exec` flag (Codex 0.163.0), not a `-c` key. The Daybreak
-  programs are served by their own models: `gpt-6.2-sol` with
-  `daybreak_blue` is refused (403 "Daybreak isn't available for this model"),
-  so a Daybreak program always runs with its matching model and nothing else.
+  a per-turn `codex exec` flag (Codex 0.163.0), not a `-c` key. A Daybreak
+  program also sets `-c daybreak=true` and runs on the one Daybreak-capable
+  model in `PROGRAM_MODELS`: `gpt-6.2-sol` cannot serve Daybreak ("Daybreak
+  is unavailable for model gpt-6.2-sol"), so a Daybreak program always runs
+  with its model and nothing else.
 """
 import json
 import os
@@ -88,21 +89,35 @@ APPROVAL_POLICY = "never"
 #: The values of `codex exec --cyber-access-program`. Without the flag the
 #: server applies its default, which the session record reports as "standard".
 ACCESS_PROGRAMS = ("standard", "daybreak_blue", "daybreak_red")
-#: The one model each Daybreak program runs on. Checked live on 2026-10-22:
-#: `gpt-daybreak-blue-latest` answers with `daybreak_blue`; the account's
-#: catalogue lists no Daybreak Red model, and `gpt-daybreak-red-latest` is
-#: refused for a ChatGPT-account login.
+#: The Daybreak model and the setting that turns Daybreak on. OpenAI retires
+#: the Daybreak model aliases on 2026-12-18 and asks headless runs for a
+#: concrete Daybreak-capable model id together with `-c daybreak=true`.
+#: Checked live on 2026-12-15 (Codex 0.177.4, the owner's account): the
+#: catalogue marks every newer model, `gpt-6.2-sol` included,
+#: "unavailable_for_model" for Daybreak, and `gpt-6.2-sol` with
+#: `-c daybreak=true` fails; the newest Daybreak-capable id is the one below,
+#: whose session record then names it with `cyber_access_program`
+#: "daybreak_blue". The same model runs under "standard" without Daybreak, so
+#: the model no longer proves the program: `audit.judge` pins the program on
+#: every turn of a Daybreak run. It is older than the GPT-6.2 floor and runs
+#: only under a Daybreak program (owner brief 2026-12-15: the newest
+#: Daybreak-capable model when 6.2 has none; see `check_floor`).
+DAYBREAK_MODEL = "gpt-6-sol"
+DAYBREAK_CONFIG = "daybreak=true"
+#: The one model each Daybreak program runs on. No model serves Daybreak Red
+#: for this account: the Daybreak model under `daybreak_red` is refused
+#: ("The selected model requires a different Daybreak access program").
 PROGRAM_MODELS = {
-    "daybreak_blue": "gpt-daybreak-blue-latest",
-    "daybreak_red": "gpt-daybreak-red-latest",
+    "daybreak_blue": DAYBREAK_MODEL,
+    "daybreak_red": DAYBREAK_MODEL,
 }
 #: Every model the harness can run, each only under its own access program.
-REVIEW_MODELS = (REVIEW_MODEL,) + tuple(PROGRAM_MODELS.values())
+REVIEW_MODELS = tuple(dict.fromkeys((REVIEW_MODEL, *PROGRAM_MODELS.values())))
 
 
 def gpt_version(model):
     """`(major, minor)` of a numbered GPT id such as `gpt-6.2-sol`, else
-    None (Daybreak and other unnumbered ids carry no generation)."""
+    None (unnumbered ids such as `codex-auto-review` carry no generation)."""
     m = _GPT_VERSION_RE.match(str(model))
     if m is None:
         return None
@@ -115,9 +130,17 @@ def below_floor(model):
     return version is not None and version < MIN_GPT_VERSION
 
 
-def check_floor(model):
-    """Raise ValueError for a model below the GPT-6.2 floor."""
-    if below_floor(model):
+def floor_exempt(model, access_program):
+    """True only for the Daybreak model under a Daybreak program: the one
+    exception to the GPT-6.2 floor, because no newer model serves Daybreak."""
+    return (access_program in PROGRAM_MODELS
+            and PROGRAM_MODELS[access_program] == model)
+
+
+def check_floor(model, access_program=None):
+    """Raise ValueError for a model below the GPT-6.2 floor, unless it is
+    the Daybreak model running under its Daybreak program."""
+    if below_floor(model) and not floor_exempt(model, access_program):
         floor = ".".join(map(str, MIN_GPT_VERSION))
         raise ValueError(f"model {model!r} is older than GPT-{floor}; no "
                          f"review runs on a model below {floor}")
@@ -130,7 +153,7 @@ def model_for(access_program):
         raise ValueError(f"access program {access_program!r} is not one of "
                          f"{ACCESS_PROGRAMS}")
     model = PROGRAM_MODELS.get(access_program, REVIEW_MODEL)
-    check_floor(model)
+    check_floor(model, access_program)
     return model
 
 #: Features the reviewer must not have. Each one either reaches beyond the
@@ -344,7 +367,7 @@ def codex_cmd(*, codex_bin, review_root, copy, schema_path, last_message_path,
     required = model_for(access_program)
     if model is None:
         model = required
-    check_floor(model)
+    check_floor(model, access_program)
     if model != required:
         raise ValueError(f"model {model!r} cannot run under access program "
                          f"{access_program!r}; it requires {required!r}")
@@ -380,6 +403,8 @@ def codex_cmd(*, codex_bin, review_root, copy, schema_path, last_message_path,
         "-c", "include_collaboration_mode_instructions=false",
         "-c", f"developer_instructions={toml_string(instruction)}",
     ]
+    if access_program in PROGRAM_MODELS:
+        cmd += ["-c", DAYBREAK_CONFIG]
     if access_program is not None:
         cmd += ["--cyber-access-program", access_program]
     for feature in DISABLED_FEATURES:

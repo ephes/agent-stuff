@@ -8,7 +8,9 @@ with the model and effort for every turn, and every tool call the model made.
 So the verdict is only accepted after that record has been read and it shows:
 
 - at least one turn, and every turn on the pinned model and effort - and,
-  when the caller asked for a cyber access program, under that program;
+  when the caller asked for a cyber access program, under that program (for
+  Daybreak the program is the only proof: the Daybreak model also runs
+  without it);
 - every turn under the approval policy `never`: under any other policy
   `codex exec` rejects each command the reviewer runs ("approval request
   failed"), and a verdict written without reading the change is no review;
@@ -24,7 +26,7 @@ import json
 import os
 from dataclasses import dataclass, field
 
-from .command import APPROVAL_POLICY, below_floor
+from .command import APPROVAL_POLICY, below_floor, floor_exempt
 
 #: Tools the reviewer may call. `exec` is the code-mode host through which
 #: gpt-6.2-sol runs sandboxed shell commands; the others are the plain shell tool
@@ -215,6 +217,9 @@ def judge(audit, *, model, effort, access_program=None):
     flag the server picks it, and the harness pins the model instead."""
     if audit.error:
         return audit.error
+    if below_floor(model) and not floor_exempt(model, access_program):
+        return (f"{model} is below the GPT-6.2 floor and runs only under its "
+                f"Daybreak program, not {access_program}")
     if not audit.models:
         return "session record holds no turn, so nothing proves the model"
     wrong_models = sorted({str(m) for m in audit.models if m != model})

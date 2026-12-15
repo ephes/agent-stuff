@@ -109,9 +109,14 @@ def main():
             effort = json.loads(sys.argv[i + 1].split("=", 1)[1])
 
     # Like Codex, the record names the model asked for with `-m` and the access
-    # program asked for, or the server default "standard" without the flag.
+    # program asked for; without the flag `-c daybreak=true` records
+    # "daybreak_blue" (Codex 0.177.4), anything else the server default
+    # "standard".
     model = arg_after("-m") or MODEL
-    program = arg_after("--cyber-access-program") or "standard"
+    daybreak = any(a == "-c" and b == "daybreak=true"
+                   for a, b in zip(sys.argv, sys.argv[1:]))
+    program = (arg_after("--cyber-access-program")
+               or ("daybreak_blue" if daybreak else "standard"))
     # Like Codex 0.176.0: only an `approval_policy` override reaches `exec`;
     # a global `-a never` before `exec` does not. Without one the session runs
     # `on-request`, or `untrusted` for a project declared untrusted.

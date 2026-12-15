@@ -1,6 +1,6 @@
 ---
 name: codex-review-loop
-description: "Use when a change needs a fresh-context review by GPT-6.2 Sol before committing — runs `gpt-6.2-sol` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue model with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds). Triggers: \"have sol review this\", \"gpt-6.2-sol review\", \"codex review before commit\", \"run the codex review loop\"."
+description: "Use when a change needs a fresh-context review by GPT-6.2 Sol before committing — runs `gpt-6.2-sol` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue program with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds). Triggers: \"have sol review this\", \"gpt-6.2-sol review\", \"codex review before commit\", \"run the codex review loop\"."
 ---
 
 # Codex Review Loop
@@ -148,7 +148,7 @@ threshold.
 ## Model, effort and proof
 
 - `gpt-6.2-sol` only; `--model` accepts nothing else except the Daybreak model
-  of an explicit `--cyber-access-program`. Effort `high` by default, `--effort
+  (Daybreak: `gpt-6-sol`) of an explicit Daybreak `--cyber-access-program`. Effort `high` by default, `--effort
   medium` only when the user asked; nothing higher is offered (none is proven
   for `gpt-6.2-sol` in the session record), and effort escalation raises the
   implementer, not this reviewer.
@@ -202,14 +202,20 @@ Only when the user or coordinator explicitly asks for a dedicated security
 review of security-critical code (authentication, sandboxing, cryptography,
 permission boundaries, exploit-relevant parsing), add
 `--cyber-access-program daybreak_blue` and use a separate `--slice-id
-"<slice>-security"`. The program decides the model: `daybreak_blue` runs
-`gpt-daybreak-blue-latest` (an explicit `--model gpt-daybreak-blue-latest` is
-the same run) at the same `--effort`; `gpt-6.2-sol` under a Daybreak program or
-a Daybreak model without one is refused before Codex starts. The session record
-must show every turn on that model, effort and program, else
-`model_mismatch`. `standard` keeps `gpt-6.2-sol` and proves the program; without
-the flag the server's default program is recorded, not judged. `daybreak_red`
-(`gpt-daybreak-red-latest`) expect `PROVIDER_ERROR`. Daybreak is never a
+"<slice>-security"`. The program decides the model: OpenAI retired the
+Daybreak model aliases on 2026-12-18 and `gpt-6.2-sol` cannot serve Daybreak,
+so Daybreak runs `gpt-6-sol` with `-c daybreak=true` (an explicit
+`--model gpt-6-sol` under a Daybreak program is the same run) at the same
+`--effort`. It is the one exception to the GPT-6.2 floor and runs only under a
+Daybreak program: `gpt-6.2-sol` under a Daybreak program, or the Daybreak
+model without one, is refused before Codex starts. The Daybreak model also
+runs without Daybreak, so the program is the proof: the session record must
+show every turn on that model, effort and `cyber_access_program`, else
+`model_mismatch`. `standard` keeps `gpt-6.2-sol` and proves the program;
+without the flag the server's default program is recorded, not judged.
+`daybreak_red` runs the same model and command, but no model serves Daybreak
+Red for this account: expect `PROVIDER_ERROR` ("requires a different Daybreak
+access program"). Daybreak is never a
 default, never for ordinary reviews, and never a fallback when `gpt-6.2-sol`
 is unavailable. On a `cyber_policy` refusal, rerun with `daybreak_blue` only
 when the review is an explicitly requested security review; otherwise, and on

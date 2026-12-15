@@ -37,8 +37,8 @@ behind these rules are in agent-stuff
   is blocked. Never ask Pi to run a Claude/Anthropic, local (Qwen, Ollama, LM
   Studio), OpenRouter or other model; no automatic model, provider or transport
   fallback.
-- Daybreak (`gpt-daybreak-blue-latest`, `codex-review-loop
-  --cyber-access-program daybreak_blue`) only for a security review of
+- Daybreak (`codex-review-loop --cyber-access-program daybreak_blue`, which
+  runs Daybreak on `gpt-6-sol` with `-c daybreak=true`) only for a security review of
   security-critical code that the user or coordinator explicitly requested.
   Never a default, never for an ordinary slice, and never a fallback when
   `gpt-6.2-sol` is unavailable or a normal review hits the cyber filter
@@ -89,7 +89,11 @@ first review verdict) and stay cheap where the work is mechanical.
   and `codex-effort: high` supply settings omitted by the app. Astra never reviews.
 - OpenAI model floor (owner 2026-11-18): no OpenAI model older than GPT-6.2 in
   any role. The harnesses refuse such ids before anything runs;
-  `tools/model-floor` reports any left in active configuration.
+  `tools/model-floor` reports any left in active configuration. The one
+  exception is the Daybreak model of `codex-review-loop` (Daybreak:
+  `gpt-6-sol` with `-c daybreak=true`, only under a Daybreak
+  `--cyber-access-program`; owner brief 2026-12-15), because no model from
+  6.2 up serves Daybreak.
 - Effort is a separate axis that follows the model generation, not the price:
   `gpt-6.2-sol` reviews at `high` (`medium` only on request) and implements at
   `medium`; Opus 5.5 reviews at `medium`, `high` only on request. Do not raise

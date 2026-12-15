@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Admit the Daybreak model `gpt-6-sol` on a line that names Daybreak (owner brief
+  2026-12-15: OpenAI retired the Daybreak aliases and no model from 6.2 up serves Daybreak). The
+  same id elsewhere, and every other old id on such a line, is still reported. Unnumbered examples
+  no longer name the retired Daybreak alias.
 - Retry a changed or short read once on the opened file and exit 2 if the
   retry also changes or ends early. Atomic saves can leave a complete opened
   version available to the scan.

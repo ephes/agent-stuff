@@ -1,7 +1,7 @@
 """Find OpenAI model ids below the GPT-6.2 floor in active configuration.
 
 Owner rule (2026-11-18): no OpenAI model older than 6.2 is used anywhere in
-the agent tooling. This scanner reports every numbered GPT id older than
+the agent tooling, except the Daybreak model below (2026-12-15). This scanner reports every numbered GPT id older than
 `MIN_GPT_VERSION` (`gpt-6.1-sol`, `GPT-6 Sol`, `gpt-5.6-terra`, `gpt-4o`, ...)  # model-floor: allow
 in the files it is given, except where history is the point:
 
@@ -10,14 +10,17 @@ in the files it is given, except where history is the point:
   glob listed in a `.model-floor-allow` file at the scanned root;
 - a line that carries the marker `model-floor: allow` (a test fixture that
   proves an old id is refused);
-- a file whose first five lines carry `model-floor: allow-file`.
+- a file whose first five lines carry `model-floor: allow-file`;
+- the Daybreak model (`DAYBREAK_MODELS`) on a line that also names Daybreak:
+  OpenAI serves Daybreak on no model from 6.2 up, so the owner admitted the
+  newest Daybreak-capable id for Daybreak runs only (2026-12-15).
 
 At the top of a git checkout only tracked and new, not ignored files are
 scanned (`git ls-files --cached --others --exclude-standard`); elsewhere the
 whole tree is walked.
 
-Unnumbered ids (`gpt-daybreak-blue-latest`, `codex-auto-review`) carry no
-generation and are not reported. Exit 0 when clean, 1 with one line per
+Unnumbered ids (`gpt-reserve`, `codex-auto-review`) carry no generation and
+are not reported. Exit 0 when clean, 1 with one line per
 finding, 2 on a usage error or incomplete scan.
 """
 import argparse
@@ -52,6 +55,15 @@ UNRESOLVED_LINK_ERRNOS = {errno.ELOOP, errno.ENOENT, errno.ENOTDIR}
 # version, an optional ".minor", and no further digit or dot-digit after it.
 _ID_RE = re.compile(r"(?i)(?<![A-Za-z0-9_])gpt-(\d+)(?:\.(\d+))?(?![\d]|\.\d)")
 
+#: Ids below the floor that Daybreak runs may use: exactly these spellings
+#: (any case), never another member of their family, and only on a line that
+#: names Daybreak, so the same id elsewhere is still reported.
+DAYBREAK_MODELS = ("gpt-6-sol",)
+_DAYBREAK_ID_RE = re.compile(
+    r"(?i)(?:" + "|".join(re.escape(m) for m in DAYBREAK_MODELS)
+    + r")(?![A-Za-z0-9_]|[-.][A-Za-z0-9])")
+_DAYBREAK_RE = re.compile(r"(?i)daybreak")
+
 
 def _component_key(digits):
     """Order decimal components by significant length, then by digit value."""
@@ -75,10 +87,13 @@ def below_floor(model_id):
 
 
 def old_ids(line):
-    """Every id in `line` that is below the floor, in order."""
+    """Every id in `line` that is below the floor, in order, except the
+    Daybreak model on a line that names Daybreak."""
+    daybreak = _DAYBREAK_RE.search(line) is not None
     found = []
     for m in _ID_RE.finditer(line):
-        if _match_below_floor(m):
+        if _match_below_floor(m) and not (
+                daybreak and _DAYBREAK_ID_RE.match(line, m.start())):
             found.append(m.group(0))
     return found
 

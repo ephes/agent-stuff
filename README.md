@@ -264,10 +264,15 @@ For a work-app run, verify the admitted model and effort in the start log.
 See the [launch reference](tools/agent-run/README.md#launch-as-katharinarunsh-and-codexrunsh-did).
 The worker launcher also accepts `gpt-6.2-astra`. All review paths refuse Astra.
 `codex-review-loop` and `pi-review-loop` refuse every id below 6.2 before
-anything runs. [`tools/model-floor`](tools/model-floor/README.md)
-fails when such an id appears outside history (`CHANGELOG*`, `docs/archive/`,
+anything runs, with one exception: OpenAI retired the Daybreak model aliases
+on 2026-12-18 and serves Daybreak on no model from 6.2 up, so an explicitly
+requested Daybreak security review runs Daybreak on `gpt-6-sol` with
+`-c daybreak=true`, only under `--cyber-access-program daybreak_blue` or
+`daybreak_red` (owner brief 2026-12-15). [`tools/model-floor`](tools/model-floor/README.md)
+fails when an id below 6.2 appears outside history (`CHANGELOG*`, `docs/archive/`,
 `docs/plans/`, `docs/specs/`, `docs/review-cycle-log.md` and the globs in
-`.model-floor-allow`); its suite runs the check over this repository.
+`.model-floor-allow`) and admits the Daybreak model only on a line that names
+Daybreak; its suite runs the check over this repository.
 
 ## Workflow lessons
 

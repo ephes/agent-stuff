@@ -5,6 +5,12 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Daybreak reviews survive the end of the Daybreak model aliases (OpenAI, 2026-12-18):
+  `codex-review-loop --cyber-access-program daybreak_blue` now runs `gpt-6-sol` with
+  `-c daybreak=true`, the newest Daybreak-capable model on the owner's account (`gpt-6.2-sol` has
+  no Daybreak). It is the only exception to the GPT-6.2 floor, valid only under a Daybreak program;
+  `model-floor-check` accepts that id only on a line naming Daybreak. Docs in `claude/README.md`
+  and `cross-agent-review-cycle`; details in the harness and model-floor changelogs.
 - `gpt-6.3-astra` at high is the preferred per-run opt-in for hard Codex implementation work
   (owner 2026-12-14). The coordination skills and launcher docs show how to select it in a
   work-app run or with brief headers. Regression tests cover worker selection and rejection of

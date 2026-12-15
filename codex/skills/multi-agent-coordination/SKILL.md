@@ -106,7 +106,8 @@ instead of this section.
 - **Split work** roughly evenly between the Claude and Codex subscriptions.
   Codex workers run `gpt-6.2-sol` at `medium`; their review is the relay above.
 - **OpenAI model floor** (owner 2026-11-18): nothing below GPT-6.2 in any
-  role (`cross-agent-review-cycle`, **Models and effort**). `gpt-6.3-astra`
+  role except the Daybreak model of an explicitly requested Daybreak security
+  review (`cross-agent-review-cycle`, **Models and effort**). `gpt-6.3-astra`
   at `high` is the preferred recorded opt-in for hard problems. Request it with
   `work run create … --model gpt-6.3-astra --effort high` and verify the app's
   admitted model and effort in the runner's start log. Astra never reviews.

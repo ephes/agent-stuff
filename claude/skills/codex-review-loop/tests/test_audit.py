@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from codex_review_loop import audit
+from codex_review_loop.command import DAYBREAK_MODEL
 
 
 def record(path, *entries):
@@ -84,15 +85,15 @@ class TestAudit(unittest.TestCase):
 
     def test_access_program_is_judged_only_when_asked_for(self):
         blue = {"type": "turn_context", "payload": {
-            "model": "gpt-daybreak-blue-latest", "effort": "high",
+            "model": DAYBREAK_MODEL, "effort": "high",
             "cyber_access_program": "daybreak_blue", "approval_policy": "never"}}
         record(self.path, blue, blue)
         result = audit.audit_session(self.path)
         self.assertEqual(result.access_programs, ["daybreak_blue"] * 2)
-        self.assertIsNone(audit.judge(result, model="gpt-daybreak-blue-latest",
+        self.assertIsNone(audit.judge(result, model=DAYBREAK_MODEL,
                                       effort="high",
                                       access_program="daybreak_blue"))
-        reason = audit.judge(result, model="gpt-daybreak-blue-latest",
+        reason = audit.judge(result, model=DAYBREAK_MODEL,
                              effort="high", access_program="daybreak_red")
         self.assertIn("not daybreak_red", reason)
         # A record without the field cannot prove a requested program.
@@ -101,6 +102,31 @@ class TestAudit(unittest.TestCase):
                                           effort="high",
                                           access_program="standard"))
         self.assertIsNone(audit.judge(result, model="gpt-6.2-sol", effort="high"))
+
+    def test_the_daybreak_model_proves_nothing_without_its_program(self):
+        # The Daybreak model also runs under "standard"; only the program in
+        # every turn proves Daybreak, and the model is judged under no other.
+        standard = {"type": "turn_context", "payload": {
+            "model": DAYBREAK_MODEL, "effort": "high",
+            "cyber_access_program": "standard", "approval_policy": "never"}}
+        blue = dict(standard, payload=dict(standard["payload"],
+                                           cyber_access_program="daybreak_blue"))
+        missing = dict(standard, payload={k: v for k, v in standard["payload"].items()
+                                          if k != "cyber_access_program"})
+        for turns in ((standard,), (blue, standard), (missing,)):
+            with self.subTest(turns=len(turns)):
+                record(self.path, *turns)
+                result = audit.audit_session(self.path)
+                reason = audit.judge(result, model=DAYBREAK_MODEL, effort="high",
+                                     access_program="daybreak_blue")
+                self.assertIn("not daybreak_blue", reason)
+        record(self.path, blue)
+        result = audit.audit_session(self.path)
+        for program in (None, "standard"):
+            with self.subTest(program=program):
+                reason = audit.judge(result, model=DAYBREAK_MODEL, effort="high",
+                                     access_program=program)
+                self.assertIn("below the GPT-6.2 floor", reason)
 
     def test_error_info_of_a_failed_turn_is_recorded(self):
         result, _ = self.judged(TURN, {"type": "event_msg", "payload": {

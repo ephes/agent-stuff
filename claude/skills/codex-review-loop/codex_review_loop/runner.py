@@ -12,6 +12,7 @@ import time
 import traceback
 
 from . import audit as audit_mod
+from .command import DAYBREAK_CONFIG, PROGRAM_MODELS
 from .env import codex_env, codex_home
 from .monitor import Monitor
 from .result import ReviewResult
@@ -41,7 +42,7 @@ def _is_cyber_refusal(messages, error_infos):
 
 
 def cyber_policy_hint(access_program):
-    if access_program in ("daybreak_blue", "daybreak_red"):
+    if access_program in PROGRAM_MODELS:
         return (f"the provider's cyber filter refused this review even under "
                 f"--cyber-access-program {access_program}; some requests stay "
                 "limited under Daybreak. Stop and report the blocked review; "
@@ -49,8 +50,9 @@ def cyber_policy_hint(access_program):
     return ("the provider's cyber filter refused this review. Only for an "
             "explicitly requested security review of security-critical code, "
             "rerun with --cyber-access-program daybreak_blue (which runs "
-            "gpt-daybreak-blue-latest); otherwise stop and report the blocked "
-            "review. Never substitute another reviewer.")
+            f"{PROGRAM_MODELS['daybreak_blue']} with -c {DAYBREAK_CONFIG}); "
+            "otherwise stop and report the blocked review. Never substitute "
+            "another reviewer.")
 
 
 def _now():

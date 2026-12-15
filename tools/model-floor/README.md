@@ -4,7 +4,7 @@
 
 Reports OpenAI model ids below GPT-6.2 in active configuration. Owner rule
 (2026-11-18): no OpenAI model older than 6.2 is used anywhere in the agent
-tooling. Python 3 stdlib only.
+tooling, except the Daybreak model (see **What counts**). Python 3 stdlib only.
 
 ```sh
 tools/model-floor/bin/model-floor-check .                     # this repository
@@ -25,8 +25,15 @@ Error diagnostics limit the displayed path to 512 characters.
 Every numbered GPT id older than 6.2, case-insensitive, with or without a
 provider prefix: `gpt-6.1-sol`, `gpt-6-astra`, `GPT-6 Sol`, `openai/gpt-5.6`,
 `gpt-4o-mini-transcribe`. Ids at or above the floor (`gpt-6.2-sol`,
-`gpt-6.2-astra`, `gpt-7`) and unnumbered ids (`gpt-daybreak-blue-latest`,
+`gpt-6.2-astra`, `gpt-7`) and unnumbered ids (`gpt-reserve`,
 `codex-auto-review`) are not reported.
+
+One id below the floor is admitted for Daybreak only (owner 2026-12-15):
+OpenAI retired the Daybreak model aliases on 2026-12-18, no model from 6.2 up
+serves Daybreak, and `codex-review-loop` runs Daybreak on `gpt-6-sol` with
+`-c daybreak=true`. That exact id (`DAYBREAK_MODELS`, any case) is not
+reported on a line that also names Daybreak; elsewhere, and every other old
+id on such a line (`gpt-6-astra`, `gpt-6-sol-mini`, `GPT-6 Sol`), still is.
 
 Major and minor components are compared numerically, including long digit
 sequences, leading zeros, and Unicode decimal digits.
