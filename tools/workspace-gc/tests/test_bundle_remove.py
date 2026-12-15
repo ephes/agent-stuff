@@ -225,6 +225,26 @@ class TestBundleRemove(GitFixture):
         os.symlink(moved, b.path)
         self.assertIn("was replaced", b.still_safe())
 
+    def test_unreadable_directory_above_the_archive_does_not_block(self):
+        wt = self.worktree(self.main, "ws-item", "item")
+        self.commit(wt, msg="unpushed")
+        above = os.path.join(self.tmp, "above")
+        os.makedirs(os.path.join(above, "archive"))
+        os.chmod(above, 0o111)
+        self.addCleanup(os.chmod, above, 0o755)
+        code, out = self.cli("remove", "--apply", "--bundle", "--archive-dir",
+                             os.path.join(above, "archive"), wt)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(wt))
+
+    def test_bundle_overwritten_in_place_is_not_safe(self):
+        wt = self.worktree(self.main, "ws-item", "item")
+        head = self.commit(wt, msg="unpushed")
+        b = archive.write(wt, self.ws, "worktree", head, self.archive)
+        with open(b.path, "ab") as fh:
+            fh.write(b"x")
+        self.assertIn("was replaced", b.still_safe())
+
 
 class TestLooseRootFiles(GitFixture):
     def test_loose_files_in_a_root_are_never_touched(self):

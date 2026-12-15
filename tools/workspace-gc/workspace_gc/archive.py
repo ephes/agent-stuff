@@ -42,7 +42,7 @@ class BundleError(Exception):
 class Bundle:
     path: str
     refs: dict[str, str] = field(default_factory=dict)   # "HEAD" and full ref names -> object
-    identity: tuple[int, int] = (0, 0)
+    identity: tuple[int, ...] = ()   # device, inode, size, mtime of the verified file
     forbidden: list[str] = field(default_factory=list)
 
     def still_safe(self) -> str:
@@ -50,7 +50,7 @@ class Bundle:
         still lies outside the checkout and the roots; else why not."""
         try:
             st = os.lstat(self.path)
-            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != self.identity:
+            if not stat.S_ISREG(st.st_mode) or _identity(st) != self.identity:
                 return f"bundle {self.path} was replaced"
             check_destination(os.path.dirname(self.path), self.forbidden)
         except (OSError, BundleError) as exc:
@@ -60,6 +60,10 @@ class Bundle:
     @property
     def head(self) -> str:
         return self.refs.get("HEAD", "")
+
+
+def _identity(st: os.stat_result) -> tuple[int, ...]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def default_root() -> str:
@@ -175,16 +179,29 @@ def check_destination(dest_dir: str, forbidden: list[str]) -> None:
             raise BundleError(f"archive directory {dest_dir} lies inside {bad}")
 
 
-def _sync_ancestors(final: str) -> None:
-    """fsync the bundle's directory and every directory above it, so no new
-    entry on the way (also one left by an earlier, failed write) can be lost
-    in a crash."""
-    d = os.path.dirname(os.path.abspath(final))
-    while True:
-        _fsync(d)
-        if os.path.dirname(d) == d:
-            return
-        d = os.path.dirname(d)
+def _sync_ancestors(final: str, archive_root: str) -> None:
+    """fsync the bundle's directory and every directory above it, along the
+    path as given and as resolved, so no new entry on the way (also one left
+    by an earlier, failed write) can be lost in a crash. Up to the archive
+    root a failed sync fails the write; above it (directories that existed
+    long before, possibly not readable) it is best effort."""
+    root_ids = _identities(archive_root)
+    for start in (os.path.dirname(os.path.abspath(final)),
+                  os.path.dirname(os.path.realpath(final))):
+        d, required = start, True
+        while True:
+            required_here = required
+            try:
+                st = os.stat(d)
+                if (st.st_dev, st.st_ino) in root_ids:
+                    required = False   # the archive root itself is still required
+                _fsync(d)
+            except OSError:
+                if required_here:
+                    raise
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
 
 
 def _fsync(path: str) -> None:
@@ -228,8 +245,7 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
         git.out(["bundle", "create", "-q", tmp, *revs], path, timeout=BUNDLE_TIMEOUT)
         verify(tmp, refs, object_format)
         _fsync(tmp)
-        st = os.lstat(tmp)
-        identity = (st.st_dev, st.st_ino)   # os.link keeps it; checked before deletion
+        identity = _identity(os.lstat(tmp))   # os.link keeps it; checked before deletion
         final = ""
         for n in range(1, MAX_SUFFIX + 1):
             candidate = base + (".bundle" if n == 1 else f".{n}.bundle")
@@ -258,9 +274,13 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
             fh.writelines(f"{name} {obj}\n" for name, obj in refs.items())
             fh.flush()
             os.fsync(fh.fileno())
-        _sync_ancestors(final)
     except OSError as exc:
         raise BundleError(f"bundle written to {final}, but not its ref list: {exc}") from exc
+    try:
+        _sync_ancestors(final, archive_root)
+    except OSError as exc:
+        raise BundleError(f"bundle written to {final}, but its directories not synced: "
+                          f"{exc}") from exc
     bundle = Bundle(final, refs, identity, forbidden)
     unsafe = bundle.still_safe()
     if unsafe:
