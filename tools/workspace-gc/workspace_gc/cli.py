@@ -1,7 +1,9 @@
 """workspace-gc - inventory agent checkouts and remove the safe ones.
 
   workspace-gc [scan] [--json] [--apply]   inventory the roots (dry run unless --apply)
-  workspace-gc remove [--apply] PATH       guarded removal of one checkout
+  workspace-gc remove [--apply] [--bundle] PATH
+                                           guarded removal of one checkout (--bundle: class B
+                                           after a verified local bundle, see archive.py)
   workspace-gc report --out-dir DIR [--apply]
                                            the same run as scan, written to
                                            DIR/latest.{txt,json} (the scheduled job
@@ -20,6 +22,7 @@ import tempfile
 from contextlib import suppress
 from dataclasses import dataclass
 
+from . import archive
 from . import budget
 from . import empties
 from . import husks
@@ -161,6 +164,13 @@ def parser() -> argparse.ArgumentParser:
     _idle(rm, 0)
     rm.add_argument("path")
     rm.add_argument("--apply", action="store_true", help="actually remove it")
+    rm.add_argument("--bundle", action="store_true",
+                    help="class B: first write HEAD (a clone: every branch and tag) to a verified "
+                         "local bundle in ARCHIVE_DIR/<YYYYMMDD>/bundles/, then remove; never "
+                         "pushes anything")
+    rm.add_argument("--archive-dir", metavar="DIR",
+                    help="archive root for --bundle (default $WORKSPACE_GC_ARCHIVE_DIR, else "
+                         "~/workspaces-archive)")
     rp = sub.add_parser("report", help="like scan, but written to files (the scheduled job)")
     _common(rp)
     _idle(rp, DEFAULT_MIN_IDLE)
@@ -483,14 +493,26 @@ def cmd_remove(a, sig, out) -> int:
         return 1
     co = inv.checkouts[0]
     desc = f"{rep.short(co.path)} [{co.kind}, class {co.cls}: {inv_mod.CLASS_NAMES[co.cls]}]"
-    if co.cls != "A":
+    bundle_to = None
+    if co.cls == "B" and a.bundle:
+        bundle_to = os.path.realpath(os.path.expanduser(a.archive_dir or archive.default_root()))
+        if any(bundle_to == r or bundle_to.startswith(r + os.sep) for r in roots):
+            out.write(f"REFUSED {desc}: archive directory {rep.short(bundle_to)} is inside a root\n")
+            return 1
+    if co.cls != "A" and bundle_to is None:
         out.write(f"REFUSED {desc}\n" + "".join(f"  - {rep.escape(r)}\n" for r in co.reasons))
         for i, line in enumerate(co.unpushed_commits):
             hint = co.unpushed_hints[i] if i < len(co.unpushed_hints) else ""
             out.write(f"    - {rep.escape(line)}" + (f" [{rep.escape(hint)}]" if hint else "") + "\n")
+        if co.cls == "B":
+            out.write("  (to keep these commits in a local bundle and remove the checkout: "
+                      "remove --bundle; never push them as archive branches)\n")
         return 1
     if not a.apply:
         verb = "git worktree remove" if co.kind == "worktree" else "guarded delete"
+        if bundle_to:
+            dest = os.path.join(archive.bundle_dir(bundle_to), os.path.relpath(co.path, co.root))
+            verb = f"a bundle to {rep.short(dest)}.bundle, then {verb}"
         out.write(f"WOULD remove {desc} via {verb}; re-run with --apply\n")
         return 0
     blockers = inv.signals.apply_blockers()
@@ -501,7 +523,7 @@ def cmd_remove(a, sig, out) -> int:
         out.write(rep.escape(rm_mod.remove_checkout(
             co, roots, _main_roots(a), inv.keep_patterns, _regenerable(a), fetch=not a.no_fetch,
             signals=inv.signals, step_timeout=a.step_timeout,
-            run_deadline=_clock(a).deadline)) + "\n")
+            run_deadline=_clock(a).deadline, bundle_to=bundle_to)) + "\n")
     except rm_mod.Refused as exc:
         out.write(f"REFUSED {desc}: {rep.escape(exc)}\n")
         return 1

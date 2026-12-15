@@ -16,7 +16,7 @@
 - No log or journal purges.
 - Root shells may be fish: wrap commands in `bash -c`.
 - Ledger: `export WORK_AGENT=claude-katharina-worker`. Add one note per bundle on your item, and keep stages honest (verify before recording).
-- Cleanup: remove merged worktrees with `~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply <path>`.
+- Cleanup: remove merged worktrees with `~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply <path>`. A checkout with commits on no remote (class B) that is to go anyway: `workspace-gc remove --apply --bundle <path>` (a verified bundle in `~/workspaces-archive/<YYYYMMDD>/bundles/`). Never push such commits to GitHub as archive or backup branches (owner 2026-12-15: 592 `wsarchive/` branches set off failing CI). Loose files directly in `~/workspaces` (such as `common-template-brief.md`) stay where they are: no cleanup moves or archives them.
 - Work in the FOREGROUND. Never end your turn while tests, reviews, deploys or copies are running. Stop when done, at the first anomaly in a live step, or after about 10 hours (the `Clock:` line at the end of your brief gives your start time; `date -u` gives the current one).
 - Final message: a short report in German, because the owner reads it. Cover:
   - the SHAs;

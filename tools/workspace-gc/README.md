@@ -18,6 +18,7 @@ stops with an error before inspecting anything.
 ~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc --apply    # remove class A and empty workspace directories, prune stale worktree entries
 ~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove <path>           # what would happen to one checkout
 ~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply <path>   # guarded removal of one checkout
+~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply --bundle <path>   # class B: local bundle first, then remove
 ~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc report --out-dir DIR [--work-item SLUG]           # dry run, written to DIR
 ~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc report --apply --out-dir DIR [--work-item SLUG]   # the scheduled job
 ```
@@ -149,7 +150,7 @@ evaluates the same rules again right before removing.
 | Class | Meaning | Examples |
 |---|---|---|
 | A | removable | clean, nothing unique, every commit on the network remote, idle; a branch whose work is merged (below); a closed or merged legacy Codex job clone (below) |
-| B | removable after push | like A, but some commits are on no network branch or tag; they are listed |
+| B | removable after bundle | like A, but some commits are on no network branch or tag; they are listed. Only `remove --apply --bundle` removes it (see [Class B: local bundles](#class-b-local-bundles-never-archive-branches)) |
 | C | needs owner | dirty, stash, device backups, non-regenerable ignored files, hidden index flags, submodules, grafts, read-only or unreadable parts, no or unreachable network remote, containment unknown, keep-listed, not inspectable |
 | D | keep | in use, referenced by an active work item, work item list incomplete or unreadable, recently active (default 48h, `--min-idle-hours`), owns linked worktrees, objects borrowed by another repository, main checkout |
 
@@ -250,6 +251,64 @@ list read and a pane read: there is deliberately no stale refresh cache. Older
 work servers may require one detail read per item. Dry runs use one snapshot.
 Direct remove_checkout callers must supply Signals with work configuration to
 include work-claim protection; the CLI always does so.
+
+## Class B: local bundles, never archive branches
+
+A class B checkout is removed only one at a time, with
+
+```sh
+cd ~ && ~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply --bundle <path>
+```
+
+It runs the local re-checks of a class A removal first (clean, no hidden
+state, nothing undeletable, HEAD unchanged), then writes what the removal
+would lose to a full git bundle in the local archive:
+
+- path: `~/workspaces-archive/<YYYYMMDD>/bundles/<path below the root>.bundle`
+  (`--archive-dir DIR` or `$WORKSPACE_GC_ARCHIVE_DIR` replace
+  `~/workspaces-archive`; a directory inside a root is refused), with a
+  `.refs.txt` next to it (`<ref> <sha>` per line, the checkout path in the
+  first line). An existing bundle is never overwritten; another bundle of the
+  same path on the same day is `.2.bundle`, `.3.bundle`, ...;
+- content: HEAD, and for a clone every local branch and tag; for a linked
+  worktree its checked-out branch (the owning repository keeps its other
+  branches). The bundle has no prerequisites, so it restores without the
+  network remote;
+- verified before it is moved into place: `git bundle verify` in a fresh
+  empty repository, a fetch of every bundled ref there (every object is read
+  and connected), and the bundled refs equal the checkout's.
+
+Then the usual re-checks of a removal run (network remote, in-use sources,
+ownership, refs unchanged), except that commits on no network branch or tag
+no longer refuse it as long as the checkout's refs are exactly the bundled
+ones. If a re-check refuses, the checkout stays and the bundle stays too (the
+message names it). Without `--bundle` a class B checkout is refused as
+before; the dry run (`remove --bundle <path>`) names the bundle path and
+writes nothing. The scheduled job never bundles: class B stays until an agent
+or the owner decides it can go.
+
+Nothing is pushed. Never make a checkout removable by pushing its commits to
+the project's remote as archive or backup branches: the cleanup run of
+2026-12-15 pushed 592 `wsarchive/20261215/...` branches to 19 GitHub
+repositories, which set off failing CI runs; they were moved into bundles
+(`~/workspaces-archive/20261215/bundles/`) and deleted on GitHub. Pushing a
+branch that is real work in progress to its normal branch name is still
+fine.
+
+Restore one ref:
+
+```sh
+git fetch ~/workspaces-archive/<YYYYMMDD>/bundles/<ws>/<repo>.bundle 'refs/heads/<branch>:refs/heads/<branch>'
+```
+
+## Loose files in the roots
+
+Files directly in a root (for example `~/workspaces/common-template-brief.md`,
+the coordinator's brief template) are not workspaces: no rule here looks at
+them, no run removes, moves or archives them, and `--apply` leaves them alone
+whatever their age. A cleanup of `~/workspaces` by hand leaves them in place
+too (the 2026-12-15 cleanup had moved the brief template into the archive; it
+is back).
 
 ## Empty workspace directories
 

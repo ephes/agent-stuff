@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Class B without pushing: `remove --apply --bundle <path>` writes HEAD (a
+  clone: every branch and tag) to a verified, self-contained bundle in
+  `~/workspaces-archive/<YYYYMMDD>/bundles/<path>.bundle` with a `.refs.txt`
+  (`--archive-dir`, `$WORKSPACE_GC_ARCHIVE_DIR`), then removes the checkout
+  while its refs are still exactly the bundled ones. Nothing is pushed, an
+  existing bundle is never overwritten, and a refused removal keeps the
+  bundle. Class B is now called "removable after bundle" in the report, the
+  summary line and the work item; the README says never to push archive
+  branches (the 2026-12-15 cleanup pushed 592 of them and set off failing CI).
+- Loose files directly in a root (such as `~/workspaces/common-template-brief.md`)
+  are documented and tested as never touched by any run.
+
 - Merged content: a checkout whose commits on no remote branch or tag are all
   on HEAD, and whose changed files (every path HEAD changed since the merge
   base) are byte-identical, with the same mode, on the remote's default branch

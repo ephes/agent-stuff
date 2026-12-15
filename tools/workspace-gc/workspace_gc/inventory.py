@@ -3,7 +3,7 @@
 Classes:
   A  removable                - clean, nothing unique, every commit on a
                                 network remote, not in use
-  B  removable after push     - like A, but commits exist only locally
+  B  removable after bundle   - like A, but commits exist only locally
   C  needs owner              - dirty, stashes, unique ignored data, device
                                 backups, keep-listed, unverifiable remote,
                                 or not inspectable
@@ -95,7 +95,7 @@ CODEX_MIN_IDLE_HOURS = 6.0
 CODEX_CLOSEOUT = "## Runner closeout"
 SCOUT_RE = re.compile(r"ws-cx-scout([0-9]+)")
 DEFAULT_CODEX_DIR = os.path.join(HOME, "workspaces", "ws-work-planning", "coordination", "codex")
-CLASS_NAMES = {"A": "removable", "B": "removable after push",
+CLASS_NAMES = {"A": "removable", "B": "removable after bundle",
                "C": "needs owner", "D": "keep"}
 
 

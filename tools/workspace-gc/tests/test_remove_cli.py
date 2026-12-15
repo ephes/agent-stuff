@@ -297,7 +297,7 @@ class TestReport(GitFixture):
         upsert = self.calls[0]
         summary = [a for a in upsert if a.startswith("1 removable")]
         self.assertEqual(len(summary), 1, upsert)
-        self.assertRegex(summary[0], r"^1 removable \(\d+(K|M)\), 0 removable after push, "
+        self.assertRegex(summary[0], r"^1 removable \(\d+(K|M)\), 0 removable after bundle, "
                                      r"0 need you")
         self.assertEqual(upsert[upsert.index("--owner") + 1], "workspace-gc")
         self.assertIn("dry run, nothing removed", upsert[upsert.index("--notes") + 1])

@@ -1,4 +1,6 @@
-"""Guarded removal of class-A checkouts.
+"""Guarded removal of class-A checkouts, and of class-B checkouts whose
+unpushed commits were first written to a verified local bundle (`bundle_to`,
+see archive.py; never pushed anywhere).
 
 Nothing here deletes a checkout that the inventory did not classify A in the
 same run, and every removal re-checks the facts that make it safe right before
@@ -32,6 +34,7 @@ import os
 import shutil
 import stat
 
+from . import archive
 from . import budget
 from . import git
 from . import readonly
@@ -104,8 +107,8 @@ def _refs(path):
 
 def _recheck(co: Checkout, roots: list[str], main_roots: list[str],
              keep_patterns: list[str], regenerable: list[str], fetch: bool = True,
-             lending: LendingCache | None = None, run_deadline: float | None = None
-             ) -> str | None:
+             lending: LendingCache | None = None, run_deadline: float | None = None,
+             bundled: archive.Bundle | None = None) -> str | None:
     real = _recheck_local(co, roots, main_roots, keep_patterns, regenerable)
     refs = _refs(co.path) if co.kind == "clone" else None
     path = co.path
@@ -113,7 +116,7 @@ def _recheck(co: Checkout, roots: list[str], main_roots: list[str],
                       run_deadline=run_deadline)
     try:
         _recheck_remote(co, path, real, fresh, roots, main_roots, keep_patterns, regenerable,
-                        lending)
+                        lending, bundled)
     finally:
         fresh.close()
 
@@ -122,7 +125,8 @@ def _recheck(co: Checkout, roots: list[str], main_roots: list[str],
 
 def _recheck_remote(co: Checkout, path: str, real: str, fresh: Inspector, roots: list[str],
                     main_roots: list[str], keep_patterns: list[str],
-                    regenerable: list[str], lending: LendingCache | None = None) -> None:
+                    regenerable: list[str], lending: LendingCache | None = None,
+                    bundled: archive.Bundle | None = None) -> None:
     urls, alternates, _ = fresh.resolve_remotes(path)
     for u in co.network_remotes:
         if u not in urls:
@@ -167,6 +171,11 @@ def _recheck_remote(co: Checkout, path: str, real: str, fresh: Inspector, roots:
             raise Refused("no longer merged: "
                           + (blocker or "a file the local commits change differs on the "
                              "integration branch"))
+    elif count and bundled is not None:
+        # Commits on no remote are fine when every ref that holds them is in
+        # the verified bundle, unchanged.
+        if archive.local_refs(path, co.kind) != bundled.refs:
+            raise Refused("refs changed since they were bundled to " + bundled.path)
     elif count:
         why = f"{missing} remote tip(s) missing locally, containment unknown" if missing \
             else (errors[0] if errors else "")
@@ -254,8 +263,16 @@ def remove_checkout(co: Checkout, roots: list[str], main_roots: list[str],
                     keep_patterns: list[str], regenerable: list[str] | None = None,
                     fetch: bool = True, signals: sig_mod.Signals | None = None,
                     lending: LendingCache | None = None, step_timeout: float | None = None,
-                    run_deadline: float | None = None) -> str:
+                    run_deadline: float | None = None, bundle_to: str | None = None) -> str:
     """Remove one class-A checkout. Returns a one-line outcome; raises Refused.
+
+    With `bundle_to` (an archive root such as ~/workspaces-archive) a class-B
+    checkout is removed too: after the local re-checks its HEAD (and, for a
+    clone, every branch and tag) is written to a verified full bundle in
+    `<bundle_to>/<YYYYMMDD>/bundles/`, and the removal goes on only while the
+    checkout's refs are exactly the bundled ones. A bundle that was written
+    stays, also when a later re-check refuses the removal (the message names
+    it). Class A ignores `bundle_to`.
 
     All re-checks together are one step of at most `step_timeout` seconds,
     never past `run_deadline` (monotonic); running out of time refuses the
@@ -263,15 +280,28 @@ def remove_checkout(co: Checkout, roots: list[str], main_roots: list[str],
     stops it half-way. `lending` shares the borrowed-objects walk between the
     removals of one run (see LendingCache); without it every clone removal
     walks the roots itself."""
-    if co.cls != "A":
-        raise Refused(f"class {co.cls}, only class A is removed")
+    if co.cls != "A" and not (co.cls == "B" and bundle_to):
+        raise Refused(f"class {co.cls}, only class A is removed"
+                      + (" (class B with --bundle)" if co.cls == "B" else ""))
+    bundled = None
     try:
         initial = os.stat(co.path, follow_symlinks=False)
         expected = (initial.st_dev, initial.st_ino)
+        if co.cls == "B":
+            try:
+                with budget.step(step_timeout, run_deadline):
+                    _recheck_local(co, roots, main_roots, keep_patterns, regenerable or [])
+            except budget.StepTimeout as exc:
+                raise Refused(f"re-checks ran out of time ({exc})") from exc
+            try:
+                with budget.unbounded():
+                    bundled = archive.write(co.path, co.root, co.kind, co.head, bundle_to)
+            except archive.BundleError as exc:
+                raise Refused(f"bundle not written: {exc}") from exc
         try:
             with budget.step(step_timeout, run_deadline):
                 refs = _recheck(co, roots, main_roots, keep_patterns, regenerable or [], fetch,
-                                lending, run_deadline)
+                                lending, run_deadline, bundled)
                 live = sig_mod.refresh(signals or sig_mod.Signals())
                 blockers = live.apply_blockers()
                 if blockers:
@@ -291,13 +321,21 @@ def remove_checkout(co: Checkout, roots: list[str], main_roots: list[str],
                 if unlockable:
                     _unlock_worktree(co.path, expected)
                 git.out(["worktree", "remove", co.path], co.owner_repo)
-                return f"removed worktree {co.path} (git worktree remove)"
+                return f"removed worktree {co.path} (git worktree remove)" + _bundled_note(bundled)
             _delete_clone(co.path, expected, bool(unlockable))
-            return f"removed clone {co.path}"
+            return f"removed clone {co.path}" + _bundled_note(bundled)
+    except Refused as exc:
+        if bundled is not None:
+            raise Refused(f"{exc}; bundle kept at {bundled.path}") from exc
+        raise
     except GitError as exc:
-        raise Refused(str(exc)) from exc
+        raise Refused(str(exc) + _bundled_note(bundled, "; bundle kept at ")) from exc
     except OSError as exc:
-        raise Refused(f"delete failed: {exc}") from exc
+        raise Refused(f"delete failed: {exc}" + _bundled_note(bundled, "; bundle kept at ")) from exc
+
+
+def _bundled_note(bundled: archive.Bundle | None, prefix: str = "; bundled to ") -> str:
+    return f"{prefix}{bundled.path}" if bundled is not None else ""
 
 
 def prune(repo: str) -> list[str]:

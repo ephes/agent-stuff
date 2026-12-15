@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Cleanup rule (`coordination/rules/common.md`): a class B checkout that is to go is removed with
+  `workspace-gc remove --apply --bundle` (local bundle in `~/workspaces-archive`), never by pushing
+  its commits to GitHub as archive branches (owner 2026-12-15, after 592 `wsarchive/` branches set
+  off failing CI); loose files directly in `~/workspaces` stay. Details in the workspace-gc changelog.
 - Daybreak reviews survive the end of the Daybreak model aliases (OpenAI, 2026-12-18):
   `codex-review-loop --cyber-access-program daybreak_blue` now runs `gpt-6-sol` with
   `-c daybreak=true`, the newest Daybreak-capable model on the owner's account (`gpt-6.2-sol` has

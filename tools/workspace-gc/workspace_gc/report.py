@@ -92,7 +92,7 @@ def summary_line(inv: Inventory) -> str:
 def _summary_line(inv: Inventory) -> str:
     t = totals(inv)
     left = (f"{t['A']['count']} removable ({human_kb(t['A']['kb'])}), "
-            f"{t['B']['count']} removable after push, {t['C']['count']} need you")
+            f"{t['B']['count']} removable after bundle, {t['C']['count']} need you")
     tail = "; " + _top_level(inv)
     run = inv.run
     if run is None:
@@ -284,7 +284,9 @@ def to_text(inv: Inventory, generated_at: str | None = None) -> str:
       "directories without a checkout that are stale (whole, or just their caches) and "
       "side-session notes older than the notes age are ever removed, and only with --apply "
       "(the scheduled job runs `report --apply`) or `workspace-gc remove --apply <path>`. "
-      "B needs a push first; C and D are never touched.")
+      "B goes only with `workspace-gc remove --apply --bundle <path>` (a verified local "
+      "bundle in ~/workspaces-archive; never push archive branches); C and D are never "
+      "touched.")
     return "\n".join(out) + "\n"
 
 
