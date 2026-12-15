@@ -411,6 +411,13 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(screen.tokens(), set())
         self.assertTrue(screen.shows_token())
 
+    def test_token_drawn_and_cleared_within_one_read_is_kept(self):
+        token = "sk-ant-" + "oat01-" + "Q" * 60
+        screen = aa.Screen(200, 10)
+        screen.feed(("\x1b[2GLong-lived token created\r\n\x1b[2G" + token + "\x1b[2J\x1b[H").encode())
+        self.assertEqual(screen.tokens(), set())
+        self.assertEqual(screen.seen, {token})
+
     def test_escapes_and_erases(self):
         screen = aa.Screen(80, 5)
         screen.feed(b"\x1b]8;id=1;https://x.invalid\x07link\x1b]8;;\x07 \x1b[38;5;1mred\x1b[0m\x1b[?25l")
@@ -519,11 +526,12 @@ class CaptureTest(Base):
         self.assertIn("OAuth error", shown)
 
     def test_bad_timing_setting_starts_nothing(self):
-        os.environ["AGENT_AUTH_SETUP_TIMEOUT"] = "soon"
-        token, reason, _, _ = self.capture()
-        self.assertIsNone(token)
-        self.assertIn("seconds", reason)
-        self.assertFalse((self.tmp / "args").exists())
+        for value in ("soon", "nan", "inf", "-1"):
+            os.environ["AGENT_AUTH_SETUP_TIMEOUT"] = value
+            token, reason, _, _ = self.capture()
+            self.assertIsNone(token)
+            self.assertIn("seconds", reason)
+            self.assertFalse((self.tmp / "args").exists())
 
     def test_setup_without_a_terminal_is_refused(self):
         rc, _, err = self.run_cli("setup", "claude-main")
@@ -688,6 +696,30 @@ class SetupTest(HappyBase):
         self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "newer")
         self.assertEqual(remote.read_text(), later + "\n")
         self.assertNotIn("atlas vibe", found)  # the remote file was not taken: no vibe step there
+
+    def test_peer_holding_a_newer_token_keeps_its_daemons(self):
+        (self.hosts / "atlas.env").write_text("export AGENT_AUTH_HAPPY_DIR=" + os.environ["AGENT_AUTH_HAPPY_DIR"] + "\n")
+        self.setup()
+        local = self.home / ".config/claude-main/oauth-token"
+        remote = self.atlas / ".config/claude-main/oauth-token"
+        stamp = local.stat().st_mtime
+        later = TOKEN[:-3] + "zzz"
+        remote.write_text(later + "\n")
+        os.utime(remote, (stamp + 1, stamp + 1))
+        FakeHappy.calls = []
+        rc, out, _ = self.run_cli("sync", "--no-vibe")
+        self.assertEqual(rc, 0, out)
+        found = self.lines(out)
+        self.assertEqual(found[f"atlas {aa.getpass.getuser()}"], "newer")
+        self.assertNotIn("atlas happy", found)
+        self.assertEqual(len([c for c in FakeHappy.calls if c[0] == "PUT"]), 1)  # studio's only
+
+    def test_creation_time_is_kept_even_from_the_future(self):
+        rc, _, err = self.run_cli("receive", "claude-main", "--created", repr(time.time() + 3600),
+                                    stdin=TOKEN + "\n")
+        self.assertEqual(rc, 0, err)
+        self.assertGreater((self.home / ".config/claude-main/oauth-token").stat().st_mtime, time.time() + 3000)
+        self.assertEqual(self.run_cli("receive", "claude-main", "--created", "nan", stdin=TOKEN + "\n")[0], 2)
 
     def test_sync_does_not_hand_on_a_failing_token(self):
         self.setup()

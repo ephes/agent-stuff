@@ -19,9 +19,11 @@ Commands (none ever prints, logs or passes a token on a command line):
                        Happy daemon (claude-main) and the vibe Happy daemon (one sudo per host).
                        Ends with one line per place.
   sync [ACCOUNT ...] [--no-vibe]
-                       the same distribution from this host's token file, for places a `setup` could
-                       not reach (a host offline, a sudo skipped); places that already hold the token
-                       or a newer one are left alone.
+                       the same distribution from this host's (checked) token file, for places a
+                       `setup` could not reach (a host offline, a sudo skipped): token files that hold
+                       it are left alone, the Happy daemons get it again (vibe: root over ssh, or one
+                       sudo where root is not let in); a token created at the same time or later is
+                       never overwritten.
   store ACCOUNT        read a `claude setup-token` token from stdin (hidden prompt on a terminal),
                        check it with one tiny inference call, then write the file atomically
                        (mode 600). The file's modification time is the token's creation date.
@@ -44,11 +46,14 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import contextlib
 import datetime as dt
+import fcntl
 import getpass
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import select
@@ -411,8 +416,9 @@ def live_check(account: str, token: str) -> tuple[bool, str]:
     return False, f"inference check failed (exit {r.returncode}): {scrub(reason or '-')}"
 
 
-def write_private(path: Path, text: str) -> None:
-    """Atomic write of a mode-600 file; the directory is created with mode 700."""
+def write_private(path: Path, text: str, mtime: float | None = None) -> None:
+    """Atomic write of a mode-600 file (dated ``mtime`` before it appears); the directory is created
+    with mode 700."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".")
     try:
@@ -421,6 +427,8 @@ def write_private(path: Path, text: str) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
+        if mtime is not None:
+            os.utime(tmp, (mtime, mtime))
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -571,12 +579,12 @@ def cmd_happy_store(args) -> int:
     if row_["source"] != "token-file" or row_["status"] == CRIT:
         print(f"agent-auth: claude-main token file not usable: {row_['detail']}", file=sys.stderr)
         return 2
-    token = path.read_text().strip()
-    created = dt.datetime.fromtimestamp(path.stat().st_mtime).date()
+    with open(path) as fh:  # the token and its date from the same file
+        token, stamp = fh.read().strip(), os.fstat(fh.fileno()).st_mtime
     ok, detail = happy_put(args.provider, token)
     print(f"happy: {detail}")
     if ok and args.provider == "claude":
-        note_date(HAPPY_NOTE, created, fingerprint(token), ts=path.stat().st_mtime)
+        note_date(HAPPY_NOTE, day_of(stamp), fingerprint(token), ts=stamp)
     return 0 if ok else 1
 
 
@@ -584,6 +592,7 @@ def cmd_happy_store(args) -> int:
 
 
 ALARM_RE = re.compile(r"sk-ant|OAuth token \(|token created")
+TOKEN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
 class Screen:
@@ -602,6 +611,7 @@ class Screen:
         self.state, self.seq = "text", ""
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.alarm = False  # sticky: the token screen began, even if it was erased within one read
+        self.seen: set[str] = set()  # token-shaped runs on screen since the alarm, kept across erases
 
     def resize(self, cols: int, rows: int) -> None:
         self.cols, self.rows = max(cols, 2), max(rows, 2)
@@ -610,6 +620,11 @@ class Screen:
     def feed(self, data: bytes) -> None:
         for ch in self.decoder.decode(data):
             self._char(ch)
+        self._harvest()
+
+    def _harvest(self) -> None:
+        if self.alarm:
+            self.seen |= self.tokens()
 
     def text(self) -> list[str]:
         return ["".join(line).rstrip() for line in self.lines]
@@ -654,6 +669,8 @@ class Screen:
         if not self.alarm:
             window = "".join(line[max(0, self.x - 14):self.x + 15])
             self.alarm = ALARM_RE.search(window) is not None
+        elif ch not in TOKEN_CHARS and line[self.x - 1:self.x] and line[self.x - 1] in TOKEN_CHARS:
+            self._harvest()  # a cell after a token-shaped run is overwritten: keep the run as it stood
         self.x += width
 
     def _char(self, ch: str) -> None:
@@ -688,6 +705,7 @@ class Screen:
             elif ch == "M":
                 self.y = max(self.top, self.y - 1)
             elif ch == "c":
+                self._harvest()
                 self.lines, self.top, self.y, self.x = [[]], 0, 0, 0
         elif state == "esc1":
             self.state = "text"
@@ -713,6 +731,8 @@ class Screen:
     def _csi(self, params: str, final: str) -> None:
         if params[:1] in ("?", "<", ">", "="):  # modes, keyboard protocols, queries
             return
+        if final in "JKXPLM@":  # about to erase or move cells: keep what the token screen showed
+            self._harvest()
         nums = []
         for part in params.split(";") if params else []:
             nums.append(int(part) if part.isdigit() else 0)
@@ -824,7 +844,6 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
     """Run `claude setup-token` on a pty of its own, the user's terminal relayed to it, until the
     token screen begins; from then on nothing more reaches the user's terminal, and the token is
     read off the emulated screen. Returns (token or None, reason)."""
-    import fcntl
     import pty
     import termios
     import tty
@@ -832,8 +851,11 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
     try:
         quiet = float(setting("SETUP_QUIET", "2"))
         limit = float(setting("SETUP_TIMEOUT", "900"))
+        if not (0 < quiet <= 60 and 0 < limit <= 7200):  # also refuses nan and inf
+            raise ValueError
     except ValueError:
-        return None, "AGENT_AUTH_SETUP_QUIET and AGENT_AUTH_SETUP_TIMEOUT: seconds"
+        return None, ("AGENT_AUTH_SETUP_QUIET (0 to 60) and AGENT_AUTH_SETUP_TIMEOUT (0 to 7200): "
+                      "seconds")
     env = claude_env(account, None)
     env.setdefault("TERM", "xterm-256color")
     if not SIGN_IN[account][1]:
@@ -857,7 +879,6 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
     deadline = time.monotonic() + limit
     hidden, in_open, last, pushes, other_keys = False, True, time.monotonic(), 0, False
     reset = (TERMINAL_RESET + "\r\n").encode()
-    seen: set[str] = set()  # token-shaped runs while the token screen stood (it may be cleared at exit)
     reason = "`claude setup-token` ended without showing a token"
     try:
         if os.isatty(user_in):
@@ -872,7 +893,7 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
             if now > deadline:
                 reason = "`claude setup-token` did not finish in time"
                 break
-            if hidden and seen and now - last > quiet:
+            if hidden and screen.seen and now - last > quiet:
                 break
             if resized:
                 resized.clear()
@@ -897,9 +918,10 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
                     break
                 last = time.monotonic()
                 screen.feed(data)
-                if hidden or screen.shows_token() or b"sk-ant" in data:
-                    seen |= screen.tokens()
-                if not hidden and (screen.shows_token() or b"sk-ant" in data):
+                if b"sk-ant" in data:
+                    screen.alarm = True
+                    screen.seen |= screen.tokens()
+                if not hidden and screen.shows_token():
                     hidden = True
                     write_all(user_out, reset)
                 if not hidden:
@@ -927,9 +949,10 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
         if old_winch is not None:
             signal.signal(signal.SIGWINCH, old_winch)
     found = screen.tokens()
+    seen = screen.seen
     if not found and seen:  # the screen was cleared: the longest run, if every other is a part of it
         longest = max(seen, key=len)
-        found = {longest} if all(longest.startswith(t) for t in seen) else seen
+        found = {longest} if all(longest.startswith(t) for t in seen) else set(seen)
     if len(found) == 1:
         return found.pop(), "token read"
     if len(found) > 1:
@@ -977,13 +1000,29 @@ def put_token_file(account: str, token: str, created: float, force: bool) -> dic
     ok, why = live_check(account, token)
     if not ok:
         return place(host, user, "missing", why)
-    write_private(path, token + "\n")
-    os.utime(path, (created, created))
+    with token_lock(account):  # compared again and written as one step against other setups and syncs
+        held, held_created = token_from_file(account)
+        if not force and held is not None and held != token and held_created >= created:
+            return place(host, user, "newer", f"{path} holds a newer token; run `agent-auth sync` on {host}")
+        write_private(path, token + "\n", mtime=created)
     status = auth_status(account, token)
     if not (status and status.get("loggedIn") is True):
         return place(host, user, "missing", "stored, but `claude auth status` reports no login with it")
     expires = day_of(created) + dt.timedelta(days=token_days())
     return place(host, user, "ok", f"{path}, expires about {expires}")
+
+
+@contextlib.contextmanager
+def token_lock(account: str):
+    lock = home() / ACCOUNTS[account][0]
+    lock = lock.with_name(lock.name + ".lock")
+    lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def noted_newer(name: str, token: str, created: float) -> bool:
@@ -1134,11 +1173,16 @@ def cmd_receive(args) -> int:
     if not TOKEN_RE.fullmatch(token):
         print("agent-auth: receive: no token on stdin", file=sys.stderr)
         return 2
-    created = min(args.created, time.time())
+    created = args.created  # the same creation time on every host, whatever their clocks say
+    if not (math.isfinite(created) and 0 < created < 1e11):
+        print("agent-auth: receive: --created: seconds since 1970", file=sys.stderr)
+        return 2
     rows = [put_token_file(args.account, token, created, args.force)]
-    happy = put_happy(args.account, token, created, args.force) if rows[0]["status"] != "missing" else None
+    # The daemons follow the token file: none when it failed or holds a newer token.
+    taken = rows[0]["status"] in ("ok", "unchanged")
+    happy = put_happy(args.account, token, created, args.force) if taken else None
     rows += [happy] if happy else []
-    vibe = vibe_state(args.account, token, created, args.force) if rows[0]["status"] in ("ok", "unchanged") else "absent"
+    vibe = vibe_state(args.account, token, created, args.force) if taken else "absent"
     print(json.dumps({"rows": rows, "vibe": vibe, "home": str(home())}))
     return 0
 
@@ -1150,10 +1194,9 @@ def distribute(account: str, token: str, created: float, force: bool, vibe: bool
     """Every place of ``account``'s token; ``force`` (a new token) writes even where it seems current."""
     here = this_host()
     rows = [put_token_file(account, token, created, force)]
-    if rows[0]["status"] == "missing":
-        if force:  # the new token does not work here: it goes nowhere
-            return rows
-    else:
+    if rows[0]["status"] == "missing" and force:  # the new token does not work here: it goes nowhere
+        return rows
+    if rows[0]["status"] in ("ok", "unchanged"):  # the daemons follow the token file
         happy = put_happy(account, token, created, force)
         rows += [happy] if happy else []
     vibe_hosts = []
@@ -1257,7 +1300,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("account", choices=sorted(ACCOUNTS))
     p.add_argument("--paste", action="store_true", help="read the token from a hidden prompt instead")
     p.add_argument("--no-vibe", action="store_true", help="leave the vibe Happy daemons alone (no sudo)")
-    p = sub.add_parser("sync", help="this host's token file to the places that lack it")
+    p = sub.add_parser("sync", help="this host's token file to the other places again (newer tokens stay)")
     p.add_argument("accounts", nargs="*", metavar="ACCOUNT", help=" or ".join(sorted(ACCOUNTS)))
     p.add_argument("--no-vibe", action="store_true", help="leave the vibe Happy daemons alone (no sudo)")
     p = sub.add_parser("check", help="status and expiry of this host's agent logins")
