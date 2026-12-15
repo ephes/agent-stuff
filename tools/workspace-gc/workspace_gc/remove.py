@@ -319,8 +319,12 @@ def remove_checkout(co: Checkout, roots: list[str], main_roots: list[str],
                 unlockable: list[str] = []
                 _recheck_local(co, roots, main_roots, keep_patterns, regenerable or [],
                                unlockable)
-                if bundled is not None and archive.local_refs(co.path, co.kind) != bundled.refs:
-                    raise Refused("refs changed since they were bundled to " + bundled.path)
+                if bundled is not None:
+                    if archive.local_refs(co.path, co.kind) != bundled.refs:
+                        raise Refused("refs changed since they were bundled to " + bundled.path)
+                    unsafe = bundled.still_safe()
+                    if unsafe:
+                        raise Refused(unsafe)
         except budget.StepTimeout as exc:
             raise Refused(f"re-checks ran out of time ({exc})") from exc
         with budget.unbounded():

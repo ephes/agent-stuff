@@ -41,6 +41,20 @@ class BundleError(Exception):
 class Bundle:
     path: str
     refs: dict[str, str] = field(default_factory=dict)   # "HEAD" and full ref names -> object
+    identity: tuple[int, int] = (0, 0)
+    forbidden: list[str] = field(default_factory=list)
+
+    def still_safe(self) -> str:
+        """'' while the bundle is the file that was written and verified and
+        still lies outside the checkout and the roots; else why not."""
+        try:
+            st = os.stat(self.path)
+            if (st.st_dev, st.st_ino) != self.identity:
+                return f"bundle {self.path} was replaced"
+            check_destination(os.path.dirname(self.path), self.forbidden)
+        except (OSError, BundleError) as exc:
+            return f"bundle {self.path} no longer safe: {exc}"
+        return ""
 
     @property
     def head(self) -> str:
@@ -68,7 +82,8 @@ def local_refs(path: str, kind: str) -> dict[str, str]:
             if name and obj:
                 refs[name] = obj
     else:
-        branch = git.run(["symbolic-ref", "-q", "HEAD"], path, check=False).stdout.strip()
+        branch = git.run(["symbolic-ref", "-q", "HEAD"], path,
+                         check=False).stdout.removesuffix("\n")
         if branch.startswith("refs/heads/"):
             refs[branch] = head
     return refs
@@ -113,11 +128,49 @@ def verify(bundle: str, expected: dict[str, str], object_format: str = "sha1") -
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def _sync_dirs(final: str, archive_root: str) -> None:
-    """fsync every directory from the bundle's up to the archive root's
-    parent, so no newly created entry on the way can be lost in a crash."""
+def _existing_ancestor(path: str) -> str:
+    p = os.path.abspath(path)
+    while not os.path.lexists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    return p
+
+
+def _identities(path: str) -> set[tuple[int, int]]:
+    """(device, inode) of `path` resolved and of every directory above it."""
+    out = set()
+    p = os.path.realpath(path)
+    while True:
+        try:
+            st = os.stat(p)
+            out.add((st.st_dev, st.st_ino))
+        except OSError:
+            pass
+        if os.path.dirname(p) == p:
+            return out
+        p = os.path.dirname(p)
+
+
+def check_destination(dest_dir: str, forbidden: list[str]) -> None:
+    """Raise BundleError when `dest_dir` (or, while it does not exist yet, its
+    nearest existing ancestor) lies inside one of `forbidden`. Compared by
+    file system identity, so symlinks and case aliases on a case-insensitive
+    file system resolve to what they are."""
+    ids = _identities(_existing_ancestor(dest_dir))
+    for bad in forbidden:
+        try:
+            st = os.stat(bad)
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) in ids:
+            raise BundleError(f"archive directory {dest_dir} lies inside {bad}")
+
+
+def _sync_created(final: str, first_existing: str) -> None:
+    """fsync every directory from the bundle's up to the first one that
+    existed before this write, so no new entry on the way can be lost in a
+    crash."""
     d = os.path.dirname(final)
-    stop = os.path.dirname(os.path.abspath(archive_root))
+    stop = os.path.abspath(first_existing)
     while True:
         _fsync(d)
         if d == stop or os.path.dirname(d) == d:
@@ -150,15 +203,14 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
     if refs["HEAD"] != expected_head:
         raise BundleError("HEAD moved since the inventory")
     base = os.path.join(bundle_dir(archive_root, day), rel)
+    forbidden = [path] + list(forbidden or [])
+    check_destination(os.path.dirname(base), forbidden)
+    first_existing = _existing_ancestor(os.path.dirname(base))
     try:
         os.makedirs(os.path.dirname(base), exist_ok=True)
     except OSError as exc:
         raise BundleError(f"cannot create the archive directory: {exc}") from exc
-    dest = os.path.realpath(os.path.dirname(base))
-    for bad in [path] + list(forbidden or []):
-        bad = os.path.realpath(bad)
-        if dest == bad or dest.startswith(bad.rstrip(os.sep) + os.sep):
-            raise BundleError(f"archive directory {dest} resolves inside {bad}")
+    check_destination(os.path.dirname(base), forbidden)
     try:
         object_format = git.out(["rev-parse", "--show-object-format"], path).strip() or "sha1"
     except git.GitError as exc:
@@ -181,6 +233,7 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
             break
         if not final:
             raise BundleError(f"{MAX_SUFFIX} bundles of {rel} exist already")
+        check_destination(os.path.dirname(final), forbidden)
     except git.GitError as exc:
         raise BundleError(f"git bundle create failed: {exc}") from exc
     except OSError as exc:
@@ -197,7 +250,8 @@ def write(path: str, root: str, kind: str, expected_head: str, archive_root: str
             fh.writelines(f"{name} {obj}\n" for name, obj in refs.items())
             fh.flush()
             os.fsync(fh.fileno())
-        _sync_dirs(final, archive_root)
+        _sync_created(final, first_existing)
     except OSError as exc:
         raise BundleError(f"bundle written to {final}, but not its ref list: {exc}") from exc
-    return Bundle(final, refs)
+    st = os.stat(final)
+    return Bundle(final, refs, (st.st_dev, st.st_ino), forbidden)

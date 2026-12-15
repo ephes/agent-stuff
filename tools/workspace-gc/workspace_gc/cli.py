@@ -495,9 +495,12 @@ def cmd_remove(a, sig, out) -> int:
     desc = f"{rep.short(co.path)} [{co.kind}, class {co.cls}: {inv_mod.CLASS_NAMES[co.cls]}]"
     bundle_to = None
     if co.cls == "B" and a.bundle:
-        bundle_to = os.path.realpath(os.path.expanduser(a.archive_dir or archive.default_root()))
-        if any(bundle_to == r or bundle_to.startswith(r + os.sep) for r in roots):
-            out.write(f"REFUSED {desc}: archive directory {rep.short(bundle_to)} is inside a root\n")
+        bundle_to = os.path.abspath(os.path.expanduser(a.archive_dir or archive.default_root()))
+        try:
+            archive.check_destination(archive.bundle_dir(bundle_to),
+                                      [co.path] + roots + _main_roots(a))
+        except archive.BundleError as exc:
+            out.write(f"REFUSED {desc}: {rep.escape(exc)}\n")
             return 1
     if co.cls != "A" and bundle_to is None:
         out.write(f"REFUSED {desc}\n" + "".join(f"  - {rep.escape(r)}\n" for r in co.reasons))

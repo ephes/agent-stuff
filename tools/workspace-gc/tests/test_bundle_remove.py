@@ -92,7 +92,7 @@ class TestBundleRemove(GitFixture):
         code, out = self.cli("remove", "--apply", "--bundle", "--archive-dir",
                              os.path.join(self.ws, "archive"), wt)
         self.assertEqual(code, 1)
-        self.assertIn("inside a root", out)
+        self.assertIn("lies inside", out)
         self.assertTrue(os.path.isdir(wt))
 
     def test_refs_changed_after_bundle_refuses_and_keeps_bundle(self):
@@ -168,7 +168,7 @@ class TestBundleRemove(GitFixture):
         co = self.by_path(self.build())[cl]
         os.makedirs(self.archive)
         os.symlink(os.path.join(cl, ".git"), os.path.join(self.archive, self.day))
-        with self.assertRaisesRegex(rm_mod.Refused, "resolves inside"):
+        with self.assertRaisesRegex(rm_mod.Refused, "lies inside"):
             rm_mod.remove_checkout(co, [self.ws], [self.projects], [], bundle_to=self.archive)
         self.assertTrue(os.path.isdir(cl))
 
@@ -180,6 +180,28 @@ class TestBundleRemove(GitFixture):
         b = archive.write(repo, self.ws, "clone", head, self.archive)
         self.assertEqual(b.refs["refs/heads/a\u2028b"], head)
         self.assertEqual(len(head), 64)
+
+    def test_archive_in_a_main_root_or_case_alias_refused_in_dry_run_too(self):
+        wt = self.worktree(self.main, "ws-item", "item")
+        self.commit(wt, msg="unpushed")
+        inside = os.path.join(self.projects, "archive")
+        for args in (("remove",), ("remove", "--apply")):
+            code, out = self.cli(*args, "--bundle", "--archive-dir", inside, wt)
+            self.assertEqual(code, 1, out)
+            self.assertIn("lies inside", out)
+        self.assertFalse(os.path.exists(inside))
+        alias = os.path.join(os.path.dirname(self.ws), os.path.basename(self.ws).upper())
+        if os.path.exists(alias):   # a case-insensitive file system (macOS default)
+            code, out = self.cli("remove", "--apply", "--bundle", "--archive-dir",
+                                 os.path.join(alias, "ws-item", "proj", "x"), wt)
+            self.assertEqual(code, 1, out)
+            self.assertTrue(os.path.isdir(wt))
+
+    def test_worktree_branch_ending_in_a_line_separator(self):
+        wt = self.worktree(self.main, "ws-item", "item\u2028")
+        head = self.commit(wt, msg="unpushed")
+        b = archive.write(wt, self.ws, "worktree", head, self.archive)
+        self.assertEqual(b.refs, {"HEAD": head, "refs/heads/item\u2028": head})
 
 
 class TestLooseRootFiles(GitFixture):
