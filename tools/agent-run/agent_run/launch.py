@@ -297,14 +297,14 @@ def previous_note(previous):
 def brief_kind(run):
     """The ``brief-kind:`` header of the brief (report, code or deploy), None without one. Raises
     LaunchRefused for any other value: a typo must not leave a worker without its rules."""
-    for line in run.get("brief", "").splitlines()[:15]:
-        m = re.match(r"^brief-kind:(.*)$", line)
-        if m:
-            kind = m.group(1).strip()
-            if kind not in BRIEF_KINDS:
-                raise LaunchRefused(f"refused brief-kind {kind[:40]!r} (report, code or deploy)", 2)
-            return kind
-    return None
+    kinds = [m.group(1).strip() for m in (re.match(r"^brief-kind:(.*)$", line)
+                                          for line in run.get("brief", "").splitlines()[:15]) if m]
+    for kind in kinds:
+        if kind not in BRIEF_KINDS:
+            raise LaunchRefused(f"refused brief-kind {kind[:40]!r} (report, code or deploy)", 2)
+    if len(set(kinds)) > 1:
+        raise LaunchRefused(f"refused brief-kind: {len(kinds)} different headers", 2)
+    return kinds[0] if kinds else None
 
 
 def working_rules(kind, ws):

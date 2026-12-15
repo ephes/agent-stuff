@@ -374,7 +374,8 @@ class RunTests(Base):
             self.assertLess(text.index("## Arbeitsweise"), text.index("Runner note"))
         self.assertNotIn("## Arbeitsweise", brief(""))  # no header: the brief as it is
         self.assertNotIn("## Arbeitsweise", brief("brief-kind: code", "codex"))  # codex-common.md covers it
-        for bad in ("brief-kind: review", "brief-kind: review now", "brief-kind:"):
+        for bad in ("brief-kind: review", "brief-kind: review now", "brief-kind:",
+                    "brief-kind: code\nbrief-kind:", "brief-kind: code\nbrief-kind: deploy"):
             with self.assertRaises(launch.LaunchRefused) as refused:
                 brief(bad)
             self.assertEqual(2, refused.exception.code)

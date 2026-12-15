@@ -59,10 +59,21 @@ class ReviewTest(Fixture):
         sol = self.collect()["reviews"]["gpt-6.2-sol"]
         self.assertEqual((sol["slices"], sol["rounds"]), (2, 5))
         self.assertEqual(sol["critical_warning_per_round"], {"1": 1.5, "2": 1.0, "3": 1.0, "4": 1.0})
-        self.assertEqual(sol["first_round_clean"], 0.5)
+        self.assertEqual(sol["first_round_without_critical_or_warning"], 0.5)
         self.assertEqual(sol["rounds_after_third"], 0.2)
         self.assertEqual(sol["slices_ending_with_critical_or_warning"], 1)
         self.assertEqual(sol["late_findings_on_flagged_files"], 1.0)
+
+
+    def test_each_round_counts_for_its_own_reviewer_and_bad_counts_do_not_abort(self):
+        lines = [json.dumps({"at": NOW - DAY, "model": "gpt-6.2-sol", "counts": {"Critical": 1, "Warning": 0}}),
+                 json.dumps({"at": NOW - DAY + 60, "model": "claude-opus-5-5",
+                             "counts": {"Critical": 0, "Warning": "many"}})]
+        (self.ledger / "mixed.jsonl").write_text("\n".join(lines) + "\n")
+        reviews = self.collect()["reviews"]
+        self.assertEqual((reviews["gpt-6.2-sol"]["slices"], reviews["gpt-6.2-sol"]["rounds"]), (1, 1))
+        self.assertEqual(reviews["claude-opus-5-5"]["rounds"], 1)
+        self.assertEqual(reviews["claude-opus-5-5"]["critical_warning_per_round"], {"2": 0.0})
 
 
 class AgentRunTest(Fixture):
@@ -86,7 +97,31 @@ class AgentRunTest(Fixture):
         # the runner's own note quotes the old rule on purpose: only the coordinator's text counts
         self.assertEqual(briefs["stale_review_rule"], 1)
 
+    def test_an_empty_header_never_exports_the_next_line(self):
+        self.attempt("r1", "a1", "claude", "# r1\nbrief-kind:\nprivate-token\n")
+        self.attempt("r2", "a2", "claude", "# r2\nbrief-kind: something-else\n")
+        kinds = self.collect()["agent_run"]["briefs"]["with_brief_kind"]
+        self.assertEqual(kinds, {"invalid": 2})
+
+    def test_unconfirmed_start_and_symlinked_folders_are_left_out(self):
+        self.attempt("r1", "a1", "claude", "# r1\n")
+        spool = self.runs / "r2" / "a2"
+        spool.mkdir(parents=True)
+        (spool / "attempt.json").write_text(json.dumps({"created_at": iso(NOW - DAY)}))
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "problems.jsonl").write_text(json.dumps({"text": "check-push-remote"}) + "\n")
+        (self.runs / "r1" / "a1" / "logs" / "problems.jsonl").unlink()
+        (self.runs / "r1" / "a1" / "logs").rmdir()
+        (self.runs / "r1" / "a1" / "logs").symlink_to(outside)
+        report = self.collect()
+        self.assertEqual(report["agent_run"]["attempts"], 1)
+        self.assertEqual(report["agent_run"]["harness_problems"]["lines"], 0)
+        self.assertEqual(report["skipped_files"], {"symlink": 1})
+
     def test_negated_old_rule_is_not_stale(self):
+        # the owner's quote in the clerk and merge templates is no instruction to review until clean
+        self.assertIsNone(sm.STALE_REVIEW_RULE.search('owner 2026-12-10: "review bis sauber dauert zu lange.."'))
         self.assertIsNone(sm.STALE_REVIEW_RULE.search("Review until diminishing returns, not until CLEAN"))
         self.assertIsNotNone(sm.STALE_REVIEW_RULE.search("Review bis sauber"))
 

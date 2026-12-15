@@ -47,10 +47,11 @@ PROBLEM_CLASSES = (
     ("auto_mode_refused", r"auto[- ]?mod|classifier|klassifiz|sicherheitspr|permission"),
     ("sandbox_other", r"sandbox"),
 )
-STALE_REVIEW_RULE = re.compile(r"(?<!nicht )bis sauber|(?<!not )until (the last round is )?clean"
+STALE_REVIEW_RULE = re.compile(r"(?<!nicht )bis sauber(?! dauert)|(?<!not )until (the last round is )?clean"
                                r"|nach zwei runden parken", re.I)
 HAND_BLOCK = re.compile(r"^Arbeitsweise:\s*$", re.M)
-BRIEF_KIND = re.compile(r"^brief-kind:\s*(\S+)\s*$", re.M)
+BRIEF_KIND = re.compile(r"^brief-kind:[ \t]*(\S*)[ \t]*$", re.M)  # one line, never the next
+KNOWN_KINDS = ("report", "code", "deploy")
 # Where agent-run's own additions to a brief begin (tools/agent-run/agent_run/launch.py): only the
 # coordinator's text before them is judged, the runner's overrides quote old rules on purpose.
 RUNNER_PARTS = re.compile(r"^(# Codex rules|## Closing \(runner|## Arbeitsweise \(Runner|## Deploy \(Runner"
@@ -62,9 +63,27 @@ def coordinator_part(brief: str) -> str:
     return brief[:m.start()] if m else brief
 
 
-def read_text(path: Path, skipped: Counter) -> str | None:
+def inside(path: Path, root: Path) -> bool:
+    """True when ``path`` resolves below ``root`` (no symlinked folder or file leads elsewhere)."""
     try:
-        if not path.is_file() or path.is_symlink():
+        return os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)
+    except OSError:
+        return False
+
+
+def count(value) -> int:
+    """A count from a ledger field: a non-negative integer, else 0 (a damaged row costs its field)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def read_text(path: Path, skipped: Counter, root: Path | None = None) -> str | None:
+    try:
+        if not path.exists():
+            return None
+        if path.is_symlink() or (root is not None and not inside(path, root)):
+            skipped["symlink"] += 1
+            return None
+        if not path.is_file():
             return None
         if path.stat().st_size > MAX_FILE:
             skipped["too_large"] += 1
@@ -120,20 +139,20 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
     if not ledger.is_dir():
         return {}
     for path in sorted(ledger.glob("*.jsonl")):
-        text = read_text(path, skipped)
+        text = read_text(path, skipped, ledger)
         if text is None:
             continue
         rounds = [r for r in json_lines(text) if instant(r.get("at")) is not None]
         rounds.sort(key=lambda r: instant(r["at"]))
         if not rounds or instant(rounds[0]["at"]) < since:
             continue
-        m = by_model[str(rounds[0].get("model") or "unknown")]
-        m["slices"] += 1
-        m["rounds"] += len(rounds)
+        by_model[str(rounds[0].get("model") or "unknown")]["slices"] += 1  # by its first reviewer
         flagged = set()
         for index, r in enumerate(rounds, 1):
+            m = by_model[str(r.get("model") or "unknown")]  # a round counts for its own reviewer
+            m["rounds"] += 1
             counts = r.get("counts") if isinstance(r.get("counts"), dict) else {}
-            cw = sum(int(counts.get(k) or 0) for k in ("Critical", "Warning"))
+            cw = sum(count(counts.get(k)) for k in ("Critical", "Warning"))
             m["cw_by_round"][min(index, 6)].append(cw)
             if index == 1 and cw == 0:
                 m["r1_clean"] += 1
@@ -146,17 +165,18 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
                     m["late_findings"] += 1
                     m["late_on_flagged_files"] += f.get("path") in flagged
             flagged.update(f.get("path") for f in r.get("findings") or [] if isinstance(f, dict))
-        last = rounds[-1].get("counts") or {}
-        if isinstance(last, dict) and (last.get("Critical") or last.get("Warning")):
-            m["ended_with_cw"] += 1
+        last = rounds[-1].get("counts")
+        if isinstance(last, dict) and (count(last.get("Critical")) or count(last.get("Warning"))):
+            by_model[str(rounds[-1].get("model") or "unknown")]["ended_with_cw"] += 1
     out = {}
     for model, m in sorted(by_model.items()):
         out[model] = {
             "slices": m["slices"], "rounds": m["rounds"],
-            "rounds_per_slice": round(m["rounds"] / m["slices"], 2),
+            "rounds_per_slice": round(m["rounds"] / m["slices"], 2) if m["slices"] else None,
             "critical_warning_per_round": {("6+" if k == 6 else str(k)): round(sum(v) / len(v), 2)
                                            for k, v in sorted(m["cw_by_round"].items())},
-            "first_round_clean": share(m["r1_clean"], m["slices"]),
+            # zero Critical and Warning; a Suggestion-only first round counts too
+            "first_round_without_critical_or_warning": share(m["r1_clean"], m["slices"]),
             "rounds_after_third": share(m["rounds_after_3"], m["rounds"]),
             "slices_ending_with_critical_or_warning": m["ended_with_cw"],
             "late_findings_on_flagged_files": share(m["late_on_flagged_files"], m["late_findings"]),
@@ -182,20 +202,21 @@ def agent_runs(root: Path, since: float, skipped: Counter) -> dict:
         return {}
     for attempt_json in sorted(root.glob("*/*/attempt.json")):
         adir = attempt_json.parent
-        text = read_text(attempt_json, skipped)
+        text = read_text(attempt_json, skipped, root)
         try:
             attempt = json.loads(text) if text else None
         except ValueError:
             attempt = None
         if not isinstance(attempt, dict):
             continue
-        started = instant(attempt.get("started_at") or attempt.get("created_at"))
+        # Only starts the work app confirmed (a spool entry of a lost start answer has created_at only).
+        started = instant(attempt.get("started_at"))
         if started is None or started < since:
             continue
         dispatch = attempt.get("dispatch") if isinstance(attempt.get("dispatch"), dict) else {}
         pool = str(dispatch.get("pool") or "unknown")
         pools[pool] += 1
-        result_text = read_text(adir / "result.json", skipped)
+        result_text = read_text(adir / "result.json", skipped, root)
         try:
             result = json.loads(result_text) if result_text else {}
         except ValueError:
@@ -205,20 +226,20 @@ def agent_runs(root: Path, since: float, skipped: Counter) -> dict:
         ended = instant(result.get("written_at"))
         if ended is not None and result.get("model_ran"):
             minutes["codex" if pool.startswith("codex") else "claude"].append((ended - started) / 60)
-        ptext = read_text(adir / "logs" / "problems.jsonl", skipped)
+        ptext = read_text(adir / "logs" / "problems.jsonl", skipped, root)
         for record in json_lines(ptext or ""):
             if isinstance(record.get("text"), str):
                 problems[classify(record["text"])] += 1
                 problem_runs.add(adir.parent.name)
-        brief = read_text(adir / "brief.md", skipped)
+        brief = read_text(adir / "brief.md", skipped, root)
         if brief is not None:
             brief = coordinator_part(brief)
             briefs["count"] += 1
             briefs["lengths"].append(len(brief))
             head = "\n".join(brief.splitlines()[:15])
             kind = BRIEF_KIND.search(head)
-            if kind:
-                briefs["with_brief_kind"][kind.group(1)] += 1
+            if kind:  # only the known kinds become keys: never brief text
+                briefs["with_brief_kind"][kind.group(1) if kind.group(1) in KNOWN_KINDS else "invalid"] += 1
             briefs["hand_copied_block"] += bool(HAND_BLOCK.search(brief))
             briefs["stale_review_rule"] += bool(STALE_REVIEW_RULE.search(brief))
     return {
@@ -243,7 +264,7 @@ def heavy_slot(log: Path, since: float, now: float, skipped: Counter) -> dict:
     if not log.is_dir():
         return {}
     for path in sorted(log.glob("*.jsonl")):
-        text = read_text(path, skipped)
+        text = read_text(path, skipped, log)
         for r in json_lines(text or ""):
             t = instant(r.get("started") if r.get("event") == "end" else r.get("t"))
             if t is None or t < since:
