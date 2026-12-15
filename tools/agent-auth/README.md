@@ -136,9 +136,10 @@ login in `~/.codex/auth.json` and refreshes it itself, also headless. Rules:
   4. vibe's Happy daemon on each host where `happy-agent-ctl` is installed
      (`claude-main` into its account `claude`, `claude-katharina` into
      `claude_2`): as `ssh root@HOST` (the owner's key; studio, no password)
-     `happy-agent-ctl claude-token ACCOUNT < ~jochen/.config/…/oauth-token`;
-     where root is not let in, one `sudo` (here) or one `sudo` over `ssh -t`
-     (another host) instead, which asks for the password once.
+     `happy-agent-ctl claude-token ACCOUNT`, the token on stdin; where root is
+     not let in, one `sudo` (here, token on stdin) or one `sudo` over `ssh -t`
+     (another host; there ctl reads this user's token file) instead, which
+     asks for the password once.
      `--no-vibe` skips these.
   5. Ends with one line per place (`ok`, `unchanged`, `newer`, `skipped`,
      `missing` with the reason); exit 1 when one is missing.
@@ -170,8 +171,14 @@ Settings (environment): `AGENT_AUTH_CLAUDE_BIN`, `AGENT_AUTH_CODEX_HOME`
 the short hostname), `AGENT_AUTH_SSH` (`ssh`), `AGENT_AUTH_REMOTE_PYTHON`
 (`python3`), `AGENT_AUTH_SUDO` (`sudo`), `AGENT_AUTH_VIBE_CTL`
 (`/usr/local/libexec/happy-agent/happy-agent-ctl`), `AGENT_AUTH_SETUP_TIMEOUT`
-(900 seconds for the sign-in), `AGENT_AUTH_SETUP_QUIET` (2 seconds of quiet
-after the token screen).
+(seconds for the sign-in, default 900, above 0 and at most 7200),
+`AGENT_AUTH_SETUP_QUIET` (seconds of quiet after the token screen, default 2,
+above 0 and at most 60).
+
+On each host one lock per account (`~/.config/<account>/oauth-token.lock`)
+serializes everything that compares or places that account's token there
+(token file, Happy daemon, vibe daemon, dates file), so two runs at once cannot
+put an older token over a newer one.
 
 ## Owner steps
 

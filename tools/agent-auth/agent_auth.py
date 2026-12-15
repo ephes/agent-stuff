@@ -452,7 +452,8 @@ def cmd_store(args) -> int:
             return 1
         print(f"{args.account}: {why}")
     path = home() / ACCOUNTS[args.account][0]
-    write_private(path, token + "\n")
+    with token_lock(args.account):
+        write_private(path, token + "\n", mtime=time.time())
     print(f"{args.account}: token stored in {path} (mode 600); expected to expire about {expires}")
     status = auth_status(args.account, token)
     if not (status and status.get("loggedIn") is True):
@@ -579,12 +580,15 @@ def cmd_happy_store(args) -> int:
     if row_["source"] != "token-file" or row_["status"] == CRIT:
         print(f"agent-auth: claude-main token file not usable: {row_['detail']}", file=sys.stderr)
         return 2
-    with open(path) as fh:  # the token and its date from the same file
-        token, stamp = fh.read().strip(), os.fstat(fh.fileno()).st_mtime
-    ok, detail = happy_put(args.provider, token)
-    print(f"happy: {detail}")
-    if ok and args.provider == "claude":
-        note_date(HAPPY_NOTE, day_of(stamp), fingerprint(token), ts=stamp)
+    with token_lock("claude-main"):
+        token, stamp = token_from_file("claude-main")
+        if token is None:
+            print(f"agent-auth: {path} changed meanwhile; run happy-store again", file=sys.stderr)
+            return 1
+        ok, detail = happy_put(args.provider, token)
+        print(f"happy: {detail}")
+        if ok and args.provider == "claude":
+            note_date(HAPPY_NOTE, day_of(stamp), fingerprint(token), ts=stamp)
     return 0 if ok else 1
 
 
@@ -854,8 +858,8 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
         if not (0 < quiet <= 60 and 0 < limit <= 7200):  # also refuses nan and inf
             raise ValueError
     except ValueError:
-        return None, ("AGENT_AUTH_SETUP_QUIET (0 to 60) and AGENT_AUTH_SETUP_TIMEOUT (0 to 7200): "
-                      "seconds")
+        return None, ("AGENT_AUTH_SETUP_QUIET (above 0, at most 60) and AGENT_AUTH_SETUP_TIMEOUT "
+                      "(above 0, at most 7200): seconds")
     env = claude_env(account, None)
     env.setdefault("TERM", "xterm-256color")
     if not SIGN_IN[account][1]:
@@ -949,10 +953,12 @@ def capture_setup_token(account: str, user_in: int = 0, user_out: int = 1) -> tu
         if old_winch is not None:
             signal.signal(signal.SIGWINCH, old_winch)
     found = screen.tokens()
-    seen = screen.seen
-    if not found and seen:  # the screen was cleared: the longest run, if every other is a part of it
-        longest = max(seen, key=len)
-        found = {longest} if all(longest.startswith(t) for t in seen) else set(seen)
+    # What stood on the screen at any time since the token screen began (it may be cleared or cut at
+    # exit): the longest run, when every other run is a part of it.
+    candidates = found | screen.seen
+    if candidates:
+        longest = max(candidates, key=len)
+        found = {longest} if all(longest.startswith(t) for t in candidates) else candidates
     if len(found) == 1:
         return found.pop(), "token read"
     if len(found) > 1:
@@ -973,14 +979,22 @@ def place(host: str, target: str, status: str, detail: str = "") -> dict:
 
 
 def token_from_file(account: str) -> tuple[str | None, float]:
+    """The token and its creation time, both through one descriptor."""
     path = home() / ACCOUNTS[account][0]
     try:
-        st = path.lstat()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None, 0.0
+    try:
+        st = os.fstat(fd)
         if file_problem(path, st):
             return None, 0.0
-        token = path.read_text().strip()
+        with os.fdopen(os.dup(fd)) as fh:
+            token = fh.read().strip()
     except (OSError, UnicodeDecodeError):
         return None, 0.0
+    finally:
+        os.close(fd)
     return (token if TOKEN_RE.fullmatch(token) else None), st.st_mtime
 
 
@@ -990,6 +1004,11 @@ def day_of(ts: float) -> dt.date:
 
 def put_token_file(account: str, token: str, created: float, force: bool) -> dict:
     """This user's token file on this host: checked with one inference call, written, dated."""
+    with token_lock(account):
+        return _put_token_file(account, token, created, force)
+
+
+def _put_token_file(account: str, token: str, created: float, force: bool) -> dict:
     host, user, path = this_host(), getpass.getuser(), home() / ACCOUNTS[account][0]
     if not force:
         held, held_created = token_from_file(account)
@@ -1000,11 +1019,7 @@ def put_token_file(account: str, token: str, created: float, force: bool) -> dic
     ok, why = live_check(account, token)
     if not ok:
         return place(host, user, "missing", why)
-    with token_lock(account):  # compared again and written as one step against other setups and syncs
-        held, held_created = token_from_file(account)
-        if not force and held is not None and held != token and held_created >= created:
-            return place(host, user, "newer", f"{path} holds a newer token; run `agent-auth sync` on {host}")
-        write_private(path, token + "\n", mtime=created)
+    write_private(path, token + "\n", mtime=created)
     status = auth_status(account, token)
     if not (status and status.get("loggedIn") is True):
         return place(host, user, "missing", "stored, but `claude auth status` reports no login with it")
@@ -1014,15 +1029,29 @@ def put_token_file(account: str, token: str, created: float, force: bool) -> dic
 
 @contextlib.contextmanager
 def token_lock(account: str):
+    """One writer per account and host: every step that reads, compares or places this account's
+    token here (file, Happy, vibe, the dates file) runs under it. Re-entrant within a process."""
+    if _LOCKS.get(account):
+        _LOCKS[account] += 1
+        try:
+            yield
+        finally:
+            _LOCKS[account] -= 1
+        return
     lock = home() / ACCOUNTS[account][0]
     lock = lock.with_name(lock.name + ".lock")
     lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        _LOCKS[account] = 1
         yield
     finally:
+        _LOCKS[account] = 0
         os.close(fd)
+
+
+_LOCKS: dict[str, int] = {}
 
 
 def noted_newer(name: str, token: str, created: float) -> bool:
@@ -1051,6 +1080,11 @@ def put_happy(account: str, token: str, created: float, force: bool) -> dict | N
     every sync (cheap, and it restores a daemon whose store was reset), unless it holds a newer token."""
     if account != "claude-main" or not (happy_dir() / "server.sock").exists():
         return None
+    with token_lock(account):
+        return _put_happy(token, created, force)
+
+
+def _put_happy(token: str, created: float, force: bool) -> dict:
     host = this_host()
     if not force and noted_newer(HAPPY_NOTE, token, created):
         return place(host, "happy", "newer", f"the Happy daemon holds a newer token; `agent-auth sync` on {host}")
@@ -1086,22 +1120,33 @@ def run_interactive(argv: list[str], **kwargs) -> int:
 
 
 def put_vibe(host: str, account: str, token: str, created: float, user_home: str) -> dict:
-    """The vibe Happy daemon on ``host``: happy-agent-ctl reads the token from this user's token file.
+    """The vibe Happy daemon on ``host``: happy-agent-ctl gets the token on stdin.
 
     As root over ssh where the host lets the owner's key in (studio; no password), otherwise with one
-    sudo (here) or one sudo over ``ssh -t`` (another host): either asks for the password once."""
+    sudo (here) or one sudo over ``ssh -t`` (another host; ctl then reads this user's token file
+    there, stdin being the terminal): either asks for the password once."""
+    if host != this_host():
+        return _put_vibe(host, account, token, created, user_home)
+    with token_lock(account):  # here: only while the token file still holds this token
+        held, _ = token_from_file(account)
+        if held != token:
+            return place(host, "vibe", "newer", "the token file changed meanwhile; `agent-auth sync`")
+        return _put_vibe(host, account, token, created, user_home)
+
+
+def _put_vibe(host: str, account: str, token: str, created: float, user_home: str) -> dict:
     vibe_account = VIBE_ACCOUNT[account]
-    token_path = shlex.quote(str(Path(user_home) / ACCOUNTS[account][0]))
-    ctl = f"{shlex.quote(vibe_ctl())} claude-token {vibe_account} < {token_path}"
+    ctl = f"{shlex.quote(vibe_ctl())} claude-token {vibe_account}"
     print(f"{host}: vibe's Happy daemon, account {vibe_account}", flush=True)
-    rc = run_interactive([*ssh_base(), f"root@{host}", ctl], stdin=subprocess.DEVNULL)
+    rc = run_interactive([*ssh_base(), f"root@{host}", ctl], input=token + "\n", text=True)
     if rc == 255:  # no root login with the key: one sudo instead
         print(f"{host}: no root login over ssh; sudo asks for your password on {host}", flush=True)
         if host == this_host():
-            with open(Path(user_home) / ACCOUNTS[account][0]) as fh:
-                rc = run_interactive([sudo_bin(), vibe_ctl(), "claude-token", vibe_account], stdin=fh)
+            rc = run_interactive([sudo_bin(), vibe_ctl(), "claude-token", vibe_account],
+                                 input=token + "\n", text=True)
         else:
-            rc = run_interactive([*ssh_base(tty=True), host, f"{shlex.quote(sudo_bin())} {ctl}"])
+            token_path = shlex.quote(str(Path(user_home) / ACCOUNTS[account][0]))
+            rc = run_interactive([*ssh_base(tty=True), host, f"{shlex.quote(sudo_bin())} {ctl} < {token_path}"])
     if rc != 0:
         return place(host, "vibe", "missing", f"happy-agent-ctl claude-token {vibe_account} failed (exit "
                      f"{rc}); later: `agent-auth sync {account}`")
@@ -1177,12 +1222,13 @@ def cmd_receive(args) -> int:
     if not (math.isfinite(created) and 0 < created < 1e11):
         print("agent-auth: receive: --created: seconds since 1970", file=sys.stderr)
         return 2
-    rows = [put_token_file(args.account, token, created, args.force)]
-    # The daemons follow the token file: none when it failed or holds a newer token.
-    taken = rows[0]["status"] in ("ok", "unchanged")
-    happy = put_happy(args.account, token, created, args.force) if taken else None
-    rows += [happy] if happy else []
-    vibe = vibe_state(args.account, token, created, args.force) if taken else "absent"
+    with token_lock(args.account):
+        rows = [put_token_file(args.account, token, created, args.force)]
+        # The daemons follow the token file: none when it failed or holds a newer token.
+        taken = rows[0]["status"] in ("ok", "unchanged")
+        happy = put_happy(args.account, token, created, args.force) if taken else None
+        rows += [happy] if happy else []
+        vibe = vibe_state(args.account, token, created, args.force) if taken else "absent"
     print(json.dumps({"rows": rows, "vibe": vibe, "home": str(home())}))
     return 0
 

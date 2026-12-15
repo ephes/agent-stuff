@@ -299,7 +299,7 @@ class StoreTest(Base):
         self.assertEqual(rc, 0, err)
         self.assertEqual(stat.S_IMODE(old.stat().st_mode), 0o600)
         self.assertGreater(old.stat().st_mtime, time.time() - 60)
-        self.assertEqual(list(old.parent.iterdir()), [old])
+        self.assertEqual(sorted(p.name for p in old.parent.iterdir()), ["oauth-token", "oauth-token.lock"])
 
 
 class FakeHappy(BaseHTTPRequestHandler):
@@ -524,6 +524,13 @@ class CaptureTest(Base):
         self.assertIsNone(token)
         self.assertIn("exit 1", reason)
         self.assertIn("OAuth error", shown)
+
+    def test_full_token_kept_when_the_end_of_its_line_is_erased(self):
+        token = "sk-ant-" + "oat01-" + "Q" * 60
+        screen = aa.Screen(200, 10)
+        screen.feed(("\x1b[2GLong-lived token created\r\n\x1b[2G" + token + "\x1b[40G\x1b[K").encode())
+        self.assertEqual(len(screen.tokens().pop()), 38)  # a token-shaped part is left on the screen
+        self.assertIn(token, screen.seen)
 
     def test_bad_timing_setting_starts_nothing(self):
         for value in ("soon", "nan", "inf", "-1"):
