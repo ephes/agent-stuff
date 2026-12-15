@@ -1822,6 +1822,7 @@ class LogTest(Fixture):
         p, mark = self.start_changed(f"os.chdir({str(home)!r})\n" + self.WHERE, "--dir", "slots", "--", "true")
         self.assertEqual(self.finish(p)[0], 0)
         self.folder = home / "slots" / hs.LOG
+        self.wait_for(self.every_admission_ended)  # the end line comes from outside the group
         self.assertEqual(sorted(record["event"] for record in self.lines()), ["end", "start"])
         self.assertEqual(mark.read_text(), os.path.realpath(home))
 
