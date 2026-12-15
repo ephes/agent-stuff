@@ -11,6 +11,10 @@ harnesses with their own changelog record their changes there.
   no Daybreak). It is the only exception to the GPT-6.2 floor, valid only under a Daybreak program;
   `model-floor-check` accepts that id only on a line naming Daybreak. Docs in `claude/README.md`
   and `cross-agent-review-cycle`; details in the harness and model-floor changelogs.
+- Coordination rules: the agent user `vibe` on studio (Happy pilot, 2026-12-15). Sessions from the
+  `vibe@studio` connection run without access to the owner's secrets; workers never copy the
+  owner's tokens or logins to `vibe`, change it only through ops-control, and keep deploys,
+  customer work and the trust-anchor repos with `jochen`.
 - `gpt-6.3-astra` at high is the preferred per-run opt-in for hard Codex implementation work
   (owner 2026-12-14). The coordination skills and launcher docs show how to select it in a
   work-app run or with brief headers. Regression tests cover worker selection and rejection of

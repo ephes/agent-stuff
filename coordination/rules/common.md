@@ -11,6 +11,7 @@
   - Never force-push, and never delete remote branches.
 - Commit messages must not mention AI or tools. Docs and CHANGELOG go in the same change.
 - Never print secrets.
+- Agent user `vibe` on studio (2026-12-15, Happy pilot; ops-control docs/VIBE_AGENT_USER.md): coding sessions started from the `vibe@studio` Happy connection run as `vibe`, which cannot read /Users/jochen, the keychain, the ssh-agent or SOPS keys. Never copy tokens, logins, keys or `.env` files of `jochen` to `vibe` (or to vibe@macmini); `vibe` gets its own logins through the owner steps only. Change the account, its permissions and its daemon only through ops-control (`agent_user`, `happy_agent`), never by hand. Deploys and customer work stay with `jochen`; `vibe` gets no write access to ops-control, ops-deploy, ops-library, dotfiles, agent-stuff or work-ledger.
 - Delete no data, except where your brief explicitly allows it.
 - No log or journal purges.
 - Root shells may be fish: wrap commands in `bash -c`.
