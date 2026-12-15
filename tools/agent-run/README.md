@@ -132,7 +132,8 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   GPT-6.2). `coordination/rules/codex-common.md` is appended with its `__W__`/`__L__`
   placeholders filled. The sandbox cannot write uv's tool directories or prek's default home, so
   the runner sets `UV_TOOL_DIR=<ws>/.cache/uv-tools`, `UV_TOOL_BIN_DIR=<ws>/.cache/uv-tool-bin`
-  (first on PATH; both workspace-gc payloads, the wheels still come from the shared
+  (not on PATH: the worker can write it and the launcher finds `codex` and the quota guard
+  through PATH outside the sandbox; both workspace-gc payloads, the wheels still come from the shared
   `~/.cache/uv`) and `PREK_HOME=~/.cache/prek` (shared, so hook environments are not rebuilt per
   run). `ps`, `nice` and `setpriority` stay blocked: Codex offers no setting that opens them in
   its seatbelt profile (codex-cli 0.177), so tests that need them are open checks for the clerk.

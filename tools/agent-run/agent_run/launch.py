@@ -297,10 +297,14 @@ def previous_note(previous):
 def brief_kind(run):
     """The ``brief-kind:`` header of the brief (report, code or deploy), None without one. Raises
     LaunchRefused for any other value: a typo must not leave a worker without its rules."""
-    kind = brief_header(run.get("brief", ""), "brief-kind")
-    if kind is not None and kind not in BRIEF_KINDS:
-        raise LaunchRefused(f"refused brief-kind {kind!r} (report, code or deploy)", 2)
-    return kind
+    for line in run.get("brief", "").splitlines()[:15]:
+        m = re.match(r"^brief-kind:(.*)$", line)
+        if m:
+            kind = m.group(1).strip()
+            if kind not in BRIEF_KINDS:
+                raise LaunchRefused(f"refused brief-kind {kind[:40]!r} (report, code or deploy)", 2)
+            return kind
+    return None
 
 
 def working_rules(kind, ws):
@@ -431,10 +435,12 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
         # the shared ~/.cache/prek like the uv cache, so hook environments are not rebuilt per run.
         prek = Path(env.get("HOME", "~")).expanduser() / ".cache/prek"
         prek.mkdir(parents=True, exist_ok=True)
-        tool_bin = ws / ".cache" / "uv-tool-bin"
-        env.update(UV_TOOL_DIR=str(ws / ".cache" / "uv-tools"), UV_TOOL_BIN_DIR=str(tool_bin),
-                   PREK_HOME=str(prek))
-        env["PATH"] = f"{tool_bin}:{env.get('PATH', '')}"
+        # The tool bin directory is writable by the sandboxed worker and survives into the next
+        # attempt (same workspace), so it never goes on PATH: the quota guard and `codex` itself
+        # are found through PATH outside the sandbox. A worker calls such a tool with `uvx` or by
+        # its full path.
+        env.update(UV_TOOL_DIR=str(ws / ".cache" / "uv-tools"),
+                   UV_TOOL_BIN_DIR=str(ws / ".cache" / "uv-tool-bin"), PREK_HOME=str(prek))
         brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started, previous))
         os.chmod(brief_path, 0o600)
         # Right before the process start: Codex would spend paid credits instead of refusing.

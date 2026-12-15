@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Reviewer guidance (shared `REVIEWER_GUIDANCE`, 2026-12-15, ops-meta
+  `reviews/session-patterns-20261215.md`): the reviewer reads and runs no tests, linters, builds or
+  installs (the review sandbox refused most such runs), at most a stdlib-only reproduction under
+  `timeout -k 10 110`; paths inside the copy are relative, the review root and files the prompt
+  names are read where they are. The skill text starts the harness in Claude Code with
+  `run_in_background` and a timeout of at least an hour instead of "foreground only".
 - Daybreak without the model aliases: OpenAI turns off `gpt-daybreak-blue-latest` and
   `gpt-daybreak-red-latest` on 2026-12-18 and asks headless runs for a concrete Daybreak-capable
   model with `-c daybreak=true`. Checked live on 2026-12-15 (Codex 0.177.4): the catalogue marks

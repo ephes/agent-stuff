@@ -463,7 +463,8 @@ python3 ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review
 
 **Pi**: `python3 ~/projects/agent-stuff/claude/skills/pi-review-loop/bin/pi-review-loop
 --repo "$PWD" --run-dir "$(mktemp -d)/pi-review" --model openai-codex/gpt-6.2-sol`,
-in the foreground, with the same `--slice-id`, `--record-baseline` and
+waited for (in Claude Code: `run_in_background` with a timeout of at least
+3600000 ms, as for Claude above), with the same `--slice-id`, `--record-baseline` and
 `--baseline-ref` containment. Read that skill first (state access, failure
 classification, the unsandboxed repository copy, retries); do not recreate its
 preflight or lifecycle, use direct `pi -p`, sentinel polling or another

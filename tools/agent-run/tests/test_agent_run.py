@@ -374,9 +374,10 @@ class RunTests(Base):
             self.assertLess(text.index("## Arbeitsweise"), text.index("Runner note"))
         self.assertNotIn("## Arbeitsweise", brief(""))  # no header: the brief as it is
         self.assertNotIn("## Arbeitsweise", brief("brief-kind: code", "codex"))  # codex-common.md covers it
-        with self.assertRaises(launch.LaunchRefused) as refused:
-            brief("brief-kind: review")
-        self.assertEqual(2, refused.exception.code)
+        for bad in ("brief-kind: review", "brief-kind: review now", "brief-kind:"):
+            with self.assertRaises(launch.LaunchRefused) as refused:
+                brief(bad)
+            self.assertEqual(2, refused.exception.code)
 
     def test_claude_brief_carries_the_load_cap_rule(self):
         for kind in ("worker", "implement"):
@@ -493,7 +494,7 @@ class RunTests(Base):
         self.assertIn("Codex weekly limit is at 100% until 2026-12-10 02:00 UTC (reading from"
                       " 2026-12-09 09:00 UTC)", json.dumps(self.st.finish_bodies[-1]))
         self.st.add_run(name="cx2", kind="scout",
-                        brief='FAKE: echo "$UV_TOOL_DIR $UV_TOOL_BIN_DIR $PREK_HOME" > $HOME/tooldirs\n')
+                        brief='FAKE: echo "$UV_TOOL_DIR $UV_TOOL_BIN_DIR $PREK_HOME $PATH" > $HOME/tooldirs\n')
         r = self.agent_run("cx2", FAKE_ARGV_FILE=str(argv_file))
         self.assertEqual(0, r.returncode, r.stderr)
         argv = argv_file.read_text().splitlines()
@@ -507,7 +508,10 @@ class RunTests(Base):
         self.assertEqual("--add-dir", argv[argv.index(prek) - 1])
         ws = Path(argv[argv.index("-C") + 1])
         self.assertEqual([str(ws / ".cache/uv-tools"), str(ws / ".cache/uv-tool-bin"), prek],
-                         (self.tmp / "home" / "tooldirs").read_text().split())
+                         (self.tmp / "home" / "tooldirs").read_text().split()[:3])
+        # The worker-writable bin directory is not on the launcher's PATH: what a worker leaves there
+        # must not stand in for `codex` or the quota guard of the next attempt outside the sandbox.
+        self.assertNotIn(".cache/uv-tool-bin", (self.tmp / "home" / "tooldirs").read_text().split()[3])
         brief = (self.only_attempt("cx2") / "brief.md").read_text()
         self.assertIn("# Codex rules (all runs)", brief)
         self.assertNotIn("__W__", brief)

@@ -295,7 +295,8 @@ class TestReviewerGuidance(unittest.TestCase):
         for phrase in ("do not run tests, linters, builds or installs",
                        "`timeout -k 10 110 <command>`",
                        "say so in the finding",
-                       "never `..` or an absolute path outside the copy"):
+                       "never `..` or another absolute path outside it",
+                       "evidence files your prompt names by their path are the exception"):
             self.assertIn(phrase, text)
         for phrase in ("focused test", "may write and run anything"):
             self.assertNotIn(phrase, text)

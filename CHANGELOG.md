@@ -5,6 +5,24 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Findings of ops-meta `reviews/session-patterns-20261215.md` (owner 2026-12-15: implement all
+  proposals):
+  - Working rules by brief kind: `coordination/rules/brief-report.md`, `brief-code.md` and
+    `brief-deploy.md`, appended by agent-run for `brief-kind: report|code|deploy`;
+    `multi-agent-coordination` tells coordinators to use the header instead of a hand-copied
+    block and to cut research and plan briefs small.
+  - Rules: forms the auto mode does not refuse (fresh worktree instead of `reset --hard`,
+    `git restore`, deploys only through `just deploy-one`, `Monitor` instead of a foreground
+    `sleep`), refused steps go to the report; `claude-common.md` and `codex-common.md` point to
+    the one "Review rounds" rule in `common.md`; Codex: runner-set tool directories, `ps`/`nice`
+    stay blocked, a refused Bash call inside a relay round is no harness problem.
+  - Shared reviewer guidance (claude-review-loop `REVIEWER_GUIDANCE`, used by all three
+    harnesses): read instead of running tests, a stdlib-only reproduction at most, relative paths
+    inside the copy. Review skills: start the harness with `run_in_background` and a timeout of at
+    least an hour (the Bash tool's foreground limit is 10 minutes); `cross-agent-review-cycle` no
+    longer reads as an instruction to park.
+  - Skills not archived: the never-loaded ones are situational or owner-invoked (handoffs,
+    client access, pipy parity), the uninstalled `opus-review-loop` shim costs no context.
 - Coordination rules, agent user `vibe`: Jochen's Happy Agent daemon stays permanently (owner
   2026-12-15); Happy Desktop connects to it and to `vibe@studio`, and sessions as `jochen` remain
   for work that needs his access. Only the legacy `happy` CLI daemon is retired, through chezmoi.
