@@ -203,13 +203,23 @@ def _locked(path, build):
                 # A torn last write: end it first, or this line would be glued
                 # to it and both would be unreadable.
                 line = "\n" + line
-            os.write(fd, line.encode("utf-8"))
+            _write_all(fd, line.encode("utf-8"))
             if _is_round(record):
                 rounds.append(_clean_counts(json.loads(json.dumps(record))))
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
     return rounds
+
+
+def _write_all(fd, data):
+    """os.write may write less than asked (a filling disk); a partial line
+    reported as recorded would be dropped by the next reader."""
+    while data:
+        written = os.write(fd, data)
+        if written <= 0:
+            raise OSError("ledger write made no progress")
+        data = data[written:]
 
 
 def _read_all(fd):
@@ -281,8 +291,8 @@ def round_gate(rounds, continue_after=None, *, prog, slice_id):
         "ended. Do not park the slice and do not ask the owner. If such a "
         "finding exists, rerun with raised effort and a simpler design, adding "
         f"--continue-after \"<finding id or one-line reason>\" ({prog}); the "
-        "required re-review of a delta a rebase changed takes "
-        "--continue-after \"rebase delta\"."
+        "required re-review of a rebase delta or of a repair after a red gate "
+        "takes --continue-after \"rebase delta\" or \"red gate repair\"."
     )
 
 

@@ -4,7 +4,7 @@
 
 - Review ledger verdict lines (`"kind": "verdicts"`, written by `codex-review-loop` and
   `pi-review-loop` since their round gate) are not counted as rounds; `finding_verdicts` reports
-  accepted and rejected findings per reviewer model, the latest verdict per finding.
+  accepted and rejected findings per reviewer model, the verdict of the last line per finding.
 - New: weekly key figures of review rounds, agent-run attempts, harness problems, brief working
   rules and heavy-slot admissions on one host, as JSON (ops-meta
   `reviews/session-patterns-20261215.md`, proposal 10).

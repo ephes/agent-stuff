@@ -185,9 +185,9 @@ The loop:
    enforce this for `--slice-id` runs: such a round needs `--continue-after
    "<finding id or one-line reason>"` (recorded in the ledger), and without
    it they exit `5` before anything runs, which ends the loop (step 3), never
-   a retry. The required re-review of a delta a rebase changed (**Tests**,
-   the commit gate) is not such a round: pass `--continue-after "rebase
-   delta"`. Record each finding's verdict in the ledger with `--verdicts` or
+   a retry. The commit gate's required re-reviews are not such rounds: pass
+   `--continue-after "rebase delta"` for a delta a rebase changed and
+   `--continue-after "red gate repair"` for a repair after a red gate. Record each finding's verdict in the ledger with `--verdicts` or
    the `verdict` subcommand (codex-review-loop SKILL.md). A round that is due: static checks and the
    affected tests of the repair (**Tests**), then a fresh re-review of the
    repair delta, each round in its own new `mktemp -d` run directory. A round

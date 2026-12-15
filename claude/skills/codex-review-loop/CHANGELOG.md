@@ -19,9 +19,10 @@
   round into the shared ledger. Older ledgers read unchanged; round lines still carry no `kind`.
   The gate and verdict code lives in the shared `claude_review_loop/ledger.py`; `pi-review-loop`
   enforces the same gate, `claude-review-loop` (the Codex workers' relay reviewer) does not;
-  `agent-run review --continue-after` carries the reason to a relayed `codex-review-loop`. A
-  rebase-delta re-review passes `--continue-after "rebase delta"`. Appends to a ledger whose last
-  line is torn now end that line first (it used to swallow the next round).
+  `agent-run review --continue-after` carries the reason to a relayed `codex-review-loop`. The
+  commit gate's re-reviews pass `--continue-after "rebase delta"` or `"red gate repair"`.
+  Appends to a ledger whose last line is torn now end that line first (it used to swallow the next
+  round), and a short write is finished instead of leaving half a line.
 - Daybreak without the model aliases: OpenAI turns off `gpt-daybreak-blue-latest` and
   `gpt-daybreak-red-latest` on 2026-12-18 and asks headless runs for a concrete Daybreak-capable
   model with `-c daybreak=true`. Checked live on 2026-12-15 (Codex 0.177.4): the catalogue marks

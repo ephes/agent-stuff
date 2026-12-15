@@ -86,7 +86,7 @@ class ReviewTest(Fixture):
                  {"kind": "verdicts", "at": NOW - DAY + 1, "round": 1,
                   "verdicts": [{"finding": 1, "verdict": "accepted"},
                                {"finding": 2, "verdict": "accepted"}]},
-                 {"kind": "verdicts", "at": NOW - DAY + 2, "round": 1,  # supersedes finding 2
+                 {"kind": "verdicts", "at": NOW - DAY - 5, "round": 1,  # later line wins, whatever its clock
                   "verdicts": [{"finding": 2, "verdict": "rejected"}, {"finding": 3, "verdict": "x"}]}]
         (self.ledger / "judged.jsonl").write_text("".join(json.dumps(r) + "\n" for r in lines))
         sol = self.collect()["reviews"]["gpt-6.2-sol"]

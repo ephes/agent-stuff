@@ -253,8 +253,10 @@ and no gate.
 - `--continue-after "<finding id or one-line reason>"`: run round 4 or later
   because of a Critical you accepted as real in the previous round or a
   behaviour finding that survived a repair; nothing else qualifies. Raise the
-  effort and simplify the design first. The re-review of a delta a rebase
-  changed is required whatever the round: `--continue-after "rebase delta"`.
+  effort and simplify the design first. The commit gate's re-reviews are
+  required whatever the round: `--continue-after "rebase delta"` for a delta
+  a rebase changed, `--continue-after "red gate repair"` for a repair after a
+  red gate.
   The reason goes into the round's ledger line as `continue_after`; through
   the relay it is `agent-run review --continue-after`.
 - Verdicts: findings print numbered (`- #1 [Warning] ...`). Record your

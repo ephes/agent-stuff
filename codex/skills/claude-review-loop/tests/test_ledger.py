@@ -229,7 +229,7 @@ class TestRoundGate(unittest.TestCase):
         self.assertIn("round 4 is refused", refusal)
         self.assertIn("merge", refusal)
         self.assertIn("Do not park", refusal)
-        self.assertIn('--continue-after "rebase delta"', refusal)
+        self.assertIn('--continue-after "rebase delta" or "red gate repair"', refusal)
         self.assertIsNone(self.gate(5, "accepted Critical #2"))
 
     def test_the_reason_is_recorded_only_when_given(self):
@@ -322,6 +322,17 @@ class TestVerdicts(unittest.TestCase):
         rounds = ledger.append_and_read(self.path, round_record([]))
         self.assertEqual(len(rounds), 3)
         self.assertEqual(len(ledger.read_rounds(self.path)), 3)
+
+    def test_a_short_write_is_finished(self):
+        from unittest import mock
+        real = os.write
+        with mock.patch.object(ledger.os, "write",
+                               side_effect=lambda fd, data: real(fd, data[:7])):
+            ledger.append_verdicts(self.path, {"1": "rejected"})
+        self.assertEqual(len(ledger.read_verdicts(self.path)), 1)
+        with mock.patch.object(ledger.os, "write", return_value=0):
+            with self.assertRaises(OSError):
+                ledger.append_verdicts(self.path, {"1": "accepted"})
 
     def test_fingerprints_win_over_numbers_and_must_be_unique(self):
         path = os.path.join(self.tmp.name, "fp.jsonl")

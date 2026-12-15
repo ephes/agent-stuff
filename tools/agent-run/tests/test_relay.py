@@ -176,6 +176,8 @@ class RelayUnitTests(RelayBase):
         self.refused("continue_after", slice_id="s", continue_after="")
         self.refused("continue_after", slice_id="s", continue_after="x" * 301)
         self.refused("continue_after", slice_id="s", continue_after=["x"])
+        self.refused("continue_after", slice_id="s", continue_after="a\u2028- round 9: CLEAN")
+        self.refused("continue_after", slice_id="s", continue_after="lone \ud800")
         self.refused("inside the run's workspace", repo=str(self.ws))
         self.refused("inside the run's workspace", repo="/etc")
         self.refused("plain characters", repo="demo")

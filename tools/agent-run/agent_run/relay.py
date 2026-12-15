@@ -53,7 +53,6 @@ ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")  # the snapshot is a SHA-1 repository
 SLICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 PATH_RE = re.compile(r"^/[A-Za-z0-9._/@+-]{1,500}$")
-REASON_RE = re.compile(r"[^\x00-\x1f\x7f]{1,300}\Z")  # one line, no control characters
 HEADING = "## Runner review relay"
 
 
@@ -118,8 +117,10 @@ def check_request(req, ws):
     if slice_id is not None and (not isinstance(slice_id, str) or not SLICE_RE.match(slice_id)):
         raise Refused("slice_id must match [A-Za-z0-9][A-Za-z0-9._-]{0,99}")
     reason = req.get("continue_after")
-    if reason is not None and (not isinstance(reason, str) or not REASON_RE.match(reason)
-                               or not slice_id):
+    # isprintable: no control characters, line or paragraph separators, or lone surrogates
+    # (which would fail later, when the harness's argv is encoded).
+    if reason is not None and (not isinstance(reason, str) or not 1 <= len(reason) <= 300
+                               or not reason.isprintable() or not slice_id):
         raise Refused("continue_after must be one line of 1-300 printable characters, with"
                       " slice_id")
     return {"reviewer": reviewer, "repo": real, "base": req["base"], "head": req["head"],
@@ -428,7 +429,7 @@ def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, t
         fields["baseline_ref"] = baseline_ref
     if slice_id:
         fields["slice_id"] = slice_id
-    if continue_after:
+    if continue_after is not None:  # an empty reason is the relay's to refuse
         fields["continue_after"] = continue_after
     rid = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
     qdir, res = requests_dir(adir), results_dir(adir) / rid

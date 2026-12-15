@@ -172,9 +172,8 @@ def reviews(ledger: Path, since: float, skipped: Counter) -> dict:
                     m["late_findings"] += 1
                     m["late_on_flagged_files"] += f.get("path") in flagged
             flagged.update(f.get("path") for f in r.get("findings") or [] if isinstance(f, dict))
-        judged = {}  # (round, finding) -> the latest verdict
-        for v in sorted((r for r in records if r.get("kind") == "verdicts"
-                         and instant(r.get("at")) is not None), key=lambda r: instant(r["at"])):
+        judged = {}  # (round, finding) -> the verdict of the last line in the file
+        for v in (r for r in records if r.get("kind") == "verdicts"):
             for e in v.get("verdicts") if isinstance(v.get("verdicts"), list) else []:
                 if isinstance(e, dict) and e.get("verdict") in ("accepted", "rejected"):
                     judged[(str(v.get("round")), str(e.get("finding")))] = e["verdict"]
