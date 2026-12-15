@@ -345,6 +345,28 @@ class TestPiBaselineAndLedger(unittest.TestCase):
         path = shared.path_for(os.path.join(self.tmp.name, "ledger"), "mixed")
         self.assertEqual(len(shared.read_rounds(path)), 1)
 
+    def test_round_four_needs_a_reason_and_verdicts_are_recorded(self):
+        from pi_review_loop._shared import ledger as shared
+        for n in (1, 2, 3):
+            self._run(f"r{n}", "issues", "--slice-id", "gate")
+        proc, refused, run_dir = self._run("r4", "issues", "--slice-id", "gate",
+                                           "--verdicts", "accepted:1")
+        self.assertEqual(proc.returncode, 5, proc.stdout + proc.stderr)
+        self.assertEqual((refused["state"], refused["round"]), ("INVALID", 4))
+        self.assertIn("--continue-after", proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "review-bundle.md")))
+        path = shared.path_for(os.path.join(self.tmp.name, "ledger"), "gate")
+        (verdicts,) = shared.read_verdicts(path)
+        self.assertEqual((verdicts["round"], verdicts["source"]),
+                         (3, "pi-review-loop"))
+        proc, fourth, _ = self._run("r5", "issues", "--slice-id", "gate",
+                                    "--continue-after", "Critical #1 accepted")
+        self.assertIn(proc.returncode, (1, 4), proc.stdout + proc.stderr)
+        self.assertIn("  - #1 [", proc.stdout)
+        self.assertEqual(fourth["round"], 4)
+        self.assertEqual(shared.read_rounds(path)[-1]["continue_after"],
+                         "Critical #1 accepted")
+
     def test_a_redacted_bundle_makes_a_clean_verdict_scoped(self):
         self._write(".env", "AWS_SECRET_ACCESS_KEY=aaaabbbbccccddddeeeeffff\n")
         proc, result, _ = self._run("r1", "clean")

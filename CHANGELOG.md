@@ -23,6 +23,14 @@ harnesses with their own changelog record their changes there.
     longer reads as an instruction to park.
   - Skills not archived: the never-loaded ones are situational or owner-invoked (handoffs,
     client access, pipy parity), the uninstalled `opus-review-loop` shim costs no context.
+- Review round gate: `codex-review-loop` and `pi-review-loop` refuse a fourth or later round of a
+  `--slice-id` with exit `5` (nothing runs) unless `--continue-after "<finding id or reason>"`
+  names the accepted Critical or the behaviour finding that survived a repair, as the "Review
+  rounds" rule requires; the refusal tells the worker to end the loop and merge. Workers record
+  accepted/rejected per finding in the shared review ledger (`--verdicts`, `verdict` subcommand).
+  `agent-run review --continue-after` carries the reason through the Codex review relay.
+  Docs in both harness skills, `claude-review-loop/reference.md` (ledger format) and
+  `cross-agent-review-cycle`; details in the codex-review-loop changelog.
 - Coordination rules, agent user `vibe`: Jochen's Happy Agent daemon stays permanently (owner
   2026-12-15); Happy Desktop connects to it and to `vibe@studio`, and sessions as `jochen` remain
   for work that needs his access. Only the legacy `happy` CLI daemon is retired, through chezmoi.

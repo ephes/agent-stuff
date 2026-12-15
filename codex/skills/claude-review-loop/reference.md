@@ -117,6 +117,32 @@ two consecutive fix rounds or two consecutive rounds failed to reduce the
 Critical/Warning count; it is a distinct exit so a driver that only knows
 `0`/`1` cannot mistake it for ordinary findings.
 
+Ledger lines (JSONL, one file per `--slice-id`, `<slug>-<sha1 prefix>.jsonl`):
+
+- A round line has no `kind`: `at`, `state`, `model`, `effort`, `counts`,
+  `findings` (`severity`, `path`, `fingerprint`, in the order the harness
+  printed and numbered them), `duration_s`, `baseline_ref`,
+  `baseline_commit`, `scoped`, `run_dir`, and `continue_after` when the round
+  ran past the round gate with that reason. Rounds are numbered by counting
+  round lines only.
+- A verdict line has `"kind": "verdicts"`, `at`, `round` (the round judged),
+  `source` (the harness that wrote it) and `verdicts`, one entry per judged
+  finding: `finding` (its number in that round), `fingerprint`, `severity`,
+  `path` and `verdict` (`accepted` or `rejected`). A later line for the same
+  finding supersedes an earlier one. Readers that count rounds skip every
+  line with a `kind`. An append after a torn last line (no newline) ends that
+  line first, so the new record stays readable.
+
+Round gate: `codex-review-loop` and `pi-review-loop` refuse a round beyond the
+third of a slice with exit `5` (nothing runs) unless the call passes
+`--continue-after`; both also take `--verdicts` and a `verdict` subcommand
+that write verdict lines (codex-review-loop SKILL.md, "Round gate and
+verdicts"). `claude-review-loop` records rounds but has no gate: its main
+`--slice-id` caller is the `agent-run review` relay, whose Codex workers
+review through it by default, and Opus rounds rarely reach a fourth (the relay
+passes `--continue-after` only to `codex-review-loop`). Verdicts on its rounds can
+be recorded with either sibling's `verdict` subcommand.
+
 ## 5. Slot pool
 
 Per-user pool, ten concurrent reviews per harness by default. Live holders

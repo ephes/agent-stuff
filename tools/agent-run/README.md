@@ -199,14 +199,17 @@ revokes the owner's Claude login. So the runner reviews for the worker:
 ```sh
 # inside a Codex run (coordination/rules/codex-common.md tells the worker), committed work only:
 $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous baseline_commit>] \
-   [--slice-id <slug>] [--reviewer claude|codex] [--timeout <s>]
+   [--slice-id <slug> [--continue-after "<reason>"]] [--reviewer claude|codex] [--timeout <s>]
 ```
 
 - `agent-run review` (in the sandbox) refuses a clone with uncommitted changes, resolves `--base`
   and `HEAD` to commit ids, writes a request to `<attempt>/logs/review-relay/<id>.json` (the
   worker's writable log directory), waits for `<attempt>/relay/<id>/done.json`, prints the
   harness output and exits with the harness's status (0 clean, 1 findings, 2 failure or refused,
-  3 lock busy, 4 not converging). Without `<attempt>/relay/ready.json` (no relay: an older
+  3 lock busy, 4 not converging, 5 round gate: `codex` refused a fourth or later round of the
+  slice and nothing ran). `--continue-after` carries the reason such a round is due (an accepted
+  Critical, a behaviour finding that survived a repair, a rebase delta) to `codex-review-loop`;
+  `claude-review-loop` has no round gate and does not get it. Without `<attempt>/relay/ready.json` (no relay: an older
   runner) it gives up after 15 s with exit 2. On its own timeout it only stops waiting: the
   review of those fixed commits may still run and its result still lands there.
 - A thread of the runner (started for every Codex attempt, stopped when the worker's group ends)
@@ -228,7 +231,8 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   the uncommitted change, and runs the harness on the snapshot. Baselines of earlier rounds live
   in that snapshot, so `--baseline-ref` takes only a previous round's `baseline_commit`.
 - The request is worker data and checked, never passed through: only the known fields
-  (`reviewer`, `repo`, `base`, `head`, `baseline_ref`, `slice_id`); `repo` a clone inside
+  (`reviewer`, `repo`, `base`, `head`, `baseline_ref`, `slice_id`, `continue_after`: one line
+  of at most 300 printable characters, only with `slice_id`); `repo` a clone inside
   `~/workspaces/ws-<name>` with a `.git` directory and a path of plain characters; SHA-1 commit
   ids only (the snapshot is a SHA-1 repository); `baseline_ref` only a baseline an earlier round
   of this attempt recorded for that repo; at most 40 requests per attempt. The relay reads each

@@ -167,6 +167,18 @@ boundary in the bundle is instruction-level, not enforcement; the verdict is
 parsed only from the final assistant message, so a `REVIEW: CLEAN` line in a
 diff is never a verdict.
 
+## Round gate and verdicts
+
+Same as `codex-review-loop` (its SKILL.md, "Round gate and verdicts"), with the
+shared ledger code: with `--slice-id`, a round beyond the third of the slice
+exits `5` before anything runs (`INVALID` result naming the refused `round`)
+unless `--continue-after "<finding id or one-line reason>"` names a Critical
+accepted as real in the previous round or a behaviour finding that survived a
+repair; the reason is recorded in the ledger. After exit `5` the loop ends
+(merge, report); never park, never ask. Findings print numbered; record
+verdicts with `--verdicts accepted:1,rejected:2` on the next round or
+`pi-review-loop verdict --slice-id <id> accepted:1,rejected:2` after the last.
+
 ## Flags
 
 `--model`, `--effort` (`medium`, `high`), `--review-deadline` (1500 s),
@@ -175,7 +187,7 @@ diff is never a verdict.
 `--max-diff-bytes-per-file` (256 KB), `--lock-dir`, `--max-concurrent` (10, or
 `PI_REVIEW_MAX_CONCURRENT`; lower only when provider stalls make serialization
 deliberate), `--record-baseline`, `--baseline-ref` (not with `--staged-only`),
-`--slice-id`, `--ledger-dir` (shared ledger).
+`--slice-id`, `--ledger-dir` (shared ledger), `--continue-after`, `--verdicts`.
 
 ## Artifacts (in `--run-dir`)
 

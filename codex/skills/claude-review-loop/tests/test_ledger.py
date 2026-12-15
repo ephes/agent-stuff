@@ -210,6 +210,138 @@ SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE = os.path.join(SKILL_ROOT, "tests", "fake_claude.py")
 
 
+class TestRoundGate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "s.jsonl")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def gate(self, n, reason=None):
+        return ledger.round_gate([round_record([item()])] * n, reason,
+                                 prog="h", slice_id="s")
+
+    def test_three_rounds_run_freely_and_a_fourth_needs_a_reason(self):
+        for n in range(3):
+            self.assertIsNone(self.gate(n))
+        refusal = self.gate(3)
+        self.assertIn("round 4 is refused", refusal)
+        self.assertIn("merge", refusal)
+        self.assertIn("Do not park", refusal)
+        self.assertIn('--continue-after "rebase delta"', refusal)
+        self.assertIsNone(self.gate(5, "accepted Critical #2"))
+
+    def test_the_reason_is_recorded_only_when_given(self):
+        class R:
+            state, items, started_at, ended_at = "ISSUES", [item()], 0.0, 1.0
+            skipped_files = truncations = redactions = []
+        plain = ledger.record_for(result=R, model="m", effort="e", run_dir="r")
+        self.assertNotIn("continue_after", plain)
+        given = ledger.record_for(result=R, model="m", effort="e", run_dir="r",
+                                  continue_after="why")
+        self.assertEqual(given["continue_after"], "why")
+
+    def test_before_round_records_verdicts_then_refuses(self):
+        directory = self.tmp.name
+        path = ledger.path_for(directory, "s")
+        for _ in range(3):
+            ledger.append_round(path, round_record([item()]))
+        kind, message, nxt = ledger.before_round(
+            directory, "s", continue_after=None, verdicts={"1": "rejected"},
+            prog="h")
+        self.assertEqual((kind, nxt), (ledger.GATE_REFUSED, 4))
+        self.assertEqual(len(ledger.read_verdicts(path)), 1)
+        self.assertIsNone(ledger.before_round(
+            directory, "s", continue_after="Critical #1", verdicts=None,
+            prog="h"))
+        kind, message, _ = ledger.before_round(
+            directory, "s", continue_after="x", verdicts={"9": "accepted"},
+            prog="h")
+        self.assertEqual(kind, ledger.GATE_VERDICTS)
+        self.assertIn("no finding 9", message)
+
+
+class TestVerdicts(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "s.jsonl")
+        self.first = [item("Critical", "a.py", "one"), item("Warning", "b.py", "two")]
+        ledger.append_round(self.path, round_record(self.first))
+        ledger.append_round(self.path, round_record([item("Warning", "c.py", "x")]))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parse(self):
+        self.assertEqual(
+            ledger.parse_verdicts(["accepted:1, rejected:2", "Accepted:3"]),
+            {"1": "accepted", "2": "rejected", "3": "accepted"})
+        for bad in (["maybe:1"], ["accepted"], ["accepted:"], [""],
+                    ["accepted:1,rejected:1"]):
+            with self.assertRaises(ValueError, msg=bad):
+                ledger.parse_verdicts(bad)
+
+    def test_verdict_lines_are_not_rounds_and_name_each_finding(self):
+        fp = ledger.fingerprint(self.first[1])
+        record = ledger.append_verdicts(
+            self.path, {"1": "accepted", fp: "rejected"}, round_no=1,
+            source="h", now=5)
+        self.assertEqual(record["kind"], "verdicts")
+        self.assertEqual(
+            [(v["finding"], v["severity"], v["path"], v["verdict"])
+             for v in record["verdicts"]],
+            [(1, "Critical", "a.py", "accepted"), (2, "Warning", "b.py", "rejected")])
+        self.assertEqual(len(ledger.read_rounds(self.path)), 2)
+        self.assertEqual(ledger.read_verdicts(self.path), [record])
+        # The next round is numbered after the rounds alone.
+        rounds = ledger.append_and_read(self.path, round_record([]))
+        self.assertEqual(len(rounds), 3)
+
+    def test_the_latest_round_is_the_default(self):
+        record = ledger.append_verdicts(self.path, {"1": "rejected"})
+        self.assertEqual((record["round"], record["verdicts"][0]["path"]),
+                         (2, "c.py"))
+
+    def test_unknown_round_or_finding_writes_nothing(self):
+        for pairs, round_no in (({"3": "accepted"}, 1), ({"1": "accepted"}, 3),
+                                ({"0123456789ab": "accepted"}, 1),
+                                ({"x": "accepted"}, 1),
+                                ({"1": "accepted",
+                                  ledger.fingerprint(self.first[0]): "rejected"},
+                                 1)):
+            with self.assertRaises(ValueError, msg=pairs):
+                ledger.append_verdicts(self.path, pairs, round_no=round_no)
+        self.assertEqual(ledger.read_verdicts(self.path), [])
+
+    def test_a_torn_last_line_does_not_swallow_the_next_record(self):
+        with open(self.path, "a") as fh:
+            fh.write('{"state": "ISSU')  # a write cut off before its newline
+        record = ledger.append_verdicts(self.path, {"1": "accepted"})
+        self.assertEqual(ledger.read_verdicts(self.path), [record])
+        rounds = ledger.append_and_read(self.path, round_record([]))
+        self.assertEqual(len(rounds), 3)
+        self.assertEqual(len(ledger.read_rounds(self.path)), 3)
+
+    def test_fingerprints_win_over_numbers_and_must_be_unique(self):
+        path = os.path.join(self.tmp.name, "fp.jsonl")
+        digits = {"severity": "Warning", "path": "a.py", "fingerprint": "123456789012"}
+        twin = {"severity": "Warning", "path": "b.py", "fingerprint": "abcdefabcdef"}
+        ledger.append_round(path, {"state": "ISSUES", "counts": {"Warning": 3},
+                                   "findings": [twin, digits, dict(twin)]})
+        record = ledger.append_verdicts(path, {"123456789012": "rejected"})
+        self.assertEqual(record["verdicts"][0]["finding"], 2)
+        with self.assertRaisesRegex(ValueError, "use the printed finding number"):
+            ledger.append_verdicts(path, {"abcdefabcdef": "accepted"})
+        self.assertEqual(ledger.append_verdicts(path, {"3": "accepted"})
+                         ["verdicts"][0]["path"], "b.py")
+
+    def test_a_slice_without_rounds_cannot_take_verdicts(self):
+        with self.assertRaises(ValueError):
+            ledger.append_verdicts(os.path.join(self.tmp.name, "new.jsonl"),
+                                   {"1": "accepted"})
+
+
 class TestLedgerCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

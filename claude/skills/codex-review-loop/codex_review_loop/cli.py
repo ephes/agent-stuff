@@ -22,6 +22,7 @@ from .result import ReviewResult
 from .runner import run_review
 from .states import (CLEAN, CRASHED, FAILED, INVALID, ISSUES,
                      KIND_INTERRUPTED, KIND_LEDGER, KIND_PREFLIGHT, KIND_QUOTA,
+                     KIND_ROUND_GATE,
                      PROVIDER_ERROR)
 from .verdict import REVIEW_SCHEMA
 
@@ -77,7 +78,11 @@ for this round."""
 EXIT_BY_STATE = {CLEAN: 0, ISSUES: 1}  # everything in FAILED -> 2
 # 3 -> no free review slot; 4 -> the slice ledger says the loop is not
 # converging: when another round is due, raise effort and simplify the design
-# first (cross-agent-review-cycle, Review Until Diminishing Returns).
+# first (cross-agent-review-cycle, Review Until Diminishing Returns);
+# 5 -> the round gate refused a round beyond ledger.ROUND_GATE_LIMIT without
+# --continue-after, and nothing ran.
+EXIT_ROUND_GATE = 5
+DEFAULT_LEDGER_DIR = os.path.expanduser("~/.cache/review-loop/ledger")
 
 
 def _positive_int(value):
@@ -204,8 +209,9 @@ def _build_parser():
              "whether the loop is still converging")
     p.add_argument(
         "--ledger-dir",
-        default=os.path.expanduser("~/.cache/review-loop/ledger"),
+        default=DEFAULT_LEDGER_DIR,
         help="per-slice round ledgers, shared with claude- and pi-review-loop")
+    ledger_mod.add_gate_arguments(p)
     return p
 
 
@@ -340,12 +346,34 @@ def _review_in_copy(args, copy, b, evidence, review_root, codex_bin, extra_env,
         return 3
 
 
+def _round_gate(args, verdicts, model, effort):
+    """Exit code when the ledger step before the round refuses it, else None
+    (ledger.before_round)."""
+    outcome = ledger_mod.before_round(
+        args.ledger_dir, args.slice_id, continue_after=args.continue_after,
+        verdicts=verdicts, prog=PROG)
+    if outcome is None:
+        return None
+    kind, message, next_round = outcome
+    if kind == ledger_mod.GATE_VERDICTS:
+        return _fail(args.run_dir, model, message, state=INVALID,
+                     kind=KIND_LEDGER, effort=effort,
+                     access_program=args.cyber_access_program)
+    _fail(args.run_dir, model, message, state=INVALID, kind=KIND_ROUND_GATE,
+          effort=effort, access_program=args.cyber_access_program,
+          slice_id=args.slice_id, round=next_round)
+    return EXIT_ROUND_GATE
+
+
 def main(argv=None, *, codex_bin=None, extra_env=None, quota_check=None):
     """Run one review. `codex_bin`, `extra_env` and `quota_check` exist for
     the test entry point alone; the installed `bin/codex-review-loop` passes
     none, so no environment variable can swap the reviewer in production, and
     production always runs the Codex quota guard."""
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["verdict"]:
+        return ledger_mod.verdicts_main(argv[1:], prog=PROG,
+                                        default_ledger_dir=DEFAULT_LEDGER_DIR)
     try:
         # Inside the handler: building the parser validates the environment's
         # default slot limit, which is an argument error too.
@@ -353,12 +381,20 @@ def main(argv=None, *, codex_bin=None, extra_env=None, quota_check=None):
         args = parser.parse_args(argv)
         if args.cumulative and not args.baseline_ref:
             parser.error("--cumulative needs --baseline-ref")
+        if (args.continue_after or args.verdicts) and not args.slice_id:
+            parser.error("--continue-after and --verdicts need --slice-id")
+        verdicts = (ledger_mod.parse_verdicts(args.verdicts)
+                    if args.verdicts else None)
         model = _resolve_model(args, parser)
-    except _ArgumentError as exc:
+    except (_ArgumentError, ValueError) as exc:
         return _argument_failure(argv, str(exc))
     if not _claim_run_dir(args.run_dir):
         return 2
     effort = args.effort
+    if args.slice_id:
+        refused = _round_gate(args, verdicts, model, effort)
+        if refused is not None:
+            return refused
     if quota_check is None and codex_bin is None:
         from pathlib import Path
 
@@ -502,7 +538,8 @@ def main(argv=None, *, codex_bin=None, extra_env=None, quota_check=None):
         record = ledger_mod.record_for(
             result=result, model=model, effort=effort,
             run_dir=args.run_dir, baseline_ref=result.baseline_ref,
-            baseline_commit=result.baseline_commit)
+            baseline_commit=result.baseline_commit,
+            continue_after=args.continue_after)
         try:
             rounds = ledger_mod.append_and_read(ledger_path, record)
         except OSError as exc:
@@ -532,8 +569,8 @@ def main(argv=None, *, codex_bin=None, extra_env=None, quota_check=None):
     if result.baseline_commit:
         print(f"  baseline={result.baseline_commit}"
               "  (pass to --baseline-ref for the next round)")
-    for it in result.items:
-        print(f"  - [{it['severity']}] {it['path']}: {it['message']}")
+    for number, it in enumerate(result.items, 1):
+        print(f"  - #{number} [{it['severity']}] {it['path']}: {it['message']}")
     if convergence:
         print(f"  LOOP: {convergence['status']} (round {convergence['round']})"
               f" - {convergence['reason']}")

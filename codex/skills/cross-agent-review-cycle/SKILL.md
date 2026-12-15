@@ -181,7 +181,14 @@ The loop:
 2. Another round follows only when the round just adjudicated had a behaviour
    finding. After round 3 that is not enough: a round 4 or later follows only
    on a Critical the worker accepts as real or a behaviour finding that
-   already survived a repair. A round that is due: static checks and the
+   already survived a repair. `codex-review-loop` and `pi-review-loop`
+   enforce this for `--slice-id` runs: such a round needs `--continue-after
+   "<finding id or one-line reason>"` (recorded in the ledger), and without
+   it they exit `5` before anything runs, which ends the loop (step 3), never
+   a retry. The required re-review of a delta a rebase changed (**Tests**,
+   the commit gate) is not such a round: pass `--continue-after "rebase
+   delta"`. Record each finding's verdict in the ledger with `--verdicts` or
+   the `verdict` subcommand (codex-review-loop SKILL.md). A round that is due: static checks and the
    affected tests of the repair (**Tests**), then a fresh re-review of the
    repair delta, each round in its own new `mktemp -d` run directory. A round
    verifies a repair only when its bundle held it: after a scoped round that

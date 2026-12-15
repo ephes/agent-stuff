@@ -62,7 +62,12 @@ WORKSPACE_NAME = "workspace"
 EXIT_BY_STATE = {CLEAN: 0, ISSUES: 1}  # everything in FAILED -> 2
 # 3 -> no free review slot; 4 -> the slice ledger says the loop is not
 # converging: when another round is due, raise effort and simplify the design
-# first (cross-agent-review-cycle, Review Until Diminishing Returns).
+# first (cross-agent-review-cycle, Review Until Diminishing Returns);
+# 5 -> the round gate refused a round beyond the third of the slice without
+# --continue-after, and nothing ran.
+EXIT_ROUND_GATE = 5
+PROG = "pi-review-loop"
+DEFAULT_LEDGER_DIR = os.path.expanduser("~/.cache/review-loop/ledger")
 
 
 def _positive_int(value):
@@ -126,9 +131,10 @@ def _build_parser():
              "round of one implementation slice, whichever harness runs it.")
     p.add_argument(
         "--ledger-dir",
-        default=os.path.expanduser("~/.cache/review-loop/ledger"),
+        default=DEFAULT_LEDGER_DIR,
         help="directory holding per-slice round ledgers, shared with "
              "claude-review-loop")
+    ledger_mod.add_gate_arguments(p)
     return p
 
 
@@ -182,7 +188,19 @@ def _quota_block():
 
 
 def main(argv=None, *, quota_block=None):
-    args = _build_parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["verdict"]:
+        return ledger_mod.verdicts_main(argv[1:], prog=PROG,
+                                        default_ledger_dir=DEFAULT_LEDGER_DIR)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if (args.continue_after or args.verdicts) and not args.slice_id:
+        parser.error("--continue-after and --verdicts need --slice-id")
+    try:
+        verdicts = (ledger_mod.parse_verdicts(args.verdicts)
+                    if args.verdicts else None)
+    except ValueError as exc:
+        parser.error(str(exc))
     os.makedirs(args.run_dir, exist_ok=True)
     existing = [name for name in os.listdir(args.run_dir)]
     if existing:
@@ -195,6 +213,21 @@ def main(argv=None, *, quota_block=None):
     os.makedirs(os.path.dirname(args.lock_dir) or ".", exist_ok=True)
 
     model = args.model or "unresolved"
+    if args.slice_id:
+        gated = ledger_mod.before_round(
+            args.ledger_dir, args.slice_id, continue_after=args.continue_after,
+            verdicts=verdicts, prog=PROG)
+        if gated is not None:
+            kind, message, next_round = gated
+            print(f"{PROG}: {message}", file=sys.stderr)
+            now = time.monotonic()
+            refused = kind == ledger_mod.GATE_REFUSED
+            ReviewResult(state=INVALID, items=[], model=model, cost=None,
+                         started_at=now, ended_at=now, error=message,
+                         slice_id=args.slice_id if refused else None,
+                         round=next_round).write(
+                             os.path.join(args.run_dir, "result.json"))
+            return EXIT_ROUND_GATE if refused else 2
     blocked = (quota_block or _quota_block)()
     if blocked:
         # Pi reviews on the openai-codex subscription, which spends paid
@@ -337,6 +370,7 @@ def main(argv=None, *, quota_block=None):
             result=result, model=model, effort=args.effort, run_dir=args.run_dir,
             baseline_ref=result.baseline_ref,
             baseline_commit=result.baseline_commit,
+            continue_after=args.continue_after,
         )
         try:
             # One lock across the append and the read: a concurrent review of
@@ -364,8 +398,8 @@ def main(argv=None, *, quota_block=None):
     if result.baseline_commit:
         print(f"  baseline={result.baseline_commit}"
               "  (pass to --baseline-ref for the next round)")
-    for it in result.items:
-        print(f"  - [{it['severity']}] {it['path']}: {it['message']}")
+    for number, it in enumerate(result.items, 1):
+        print(f"  - #{number} [{it['severity']}] {it['path']}: {it['message']}")
     if convergence:
         print(f"  LOOP: {convergence['status']} (round {convergence['round']})"
               f" - {convergence['reason']}")

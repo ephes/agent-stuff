@@ -237,12 +237,42 @@ cause, printed after `failure:`. A quarantined, never-approved Codex binary
 in `error`: run `codex --version` once in a Terminal on the logged-in screen
 and confirm the dialog, or `xattr -d com.apple.quarantine <binary>`.
 
+## Round gate and verdicts
+
+The harness enforces the round rule of `coordination/rules/common.md` ("Review
+rounds") for every `--slice-id` run; without `--slice-id` there is no history
+and no gate.
+
+- `5` round gate: the slice already has three recorded rounds (any reviewer;
+  the ledger is shared) and the call gave no `--continue-after`. Nothing ran:
+  no quota check, bundle or Codex; `result.json` is `INVALID` with
+  `failure_kind` `round_gate` and the refused `round`. Never retry it as a
+  harness failure. The loop ends: regression tests for the repairs made after
+  the last round, static checks and affected tests, merge, and report after
+  which round and why the loop ended. Never park, never ask the owner.
+- `--continue-after "<finding id or one-line reason>"`: run round 4 or later
+  because of a Critical you accepted as real in the previous round or a
+  behaviour finding that survived a repair; nothing else qualifies. Raise the
+  effort and simplify the design first. The re-review of a delta a rebase
+  changed is required whatever the round: `--continue-after "rebase delta"`.
+  The reason goes into the round's ledger line as `continue_after`; through
+  the relay it is `agent-run review --continue-after`.
+- Verdicts: findings print numbered (`- #1 [Warning] ...`). Record your
+  judgement of each with the next round, `--verdicts accepted:1,rejected:2`
+  (recorded before the gate, so also on a refused round), or after the last
+  round with
+  `python3 <skill>/bin/codex-review-loop verdict --slice-id "$slice_id" accepted:1,rejected:2`
+  (`--round N` for an earlier round; ids are the printed numbers or ledger
+  fingerprints; a fingerprint two findings share is refused). An unknown round
+  or finding records nothing and exits `2`.
+
 ## Flags
 
 `--model`, `--effort` (`high`, `medium`), `--cyber-access-program`
 (`standard`, `daybreak_blue`, `daybreak_red`; security reviews only),
 `--context-file`, `--evidence-file`, `--record-baseline`, `--baseline-ref`,
-`--cumulative`, `--slice-id`, `--ledger-dir` (shared ledger), `--staged-only`,
+`--cumulative`, `--slice-id`, `--ledger-dir` (shared ledger), `--continue-after`,
+`--verdicts` (round gate and verdicts, above), `--staged-only`,
 `--max-bundle-bytes` (2 MB), `--max-file-size`, `--max-diff-bytes-per-file`,
 `--max-context-file-size`, `--max-evidence-file-size`, `--stall-timeout`,
 `--startup-timeout`, `--review-deadline`, `--exit-grace`, `--lock-dir`,

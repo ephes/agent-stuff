@@ -53,6 +53,7 @@ ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")  # the snapshot is a SHA-1 repository
 SLICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 PATH_RE = re.compile(r"^/[A-Za-z0-9._/@+-]{1,500}$")
+REASON_RE = re.compile(r"[^\x00-\x1f\x7f]{1,300}\Z")  # one line, no control characters
 HEADING = "## Runner review relay"
 
 
@@ -93,7 +94,7 @@ def check_request(req, ws):
     """The checked request (dict of plain values); Refused on anything off-shape."""
     if not isinstance(req, dict):
         raise Refused("request is not a JSON object")
-    known = {"reviewer", "repo", "base", "head", "baseline_ref", "slice_id"}
+    known = {"reviewer", "repo", "base", "head", "baseline_ref", "slice_id", "continue_after"}
     if set(req) - known:
         raise Refused("request has unknown fields")
     reviewer = req.get("reviewer", DEFAULT_REVIEWER)
@@ -116,8 +117,13 @@ def check_request(req, ws):
     slice_id = req.get("slice_id")
     if slice_id is not None and (not isinstance(slice_id, str) or not SLICE_RE.match(slice_id)):
         raise Refused("slice_id must match [A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+    reason = req.get("continue_after")
+    if reason is not None and (not isinstance(reason, str) or not REASON_RE.match(reason)
+                               or not slice_id):
+        raise Refused("continue_after must be one line of 1-300 printable characters, with"
+                      " slice_id")
     return {"reviewer": reviewer, "repo": real, "base": req["base"], "head": req["head"],
-            "baseline_ref": ref, "slice_id": slice_id}
+            "baseline_ref": ref, "slice_id": slice_id, "continue_after": reason}
 
 
 def prepare_snapshot(adir, req, baselines=()):
@@ -151,6 +157,9 @@ def harness_argv(req, adir, snap, rid):
         argv.append(f"--slice-id={req['slice_id']}")
     if req["baseline_ref"]:
         argv.append(f"--baseline-ref={req['baseline_ref']}")
+    # Only codex-review-loop has the round gate (claude-review-loop takes no such flag).
+    if req.get("continue_after") and req["reviewer"] == "codex":
+        argv.append(f"--continue-after={req['continue_after']}")
     return argv
 
 
@@ -395,7 +404,7 @@ def _resolve(repo, rev):
 
 
 def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, timeout=4 * 3600,
-            out=None, err=None, sleep=time.sleep):
+            out=None, err=None, sleep=time.sleep, continue_after=None):
     """Drop a request for the commits ``base..HEAD`` of ``repo``, wait for the result, print the
     harness output. Returns the exit status (the harness's, 2 when nothing was reviewed)."""
     out, err = out or sys.stdout, err or sys.stderr
@@ -419,6 +428,8 @@ def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, t
         fields["baseline_ref"] = baseline_ref
     if slice_id:
         fields["slice_id"] = slice_id
+    if continue_after:
+        fields["continue_after"] = continue_after
     rid = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
     qdir, res = requests_dir(adir), results_dir(adir) / rid
     start = time.monotonic()

@@ -8,6 +8,20 @@
   `timeout -k 10 110`; paths inside the copy are relative, the review root and files the prompt
   names are read where they are. The skill text starts the harness in Claude Code with
   `run_in_background` and a timeout of at least an hour instead of "foreground only".
+- Round gate (ops-meta `reviews/session-patterns-20261215.md`, finding 1: 26 % of Sol rounds
+  ran past the third, with no falling finding count): with `--slice-id`, a fourth or later round
+  of a slice exits `5` before the quota guard, the bundle or Codex run (`INVALID`,
+  `failure_kind` `round_gate`, the refused `round`) unless `--continue-after "<reason>"` names the
+  accepted Critical or the behaviour finding that survived a repair; the reason is stored in the
+  round's ledger line as `continue_after`. Findings print numbered (`- #1 [...]`), and
+  `--verdicts accepted:1,rejected:2` (before the gate, so a refused round still records them) or
+  `codex-review-loop verdict --slice-id <id> ...` write a `"kind": "verdicts"` line per judged
+  round into the shared ledger. Older ledgers read unchanged; round lines still carry no `kind`.
+  The gate and verdict code lives in the shared `claude_review_loop/ledger.py`; `pi-review-loop`
+  enforces the same gate, `claude-review-loop` (the Codex workers' relay reviewer) does not;
+  `agent-run review --continue-after` carries the reason to a relayed `codex-review-loop`. A
+  rebase-delta re-review passes `--continue-after "rebase delta"`. Appends to a ledger whose last
+  line is torn now end that line first (it used to swallow the next round).
 - Daybreak without the model aliases: OpenAI turns off `gpt-daybreak-blue-latest` and
   `gpt-daybreak-red-latest` on 2026-12-18 and asks headless runs for a concrete Daybreak-capable
   model with `-c daybreak=true`. Checked live on 2026-12-15 (Codex 0.177.4): the catalogue marks

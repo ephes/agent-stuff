@@ -696,3 +696,108 @@ class TestCliRounds(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRoundGate(unittest.TestCase):
+    """coordination/rules/common.md, "Review rounds": a round 4 or later of a
+    slice runs only with a stated reason, and the caller's verdicts on each
+    finding land in the shared ledger."""
+
+    def setUp(self):
+        self.fx = RepoFixture()
+        self.path = ledger_mod.path_for(self.fx.ledger, "s1")
+
+    def tearDown(self):
+        self.fx.cleanup()
+
+    def rounds(self, n):
+        for _ in range(n):
+            proc, _, _ = self.fx.run("issues", "--slice-id", "s1")
+            # 4 from round 3 on: the same finding keeps coming back.
+            self.assertIn(proc.returncode, (1, 4), proc.stderr)
+
+    def test_round_four_is_refused_before_anything_runs(self):
+        self.rounds(3)
+        proc, result, run_dir = self.fx.run("issues", "--slice-id", "s1")
+        self.assertEqual(proc.returncode, 5, proc.stderr)
+        self.assertEqual((result["state"], result["failure_kind"]),
+                         ("INVALID", "round_gate"))
+        self.assertEqual((result["slice_id"], result["round"]), ("s1", 4))
+        self.assertIn("--continue-after", proc.stderr)
+        self.assertIn("Do not park", proc.stderr)
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "review-root")))
+        self.assertEqual(len(ledger_mod.read_rounds(self.path)), 3)
+
+    def test_continue_after_runs_round_four_and_records_the_reason(self):
+        self.rounds(3)
+        proc, result, _ = self.fx.run("issues", "--slice-id", "s1",
+                                      "--continue-after", "#1  survived\nrepair")
+        self.assertEqual(proc.returncode, 4, proc.stderr)
+        self.assertEqual(result["round"], 4)
+        rounds = ledger_mod.read_rounds(self.path)
+        self.assertEqual(rounds[-1]["continue_after"], "#1 survived repair")
+        self.assertNotIn("continue_after", rounds[0])
+
+    def test_without_slice_id_there_is_no_gate_and_the_flags_are_refused(self):
+        proc, result, _ = self.fx.run("issues", "--continue-after", "x")
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(result["state"], "INVALID")
+        self.assertIn("need --slice-id", result["error"])
+
+    def test_findings_are_numbered_and_verdicts_recorded_with_the_next_round(self):
+        proc, _, _ = self.fx.run("issues", "--slice-id", "s1")
+        self.assertIn("  - #1 [", proc.stdout)
+        proc, _, _ = self.fx.run("issues", "--slice-id", "s1",
+                                 "--verdicts", "accepted:1")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        (record,) = ledger_mod.read_verdicts(self.path)
+        self.assertEqual(record["round"], 1)
+        self.assertEqual(record["source"], "codex-review-loop")
+        self.assertEqual([(v["finding"], v["verdict"]) for v in record["verdicts"]],
+                         [(1, "accepted")])
+        self.assertEqual(len(ledger_mod.read_rounds(self.path)), 2)
+
+    def test_verdicts_are_recorded_even_when_the_gate_refuses(self):
+        self.rounds(3)
+        proc, _, _ = self.fx.run("issues", "--slice-id", "s1",
+                                 "--verdicts", "rejected:1")
+        self.assertEqual(proc.returncode, 5, proc.stderr)
+        (record,) = ledger_mod.read_verdicts(self.path)
+        self.assertEqual((record["round"], record["verdicts"][0]["verdict"]),
+                         (3, "rejected"))
+
+    def test_an_unknown_finding_fails_before_the_review(self):
+        self.rounds(1)
+        proc, result, run_dir = self.fx.run("issues", "--slice-id", "s1",
+                                            "--verdicts", "accepted:7")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertEqual((result["state"], result["failure_kind"]),
+                         ("INVALID", "ledger"))
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "review-root")))
+        self.assertEqual(ledger_mod.read_verdicts(self.path), [])
+
+    def test_a_malformed_verdict_is_an_invalid_invocation(self):
+        proc, result, _ = self.fx.run("issues", "--slice-id", "s1",
+                                      "--verdicts", "maybe:1")
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(result["state"], "INVALID")
+
+    def test_the_verdict_subcommand_records_the_last_round(self):
+        import contextlib
+        import io
+        from codex_review_loop import cli
+        self.rounds(1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["verdict", "--slice-id", "s1", "--ledger-dir",
+                             self.fx.ledger, "rejected:1"])
+        self.assertEqual(code, 0)
+        self.assertIn("0 accepted, 1 rejected", out.getvalue())
+        (record,) = ledger_mod.read_verdicts(self.path)
+        self.assertEqual(record["verdicts"][0]["verdict"], "rejected")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["verdict", "--slice-id", "other", "--ledger-dir",
+                             self.fx.ledger, "rejected:1"])
+        self.assertEqual(code, 2)
+        self.assertIn("no recorded round", err.getvalue())

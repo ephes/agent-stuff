@@ -697,8 +697,8 @@ def _main(argv=None):
     if result.baseline_commit:
         print(f"  baseline={result.baseline_commit}"
               "  (pass to --baseline-ref for the next round)")
-    for it in result.items:
-        print(f"  - [{it['severity']}] {it['path']}: {it['message']}")
+    for number, it in enumerate(result.items, 1):
+        print(f"  - #{number} [{it['severity']}] {it['path']}: {it['message']}")
     if result.denied_tool_uses:
         print(f"  denied: {len(result.denied_tool_uses)} out-of-scope call(s)"
               " refused by Claude (see denied_tool_uses)")

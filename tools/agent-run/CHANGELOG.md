@@ -14,6 +14,11 @@
     prek). `ps`/`nice` stay blocked: Codex has no setting for its seatbelt profile.
   - The headless runner note welcomes read-only Explore subagents in the foreground (proposal 6).
 
+- Review relay: `agent-run review --continue-after "<reason>"` (request field `continue_after`,
+  one printable line of at most 300 characters, only with `slice_id`) passes the reason for a
+  fourth or later round to `codex-review-loop`, whose new round gate otherwise refuses it with
+  exit 5. `claude-review-loop` has no gate and does not receive it.
+
 - Implementation runs verify checkout origins before bundling work or reporting a clean handoff.
   A uniquely matching renamed clone works even when another checkout has the expected name.
 

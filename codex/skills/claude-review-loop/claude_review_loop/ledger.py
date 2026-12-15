@@ -11,6 +11,12 @@ So each completed round appends one summary-safe line here, keyed by slice, and
 the harness reads them back to decide whether another round is still worth
 running. Only counts, paths, and fingerprints are stored: no finding text, no
 repository content.
+
+Two more kinds of line share the file. A round record may carry
+`continue_after`, the reason its caller gave for running a round beyond
+ROUND_GATE_LIMIT. A line with `"kind": "verdicts"` is not a round: it records
+the caller's judgement (accepted or rejected) of findings of an earlier round.
+Round lines carry no `kind`, so every older ledger still reads unchanged.
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
 
 CONVERGED = "converged"
@@ -30,6 +37,14 @@ ESCALATE = "escalate"
 REPEAT_ROUND_LIMIT = 3
 # Rounds in a row that fail to reduce the required-finding count.
 STALL_ROUND_LIMIT = 2
+# Rounds a slice may have before another one needs a stated reason
+# (coordination/rules/common.md, "Review rounds": a round 4 or later only after
+# a Critical accepted as real or a behaviour finding that survived a repair).
+ROUND_GATE_LIMIT = 3
+
+VERDICTS_KIND = "verdicts"
+VERDICTS = ("accepted", "rejected")
+_FINGERPRINT = re.compile(r"[0-9a-f]{12}")
 
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _NOISE = re.compile(r"[^a-z]+")
@@ -130,11 +145,17 @@ def read_rounds(path):
                     record = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(record, dict):
+                if _is_round(record):
                     rounds.append(_clean_counts(record))
     except OSError:
         return []
     return rounds
+
+
+def _is_round(record):
+    """Round lines carry no `kind`; verdict lines (and any later kind) are not
+    rounds and must not be counted as one."""
+    return isinstance(record, dict) and "kind" not in record
 
 
 def append_round(path, record):
@@ -162,22 +183,47 @@ def append_and_read(path, record):
     append in between, which would number this round wrongly and attach the
     other run's convergence status to this result.
     """
+    return _locked(path, lambda rounds: record)
+
+
+def _locked(path, build):
+    """Under the exclusive lock: read the slice's rounds, let `build` turn them
+    into the line to append (None appends nothing), append it, and return the
+    rounds as they stand afterwards."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    line = json.dumps(record, sort_keys=True) + "\n"
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        os.write(fd, line.encode("utf-8"))
-        os.lseek(fd, 0, os.SEEK_SET)
-        raw = b""
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            raw += chunk
+        raw = _read_all(fd)
+        rounds = _decode(raw)
+        record = build(rounds)
+        if record is not None:
+            line = json.dumps(record, sort_keys=True) + "\n"
+            if raw and not raw.endswith(b"\n"):
+                # A torn last write: end it first, or this line would be glued
+                # to it and both would be unreadable.
+                line = "\n" + line
+            os.write(fd, line.encode("utf-8"))
+            if _is_round(record):
+                rounds.append(_clean_counts(json.loads(json.dumps(record))))
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+    return rounds
+
+
+def _read_all(fd):
+    os.lseek(fd, 0, os.SEEK_SET)
+    raw = b""
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        raw += chunk
+    return raw
+
+
+def _decode(raw):
     rounds = []
     for line in raw.decode("utf-8", errors="replace").split("\n"):
         line = line.strip()
@@ -187,15 +233,15 @@ def append_and_read(path, record):
             parsed = json.loads(line)
         except ValueError:
             continue
-        if isinstance(parsed, dict):
+        if _is_round(parsed):
             rounds.append(_clean_counts(parsed))
     return rounds
 
 
 def record_for(*, result, model, effort, run_dir, baseline_ref=None,
-               baseline_commit=None, now=None):
+               baseline_commit=None, now=None, continue_after=None):
     counts, findings = summarize(result.items)
-    return {
+    record = {
         "at": round(now if now is not None else time.time(), 3),
         "state": result.state,
         "model": model,
@@ -209,6 +255,239 @@ def record_for(*, result, model, effort, run_dir, baseline_ref=None,
                        or result.redactions),
         "run_dir": run_dir,
     }
+    if continue_after:
+        record["continue_after"] = continue_after
+    return record
+
+
+def round_gate(rounds, continue_after=None, *, prog, slice_id):
+    """None when the next round of the slice may run, else why it may not.
+
+    Rounds 1 to ROUND_GATE_LIMIT always may. A later one runs only when the
+    caller states the reason the rule allows; the harness cannot judge that
+    reason, it only makes it explicit and records it.
+    """
+    if len(rounds) < ROUND_GATE_LIMIT or continue_after:
+        return None
+    return (
+        f"slice {slice_id!r} already has {len(rounds)} recorded review rounds; "
+        f"round {len(rounds) + 1} is refused and nothing ran. A round "
+        f"{ROUND_GATE_LIMIT + 1} or later follows only a Critical you accepted "
+        "as real in the previous round or a behaviour finding that survived a "
+        "repair (coordination/rules/common.md, \"Review rounds\"). Otherwise "
+        "the loop ends here: give each repair made after the last round a "
+        "regression test that fails without it, run the static checks and the "
+        "affected tests, merge, and report after which round and why the loop "
+        "ended. Do not park the slice and do not ask the owner. If such a "
+        "finding exists, rerun with raised effort and a simpler design, adding "
+        f"--continue-after \"<finding id or one-line reason>\" ({prog}); the "
+        "required re-review of a delta a rebase changed takes "
+        "--continue-after \"rebase delta\"."
+    )
+
+
+def parse_verdicts(specs):
+    """`accepted:<id>,rejected:<id>,...` (one or more specs) -> {id: verdict}.
+
+    An id is a finding's 1-based number in its round (as the harness prints it)
+    or its 12-character fingerprint from the ledger. Raises ValueError.
+    """
+    pairs = {}
+    for spec in specs:
+        for token in spec.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            verdict, sep, ident = token.partition(":")
+            verdict, ident = verdict.strip().lower(), ident.strip()
+            if not sep or verdict not in VERDICTS or not ident:
+                raise ValueError(
+                    f"bad verdict {token!r}: expected accepted:<id> or "
+                    "rejected:<id>, the id being a finding number or a "
+                    "fingerprint")
+            if pairs.get(ident, verdict) != verdict:
+                raise ValueError(f"finding {ident} is both accepted and rejected")
+            pairs[ident] = verdict
+    if not pairs:
+        raise ValueError("no verdicts given")
+    return pairs
+
+
+def _verdicts_record(rounds, pairs, round_no, now, source):
+    if not rounds:
+        raise ValueError("the slice has no recorded round to judge")
+    if round_no is None:
+        round_no = len(rounds)
+    if not 1 <= round_no <= len(rounds):
+        raise ValueError(
+            f"round {round_no} is not recorded; the slice has {len(rounds)}")
+    findings = rounds[round_no - 1]["findings"]
+    chosen = {}
+    for ident, verdict in pairs.items():
+        if _FINGERPRINT.fullmatch(ident):
+            matches = [n for n, f in enumerate(findings, 1)
+                       if f.get("fingerprint") == ident]
+            if not matches:
+                raise ValueError(
+                    f"round {round_no} has no finding with fingerprint {ident}")
+            if len(matches) > 1:
+                raise ValueError(
+                    f"fingerprint {ident} matches findings "
+                    f"{', '.join(map(str, matches))} of round {round_no}; "
+                    "use the printed finding number")
+            number = matches[0]
+        elif ident.isdigit():
+            number = int(ident)
+            if not 1 <= number <= len(findings):
+                raise ValueError(
+                    f"round {round_no} has no finding {number} (it has "
+                    f"{len(findings)})")
+        else:
+            raise ValueError(
+                f"bad finding id {ident!r}: a number or a 12-character "
+                "fingerprint")
+        if chosen.get(number, verdict) != verdict:
+            raise ValueError(f"finding {number} is both accepted and rejected")
+        chosen[number] = verdict
+    entries = []
+    for number in sorted(chosen):
+        finding = findings[number - 1]
+        entries.append({
+            "finding": number,
+            "fingerprint": finding.get("fingerprint"),
+            "severity": finding.get("severity"),
+            "path": finding.get("path"),
+            "verdict": chosen[number],
+        })
+    return {
+        "kind": VERDICTS_KIND,
+        "at": round(now if now is not None else time.time(), 3),
+        "round": round_no,
+        "source": source,
+        "verdicts": entries,
+    }
+
+
+def append_verdicts(path, pairs, *, round_no=None, now=None, source=None):
+    """Record verdicts on findings of one round (the latest by default).
+
+    The round is resolved and the line appended under the same lock as rounds,
+    so "the latest round" cannot move underneath. Returns the record written.
+    Raises ValueError when the round or a finding does not exist; nothing is
+    written then.
+    """
+    written = {}
+
+    def build(rounds):
+        written["record"] = _verdicts_record(rounds, pairs, round_no, now,
+                                             source)
+        return written["record"]
+
+    _locked(path, build)
+    return written["record"]
+
+
+def read_verdicts(path):
+    """Every verdict line of a slice, oldest first. A later line for the same
+    finding supersedes an earlier one."""
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and record.get("kind") == VERDICTS_KIND:
+                    out.append(record)
+    except OSError:
+        return []
+    return out
+
+
+def add_gate_arguments(parser):
+    """The round gate's and the verdicts' flags, the same in every harness
+    that enforces the gate."""
+    parser.add_argument(
+        "--continue-after", type=_reason, metavar="REASON",
+        help="with --slice-id: run a round beyond the third of the slice. "
+             "REASON names the Critical accepted as real in the previous "
+             "round, or the behaviour finding that survived a repair (finding "
+             "id or one line); it is written to the ledger")
+    parser.add_argument(
+        "--verdicts", action="append", default=[], metavar="SPEC",
+        help="with --slice-id: before this round, record the verdicts on the "
+             "previous round's findings, e.g. accepted:1,rejected:2 "
+             "(repeatable; same as the `verdict` subcommand)")
+
+
+def _reason(value):
+    import argparse
+
+    value = " ".join(value.split())
+    if not value:
+        raise argparse.ArgumentTypeError("must name a finding or a reason")
+    if len(value) > 300:
+        raise argparse.ArgumentTypeError("keep it to one line (300 characters)")
+    return value
+
+
+GATE_VERDICTS = "verdicts"
+GATE_REFUSED = "round_gate"
+
+
+def before_round(ledger_dir, slice_id, *, continue_after, verdicts, prog):
+    """Record the caller's verdicts on the latest round, then apply the round
+    gate. Returns None when the round may run, else (kind, message, round):
+    GATE_VERDICTS when the verdicts could not be recorded, GATE_REFUSED when
+    the gate refuses the round. Called before anything is prepared, so a
+    refused round costs nothing."""
+    path = path_for(ledger_dir, slice_id)
+    try:
+        if verdicts:
+            append_verdicts(path, verdicts, source=prog)
+    except (OSError, ValueError) as exc:
+        return GATE_VERDICTS, f"--verdicts: {exc}", None
+    rounds = read_rounds(path)
+    refusal = round_gate(rounds, continue_after, prog=prog, slice_id=slice_id)
+    if refusal is None:
+        return None
+    return GATE_REFUSED, refusal, len(rounds) + 1
+
+
+def verdicts_main(argv, *, prog, default_ledger_dir):
+    """`<harness> verdict --slice-id ID accepted:1,rejected:2`: record the
+    caller's verdicts in the shared ledger. Exit 0 on success, 2 otherwise."""
+    import argparse
+
+    p = argparse.ArgumentParser(
+        prog=f"{prog} verdict",
+        description="Record whether each finding of a review round was "
+                    "accepted or rejected, in the slice's shared ledger.")
+    p.add_argument("--slice-id", required=True)
+    p.add_argument("--ledger-dir", default=default_ledger_dir)
+    p.add_argument("--round", type=int, dest="round_no",
+                   help="the round judged (default: the latest recorded)")
+    p.add_argument("verdicts", nargs="+", metavar="VERDICT",
+                   help="accepted:<id> or rejected:<id>, comma-separated or "
+                        "repeated; <id> is the finding number the harness "
+                        "printed (#1, #2, ...) or its ledger fingerprint")
+    try:
+        args = p.parse_args(argv)
+    except SystemExit as exc:
+        return 0 if exc.code == 0 else 2
+    path = path_for(args.ledger_dir, args.slice_id)
+    try:
+        record = append_verdicts(path, parse_verdicts(args.verdicts),
+                                 round_no=args.round_no, source=prog)
+    except (ValueError, OSError) as exc:
+        print(f"{prog} verdict: {exc}", file=sys.stderr)
+        return 2
+    accepted = sum(1 for v in record["verdicts"] if v["verdict"] == "accepted")
+    print(f"VERDICTS: round {record['round']} of slice {args.slice_id}: "
+          f"{accepted} accepted, {len(record['verdicts']) - accepted} rejected "
+          f"(ledger {path})")
+    return 0
 
 
 def assess(rounds):
