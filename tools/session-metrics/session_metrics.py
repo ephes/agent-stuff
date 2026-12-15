@@ -240,6 +240,9 @@ def agent_runs(root: Path, since: float, skipped: Counter) -> dict:
                 problems[classify(record["text"])] += 1
                 problem_runs.add(adir.parent.name)
         brief = read_text(adir / "brief.md", skipped, root)
+        if brief is None:  # a start the runner refused (e.g. a bad brief-kind) writes no brief.md
+            run = attempt.get("run") if isinstance(attempt.get("run"), dict) else {}
+            brief = run.get("brief") if isinstance(run.get("brief"), str) else None
         if brief is not None:
             brief = coordinator_part(brief)
             briefs["count"] += 1

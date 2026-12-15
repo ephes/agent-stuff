@@ -109,6 +109,15 @@ class AgentRunTest(Fixture):
         kinds = self.collect()["agent_run"]["briefs"]["with_brief_kind"]
         self.assertEqual(kinds, {"invalid": 4, "deploy": 1})
 
+    def test_a_refused_start_is_judged_from_the_saved_run(self):
+        self.attempt("r1", "a1", "claude", "")
+        adir = self.runs / "r1" / "a1"
+        (adir / "brief.md").unlink()  # agent-run refused the start before writing it
+        (adir / "attempt.json").write_text(json.dumps({
+            "started_at": iso(NOW - DAY), "dispatch": {"pool": "claude"},
+            "run": {"brief": "# r1\nbrief-kind: code\nbrief-kind: deploy\n"}}))
+        self.assertEqual(self.collect()["agent_run"]["briefs"]["with_brief_kind"], {"invalid": 1})
+
     def test_a_symlinked_run_folder_counts_once(self):
         self.attempt("r1", "a1", "claude", "# r1\n")
         (self.runs / "alias").symlink_to(self.runs / "r1")
