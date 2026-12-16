@@ -23,7 +23,7 @@ FAKE = TOOL / "tests" / "fake_agent.py"
 FAKE_STARTER = TOOL / "tests" / "fake_starter.py"
 sys.path.insert(0, str(TOOL))
 
-from agent_run import api, cli, handoff, launch, problems, proc, rules, runner, schedule, secretscan, store, ticks, vibe  # noqa: E402
+from agent_run import afterboot, api, cli, handoff, launch, problems, proc, rules, runner, schedule, secretscan, store, ticks, vibe  # noqa: E402
 from tests import fake_server  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -1016,7 +1016,7 @@ class DeliverTests(Base):
             "name": name, "attempt_id": aid, "host": "studio",
             "runner_pid": runner_pid or dead.pid, "runner_start": "Thu Jan 1 00:00:00 1970",
             "created_at": created or store.iso(), "phase": phase, "pgid": pgid,
-            "run": {"name": name, "kind": "worker"}})
+            "run": {"name": name, "kind": "worker"}, "requested_run_as": ""})
         (adir / "worker.log").write_text("line 1\nlast words\n")
         return adir
 
@@ -1050,6 +1050,165 @@ class DeliverTests(Base):
         finally:
             p.kill()
             p.wait()
+
+    # A reboot of the host: an attempt created before the boot is dead for sure ------------------
+    def boot_after(self, adir):
+        created = store.parse_iso(store.read_json(adir / "attempt.json")["created_at"])
+        return mock.patch.dict(os.environ, AGENT_RUN_BOOT_TIME=str(created.timestamp() + 60))
+
+    def test_attempt_before_boot_is_settled_although_its_pgid_is_taken(self):
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)  # a reused pgid after the boot
+        try:
+            adir = self._fake_attempt("rb1", "running", pgid=p.pid)
+            with self.boot_after(adir):
+                ticks.deliver(self.client, start_assigned=False)
+        finally:
+            p.kill()
+            p.wait()
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("unknown", body["state"])
+        self.assertIn("host rebooted at", body["report"])
+        self.assertIn("last words", body["report"])
+        self.assertTrue(store.read_json(adir / ticks.REBOOTED)["boot"])
+
+    def test_young_starting_attempt_before_boot_failed_without_model(self):
+        adir = self._fake_attempt("rb2", "starting")
+        with self.boot_after(adir):
+            ticks.deliver(self.client, start_assigned=False)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("failed", body["state"])
+        self.assertFalse(body["model_ran"])
+        self.assertIn("host rebooted", body["report"])
+
+    def test_attempt_after_boot_keeps_the_old_checks(self):
+        adir = self._fake_attempt("rb3", "starting")
+        created = store.parse_iso(store.read_json(adir / "attempt.json")["created_at"])
+        with mock.patch.dict(os.environ, AGENT_RUN_BOOT_TIME=str(created.timestamp() - 60)):
+            ticks.deliver(self.client, start_assigned=False)
+        self.assertEqual([], self.st.finish_bodies)  # young starting attempt: left alone
+        self.assertFalse((adir / ticks.REBOOTED).exists())
+
+    def test_unknown_boot_time_keeps_the_old_checks(self):
+        with mock.patch.object(proc, "boot_time", return_value=None):
+            self.assertIsNone(ticks.before_boot({"created_at": "2026-12-16T09:00:00+00:00"}))
+        self.assertIsNone(ticks.before_boot({"created_at": None}, boot=1.0))
+        self.assertIsNone(ticks.before_boot({"created_at": "2026-12-16T09:00:00"}, boot=2e9))  # naive
+        self.assertEqual(2e9, ticks.before_boot({"created_at": "2026-12-16T09:00:00+00:00"}, boot=2e9))
+
+    def test_boot_time_reads_this_host(self):
+        with mock.patch.dict(os.environ, {"AGENT_RUN_BOOT_TIME": ""}):
+            boot = proc.boot_time()
+        self.assertIsNotNone(boot)
+        self.assertLess(boot, time.time())
+
+    def test_after_boot_restarts_and_starts_the_killed_run_once(self):
+        adir = self._fake_attempt("rb4", "running", pgid=dead_pgid())
+        spawned = []
+        with self.boot_after(adir):
+            out = afterboot.after_boot(self.client, self.client, spawn=lambda n: spawned.append(n) or 4242)
+            again = afterboot.after_boot(self.client, self.client, spawn=lambda n: spawned.append(n) or 1)
+        self.assertEqual(["rb4"], self.st.restarts)
+        self.assertEqual(["rb4"], spawned)
+        self.assertEqual("restarted", out[0]["outcome"])
+        self.assertIn("pid 4242", out[0]["detail"])
+        self.assertEqual([], again)
+        self.assertEqual("restarted", store.read_json(adir / ticks.REBOOTED)["restart"])
+
+    def test_after_boot_dry_run_changes_nothing(self):
+        adir = self._fake_attempt("rb5", "running", pgid=dead_pgid())
+        with self.boot_after(adir):
+            pending = afterboot.after_boot(self.client, self.client, dry_run=True)  # not settled yet
+            self.assertEqual(["pending"], [r["outcome"] for r in pending])
+            ticks.deliver(self.client, start_assigned=False)
+            out = afterboot.after_boot(self.client, self.client, dry_run=True, spawn=self.fail)
+        self.assertEqual("would-restart", out[0]["outcome"])
+        self.assertEqual([], self.st.restarts)
+        self.assertNotIn("restart", store.read_json(adir / ticks.REBOOTED))
+
+    def test_after_boot_leaves_runs_the_coordinator_already_handled(self):
+        a = self._fake_attempt("rb6", "running", pgid=dead_pgid())
+        with self.boot_after(a):
+            ticks.deliver(self.client, start_assigned=False)
+            self.st.runs["rb6"]["state"] = "cancelled"
+            out = afterboot.after_boot(self.client, self.client, spawn=self.fail)
+        self.assertEqual(("skipped", "the run is cancelled"), (out[0]["outcome"], out[0]["detail"]))
+        self.assertEqual("skipped", store.read_json(a / ticks.REBOOTED)["restart"])
+        b = self._fake_attempt("rb7", "running", pgid=dead_pgid())
+        with self.boot_after(b):
+            ticks.deliver(self.client, start_assigned=False)
+            self.st.runs["rb7"]["last_attempt"] = {"attempt_id": "newer"}
+            out = afterboot.after_boot(self.client, self.client, spawn=self.fail)
+        self.assertEqual("a newer attempt exists", out[-1]["detail"])
+        self.assertEqual([], self.st.restarts)
+
+    def test_after_boot_reports_pre_boot_attempts_another_deliver_holds(self):
+        adir = self._fake_attempt("rb8", "running", pgid=dead_pgid())
+        with self.boot_after(adir):
+            held = runner.delivery_lock(adir)  # the login's deliver tick is busy with it
+            try:
+                out = afterboot.after_boot(self.client, self.client, spawn=self.fail)
+            finally:
+                held.close()
+            self.assertEqual("pending", out[0]["outcome"])
+            out = afterboot.after_boot(self.client, self.client, spawn=lambda n: 1)
+        self.assertEqual("restarted", out[0]["outcome"])
+
+    def test_after_boot_leaves_vibe_runs_to_the_coordinator(self):
+        adir = self._fake_attempt("rb9", "running", pgid=dead_pgid())
+        store.update_json(adir / "attempt.json", requested_run_as="vibe")  # before the start answer
+        with self.boot_after(adir), mock.patch.object(vibe, "secure_report", return_value=("saved", "")):
+            out = afterboot.after_boot(self.client, self.client, spawn=self.fail)
+        self.assertEqual(("skipped", "ran as vibe; the coordinator restarts it"), (out[0]["outcome"], out[0]["detail"]))
+        self.assertEqual([], self.st.restarts)
+
+    def test_after_boot_does_not_start_a_run_a_runner_holds(self):
+        adir = self._fake_attempt("rb10", "running", pgid=dead_pgid())
+        with self.boot_after(adir):
+            ticks.deliver(self.client, start_assigned=False)
+            held = runner.lock("rb10")
+            try:
+                out = afterboot.after_boot(self.client, self.client, spawn=self.fail, wait_s=0)
+            finally:
+                held.close()
+        self.assertEqual("queued", out[0]["outcome"])
+
+    def test_after_boot_leaves_a_start_of_unknown_account_to_the_coordinator(self):
+        adir = self._fake_attempt("rb11", "starting")
+        att = store.read_json(adir / "attempt.json")
+        del att["requested_run_as"]  # written by an older runner
+        store.write_json(adir / "attempt.json", att)
+        with self.boot_after(adir):
+            out = afterboot.after_boot(self.client, self.client, spawn=self.fail)
+        self.assertEqual("account of the start unknown; the coordinator restarts it", out[0]["detail"])
+        self.assertEqual([], self.st.restarts)
+
+    def test_after_boot_resumes_a_start_after_an_interrupted_call(self):
+        adir = self._fake_attempt("rb12", "running", pgid=dead_pgid())
+        with self.boot_after(adir):
+            ticks.deliver(self.client, start_assigned=False)
+            with mock.patch.object(afterboot, "_lock_free", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):  # cut off between restart and start
+                    afterboot.after_boot(self.client, self.client, spawn=self.fail)
+            self.assertEqual("restarting", store.read_json(adir / ticks.REBOOTED)["restart"])
+            out = afterboot.after_boot(self.client, self.client, spawn=lambda n: 7)
+        self.assertEqual(["rb12"], self.st.restarts)  # not restarted twice
+        self.assertEqual(("restarted", "started here (pid 7)"), (out[0]["outcome"], out[0]["detail"]))
+
+    def test_runner_records_the_requested_account_before_its_start(self):
+        self.st.add_run(name="rb13")
+        with mock.patch.object(api.Client, "start", side_effect=api.Unreachable("lost answer")), \
+                mock.patch.object(runner, "START_DEADLINE_S", 0.1):
+            self.assertEqual(runner.EX_NOAPP, runner.run_attempt("rb13", self.client, run_as="vibe"))
+        (adir,) = self.attempt_dirs("rb13")
+        self.assertEqual("vibe", store.read_json(adir / "attempt.json")["requested_run_as"])
+
+    def test_after_boot_cli_needs_a_coordinator_token(self):
+        r = self.agent_run("after-boot", "--env-file", os.devnull, WORK_API_URL="", WORK_API_TOKEN="")
+        self.assertEqual(2, r.returncode)
+        self.assertIn("no coordinator token", r.stderr)
+        r = self.agent_run("after-boot", "--json")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual({"runs": []}, json.loads(r.stdout))
 
     def test_deliver_starts_runs_assigned_here(self):
         self.st.add_run(name="d6", assigned_host="studio")

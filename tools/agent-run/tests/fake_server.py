@@ -31,6 +31,7 @@ class State:
         self.review = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
                        "effort": "high"}
         self.finish_bodies = []
+        self.restarts = []         # run names restarted
 
     def add_run(self, **fields):
         run = {"state": "queued", "host_requirement": "any", "assigned_host": "", "integrates": False,
@@ -133,6 +134,14 @@ class Handler(BaseHTTPRequestHandler):
         run, action = st.runs[m.group(1)], m.group(2)
         if action is None and method == "GET":
             return self._send(200, {"run": run})
+        if action == "restart" and method == "POST":
+            if run.get("current_attempt"):
+                return self._send(409, {"error": "active attempt"})
+            if run["state"] not in ("failed", "cancelled", "unknown", "finished", "queued"):
+                return self._send(409, {"error": f"run is {run['state']}"})
+            run["state"] = "queued"
+            st.restarts.append(run["name"])
+            return self._send(200, run)
         if action == "assign":
             run["assigned_host"] = body["host"]
             return self._send(200, {"run": run})
@@ -257,6 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                      finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
             a["state"] = {"finished": "done"}.get(state, state)
             run["state"], run["current_attempt"] = state, None
+            run["last_attempt"] = {"attempt_id": aid, "state": a["state"]}
             return self._send(200, {"state": state})
         return self._send(404, {"error": "no route"})
 

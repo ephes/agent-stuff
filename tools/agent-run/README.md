@@ -22,6 +22,7 @@ A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
 $A <name>                 # one attempt of a queued run (same as: $A run <name>)
 $A <name> --run-as vibe   # the same, the worker as the agent account (read-only Codex scouts)
 $A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
+$A after-boot             # after a reboot: restart and start the runs it killed (coordinator token)
 $A schedule               # planner tick, only on the scheduler_host (every minute)
 $A plan-round scout250    # one implement run per repo of a finished scout run (--dry-run)
 $A resync                 # after a work-app restore, while dispatch is paused (work-ledger docs/runs-restore.md)
@@ -387,13 +388,38 @@ still stops the pass.
   `resync` finds the attempt ended in the app). An attempt
   without result whose runner (pid **and** start time) is gone **and** whose process group is
   empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
-  `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. Then it
+  `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. An
+  attempt created before the host's last boot (`sysctl kern.boottime`, `/proc/stat` on Linux;
+  `AGENT_RUN_BOOT_TIME` overrides it) is dead for sure: it is settled at once, without the process
+  group, relay and starting checks (a pgid reused after the boot kept it pending before), its
+  report names the reboot (`host rebooted at …`), and `rebooted.json` in the attempt directory
+  marks it for `after-boot`. `deliver` also runs at load (the login), not only every 5 minutes. Then it
   starts up to `AGENT_RUN_SPAWN_MAX` queued runs assigned to this host per tick (default 3),
   even on the host without an active scheduler. Locked runs and runs refused locally in the
   past 10 minutes are skipped without using a slot. If a network error, timeout, 5xx response or incomplete
   list prevents the runner from reading assigned runs, `deliver` repeats the lookup once immediately.
   Each lookup may itself restart once if the list changes. If both lookups fail, assigned runs
   wait for a later tick.
+- `after-boot [--dry-run] [--json] [--env-file ~/.config/work/env]` (run by the after-reboot
+  LaunchAgent, tools/after-reboot, right after the login): settles dead attempts as `deliver`
+  does (without starting anything), then for every attempt marked `rebooted.json` and delivered
+  it restarts the run with the coordinator token, the same call as `work run restart` (the work
+  app keeps its rules: no active attempt, no final handoff), but only when the run is still
+  `unknown` or `failed` and that attempt is still its newest (a run the coordinator already
+  restarted, cancelled or acknowledged into another state is left alone), and starts it here
+  detached as the coordinator would (`agent-run <name>`; the work app may still block the start,
+  e.g. `dispatch_paused` or host placement, and the normal ticks start it later; a run a local runner
+  already holds is not started twice). Runs that ran or were started as `vibe` (`run_as`, the `requested_run_as` the runner
+  writes before its start call, or the dispatch) are skipped: a bare restart could start them as the
+  owner. A run lock still busy after 30 s gives `queued` (restarted, not started here). Each marker is handled once; its outcome goes back into `rebooted.json`:
+  `restarted` (and started here), `queued` (restarted, but its run lock stayed busy for 30 s; not
+  retried, the after-reboot checklist names it for the coordinator), `refused`, `skipped`.
+  `restarting` is written between the restart and the start, so a cut-off call starts the run next
+  time without restarting it twice. An attempt from before this version that was cut off before its
+  start answer has no `requested_run_as`; its account is unknown and it is skipped. Attempts from before the boot that are not settled and delivered yet
+  (the login's `deliver` holds them, the work app is away) are listed as `pending`, and the caller
+  tries again.
+  This is the one exception to "nothing restarts by itself": only runs a reboot killed.
 - `resync` (only in the restore window: the work app refuses it with 409 unless dispatch is paused,
   see work-ledger `docs/runs-restore.md`): for each local attempt of the last 14 days that the server had started, sends the run
   (the run record of the start answer; the server compares only kind and item of a run it still

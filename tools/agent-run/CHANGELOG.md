@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- After a reboot (ops-meta `reviews/reboot-resilienz-20261216.md`, proposal 3): `deliver` settles
+  an attempt created before the host's last boot at once (no process outlives a reboot), without
+  the process-group, relay and starting-grace checks, so a pgid reused after the boot no longer
+  keeps it pending; the report says `host rebooted at …` and `rebooted.json` marks the attempt.
+  New `agent-run after-boot` (run by the after-reboot LaunchAgent): restarts each such run with the
+  coordinator token, as `work run restart` does, when it is still `unknown`/`failed` and that
+  attempt is its newest, and starts it here (not runs that ran as `vibe`; those stay with the
+  coordinator); each marker is handled once, and attempts not delivered yet are reported `pending`. The chezmoi
+  LaunchAgent `agent-run-deliver` now also runs at load.
+
 - Workers as the agent account `vibe` (ops-meta `reviews/agent-run-vibe-starter-plan-20261216.md`,
   step 1), off by default: `agent-run <name> --run-as vibe`, or `run_as: "vibe"` in the work app's
   `dispatch`, starts a read-only Codex scout through the root-owned starter `agent-run-vibe`

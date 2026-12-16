@@ -39,6 +39,7 @@ configuration or unreadable/invalid state, 3 another check holds the lock.
 | `agent-auth:<login>:warn` | `auth-expiring` | every `AUTH_CHECK_MIN` (one reading stands until the next): `agent-auth check --json` (tools/agent-auth) reports a warning for that login of this host: a token that expires within 30 days, a Claude account without a token file (keychain login only), a Codex login not refreshed for 14 days or on an API key; on every host, also the secondary (only it can read its own logins) |
 | `agent-auth:<login>:crit` | `auth-broken` | the same reading reports that login broken: expired token, token file with a wrong mode or content, no login at all, Codex `auth.json` missing |
 | `agent-auth-check` | `auth-check-failed` | `agent-auth check` did not answer with its JSON |
+| `rebooted` | `host-rebooted` | work-app mode, only on `COORDINATOR_HOST` (studio), also as the secondary: this host booted (`sysctl kern.boottime`) after the coordinator's last work-app heartbeat. The coordinator's 30-minute check is a job of its Claude Desktop session and did not survive the reboot; the notification asks for the skill `coordinator-start`. An owner step like the logins: told at once, no diagnosis run; resolved by the coordinator's first heartbeat after the boot |
 | `swap` | `swap-high` | swap in use (`sysctl -n vm.swapusage`) stayed above `SWAP_THRESHOLD_GB` for `SWAP_SUSTAIN_MIN`; an unreadable value never opens the finding but keeps an open one open (a failed read is no recovery) |
 
 Notes:
@@ -239,6 +240,8 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `AGENT_AUTH_BIN` | `../agent-auth/bin/agent-auth` | run with `PYTHON_BIN` |
 | `HEAVY_SLOT_BIN` | `../heavy-slot/bin/heavy-slot` | read with `PYTHON_BIN` for the capacity in the work-app heartbeat |
 | `COORDINATOR_AGENT` | `coordinator` | heartbeat agent of the coordinator (work-app mode) |
+| `COORDINATOR_HOST` | `studio` | host of the coordinator session: only its watchdog reports `host-rebooted` |
+| `BOOT_TIME` | (sysctl) | test hook: boot time in epoch seconds instead of `sysctl -n kern.boottime` |
 | `HUNG_HEARTBEAT_MIN` | 15 | work-app mode: minutes without attempt heartbeat before `worker-stuck` |
 | `HUNG_PROGRESS_MIN` | 60 | work-app mode: minutes of unchanged progress before `worker-stuck` |
 | `PRIMARY_STALE_MIN` | 30 | work-app mode: the primary rule (above): up to this age of the primary's heartbeat the secondary drops its findings except `waiter-stopped` |

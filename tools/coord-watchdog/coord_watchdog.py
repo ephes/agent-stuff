@@ -44,6 +44,10 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "STATE_DIR": ("", "path"),  # default: <COORD_DIR>/watchdog (file), ~/.local/state/coord-watchdog (workapp)
     "HOST": ("", "str"),  # default: short host name (workapp: own heartbeat watchdog-<host>, primary check)
     "COORDINATOR_AGENT": ("coordinator", "str"),
+    # The host of the coordinator session (Claude Desktop, ~/projects/matters): its watchdog reports
+    # `host-rebooted` when the host booted after the coordinator's last heartbeat (its 30-minute check
+    # is a session job and does not survive a reboot).
+    "COORDINATOR_HOST": ("studio", "str"),
     "HUNG_HEARTBEAT_MIN": ("15", "float"),
     "HUNG_PROGRESS_MIN": ("60", "float"),
     "PRIMARY_STALE_MIN": ("30", "float"),
@@ -115,6 +119,7 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "LOADAVG": ("", "str"),
     "SWAPUSAGE": ("", "str"),  # instead of `sysctl -n vm.swapusage`
     "NOW": ("", "float"),
+    "BOOT_TIME": ("", "float"),  # instead of `sysctl -n kern.boottime`
 }
 
 
@@ -415,6 +420,8 @@ class CheckResult:
     info: list[str] = field(default_factory=list)
     # Work-app mode: this cycle's `heavy-slot --status --json` (read once: findings and heartbeat).
     slots: dict = field(default_factory=dict)
+    # Work-app mode: the coordinator's last heartbeat (None: none or not read this cycle).
+    coord_seen: float | None = None
 
     def add(self, key: str, kind: str, detail: str) -> None:
         self.findings.append(Finding(key, kind, detail))
@@ -728,6 +735,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
         return True
+    res.coord_seen = beats.get(cfg.s("COORDINATOR_AGENT"))
     primary = active_flag(flags, "watchdog_primary") or "studio"
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
     if primary != cfg.host:
@@ -738,7 +746,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
             return False
         res.add("primary", "primary-stale",
                 f"primary watchdog-{primary} " + (f"last seen {minutes(now - seen)} ago" if seen else "never seen"))
-    coord = beats.get(cfg.s("COORDINATOR_AGENT"))
+    coord = res.coord_seen
     if coord is None:
         res.add("heartbeat", "heartbeat-stale", f"no work-app heartbeat {cfg.s('COORDINATOR_AGENT')}")
     elif now - coord > cfg.f("HEARTBEAT_MIN") * 60:
@@ -773,6 +781,38 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     res.info.append(f"runs active {len(active)}, unacknowledged since switch "
                     f"{sum(1 for k in res.findings if k.kind in ('report-unacked', 'run-unknown'))}")
     return True
+
+
+def boot_time(cfg: Config) -> float | None:
+    """This host's boot time (epoch seconds), or None when it cannot be read."""
+    if cfg.raw["BOOT_TIME"]:
+        return cfg.f("BOOT_TIME")
+    try:
+        out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=10).stdout
+        return float(re.search(r"sec = (\d+)", out).group(1))
+    except (OSError, subprocess.SubprocessError, AttributeError, ValueError):
+        return None
+
+
+def check_reboot(cfg: Config, state: dict, res: CheckResult) -> None:
+    """Workapp mode, on COORDINATOR_HOST: the host booted after the coordinator's last heartbeat.
+    The coordinator's 30-minute check died with the session; only coordinator-start brings it back.
+    Resolves only with the coordinator's first heartbeat after the boot: a cycle that cannot read
+    the heartbeat or the boot time keeps an open finding open."""
+    if cfg.host != cfg.s("COORDINATOR_HOST").lower():
+        return
+    boot = boot_time(cfg)
+    if res.coord_seen is None or boot is None:
+        known = state.get("findings", {}).get("rebooted")
+        if known:
+            res.add("rebooted", "host-rebooted", known.get("detail", "host rebooted"))
+        return
+    if res.coord_seen < boot:
+        stamp = time.strftime("%d.%m. %H:%M", time.localtime(boot))
+        res.add("rebooted", "host-rebooted",
+                f"{cfg.host} neu gestartet ({stamp}), Koordinator-Heartbeat zuletzt "
+                f"{time.strftime('%H:%M', time.localtime(res.coord_seen))}: Koordinator-Sitzung mit "
+                "dem Skill coordinator-start neu anstoßen")
 
 
 def heavy_slot_status(cfg: Config) -> dict:
@@ -824,7 +864,12 @@ def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult
 AUTH_KINDS = {"warn": "auth-expiring", "crit": "auth-broken"}
 AUTH_NAME = re.compile(r"[a-z0-9][a-z0-9@._-]{0,39}")
 # Findings only the owner can resolve: no diagnosis run, the notification goes out at once.
-OWNER_STEP_KINDS = {"auth-expiring", "auth-broken", "auth-check-failed"}
+OWNER_STEP_KINDS = {"auth-expiring", "auth-broken", "auth-check-failed", "host-rebooted"}
+# Title and reason of an owner step's notification (default: a login to check).
+OWNER_STEP_NOTES = {
+    "host-rebooted": ("Koordinations-Watchdog: Rechner neu gestartet",
+                      "Eigentümerschritt: Koordinator neu anstoßen (Skill coordinator-start), kein Diagnoselauf"),
+}
 
 
 def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
@@ -911,6 +956,8 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         check_stopped_waiters(cfg, now, state, res)
         # Host-local too: only this host's watchdog can read its logins.
         check_agent_auth(cfg, now, state, res)
+        # And its boot time.
+        check_reboot(cfg, state, res)
         return res
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)
@@ -1121,8 +1168,9 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
     direct = [k for k, e in known.items() if e["diag"] in reasons and not e["notified"]]
     # Owner steps one note each: several logins failing together never overflow one work-app note.
     for k in [k for k in direct if known[k]["diag"] == "owner-step"]:
-        notify(cfg, "Koordinations-Watchdog: Anmeldung prüfen",
-               f"{k}: {known[k]['detail']} | {reasons['owner-step']}", now)
+        title, why = OWNER_STEP_NOTES.get(known[k]["kind"], ("Koordinations-Watchdog: Anmeldung prüfen",
+                                                             reasons["owner-step"]))
+        notify(cfg, title, f"{k}: {known[k]['detail']} | {why}", now)
         known[k]["notified"] = True
     direct = [k for k in direct if not known[k]["notified"]]
     if direct:

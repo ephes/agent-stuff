@@ -496,7 +496,9 @@ def run_attempt(name, client=None, run_as=None):
     store.write_json(adir / "attempt.json", {
         "name": name, "attempt_id": aid, "host": host, "runner_pid": os.getpid(),
         "runner_start": proc.start_time(os.getpid()), "created_at": store.iso(),
-        "phase": "starting"})
+        "phase": "starting",
+        # before the start call: after-boot must not restart a `--run-as vibe` start as the owner
+        "requested_run_as": run_as or ""})
     t0 = time.monotonic()
     try:
         resp = api.retry(lambda: client.start(name, aid, host, os.getpid()),

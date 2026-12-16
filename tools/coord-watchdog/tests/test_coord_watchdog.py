@@ -1030,6 +1030,40 @@ class WorkAppMode(unittest.TestCase):
         rc, out = self.run_check()
         self.assertEqual(self.keys(out), ["heartbeat"])
 
+    def test_host_rebooted_after_the_coordinator_heartbeat(self):
+        boot = {"CW_BOOT_TIME": str(T0 - 10 * MIN)}
+        self.beats({"coordinator": 30, "watchdog-studio": 1})
+        rc, out = self.run_check(extra=boot)
+        self.assertEqual((rc, self.keys(out)), (1, ["rebooted"]))
+        calls = self.calls.read_text()
+        # an owner step: told at once (herdr and the work-app note), no diagnosis run
+        self.assertIn("herdr notification show Koordinations-Watchdog: Rechner neu gestartet", calls)
+        self.assertIn("work note coord-watchdog Koordinations-Watchdog: Rechner neu gestartet: rebooted: studio"
+                      " neu gestartet", calls)
+        self.assertIn("coordinator-start", calls)
+        self.assertEqual("owner-step", json.loads((self.tmp / "state" / "state.json").read_text())
+                         ["findings"]["rebooted"]["diag"])
+        rc, out = self.run_check(now=T0 + 5 * MIN, extra=boot)
+        self.assertEqual(1, self.calls.read_text().count("Rechner neu gestartet:"))  # once per finding
+        # an unreadable work app keeps it open (no resolution, no second notification)
+        (self.data / "down").write_text("")
+        rc, out = self.run_check(now=T0 + 6 * MIN, extra=boot)
+        self.assertIn("rebooted", self.keys(out))
+        (self.data / "down").unlink()
+        rc, out = self.run_check(now=T0 + 7 * MIN, extra=boot)
+        self.assertEqual(1, self.calls.read_text().count("Rechner neu gestartet:"))
+        # the coordinator's first heartbeat after the boot resolves it
+        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 10 * MIN)
+        rc, out = self.run_check(now=T0 + 10 * MIN, extra=boot)
+        self.assertEqual((rc, self.keys(out)), (0, []))
+
+    def test_host_rebooted_only_on_the_coordinator_host(self):
+        self.beats({"coordinator": 30, "watchdog-studio": 1})
+        rc, out = self.run_check(extra={"CW_BOOT_TIME": str(T0 - 10 * MIN), "CW_COORDINATOR_HOST": "atlas"})
+        self.assertEqual((rc, self.keys(out)), (0, []))
+        rc, out = self.run_check(extra={"CW_BOOT_TIME": str(T0 - 40 * MIN)})  # booted before the heartbeat
+        self.assertEqual((rc, self.keys(out)), (0, []))
+
     def test_expired_watchdog_primary_returns_to_studio(self):
         self.flags([{"name": "watchdog_primary", "value": "atlas", "active": False,
                      "expires_at": self.iso(T0 - MIN)}])

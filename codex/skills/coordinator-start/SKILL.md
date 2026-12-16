@@ -16,6 +16,15 @@ file flow (window until about 2026-12-17; the file says `file` or is missing)
 use [file-flow.md](file-flow.md) for the rules file, the v1.1 prompt and the
 runner reference.
 
+After a reboot of the Studio the 30-minute check is gone with the session:
+coord-watchdog reports `host-rebooted` (note on `coord-watchdog`) until the
+first heartbeat after the boot. Independently the after-reboot LaunchAgent
+repairs ssh keys, tunnel and relay sync and restarts the runs the reboot
+killed (`agent-run after-boot`), for up to 20 minutes after the login. Do not
+assume it finished: read `~/.local/state/after-reboot/latest.txt` (or `work
+notes reboot-resilience`) and act on `offen`, `Handgriff nötig`, `Hinweis`
+and `missed` lines; runs it skipped or the work app refused are yours.
+
 ## 1. Load the rules
 
 Load `multi-agent-coordination` and `work-ledger` (they reference

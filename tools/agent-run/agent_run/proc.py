@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -22,6 +23,33 @@ def start_time(pid):
         return None
     text = " ".join(out.stdout.split())
     return text or None
+
+
+def boot_time():
+    """This host's boot time (epoch seconds), or None when unknown. ``AGENT_RUN_BOOT_TIME`` (epoch
+    seconds) overrides it for tests and the simulation of a reboot."""
+    forced = os.environ.get("AGENT_RUN_BOOT_TIME")
+    if forced:
+        try:
+            return float(forced)
+        except ValueError:
+            return None
+    try:
+        out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True,
+                             timeout=10).stdout
+        m = re.search(r"sec = (\d+)", out)
+        if m:
+            return float(m.group(1))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:  # Linux
+        with open("/proc/stat") as fh:
+            for line in fh:
+                if line.startswith("btime "):
+                    return float(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def alive(pid, started):

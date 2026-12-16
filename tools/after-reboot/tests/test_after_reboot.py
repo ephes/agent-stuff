@@ -1,0 +1,325 @@
+"""after-reboot against a fake host: no launchctl, ssh-agent, network or work app is touched."""
+import contextlib
+import getpass
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOL))
+
+import after_reboot as ar  # noqa: E402
+
+BOOT = 1_800_000_000.0
+ME = getpass.getuser()
+
+
+class FakeHost:
+    def __init__(self, now=BOOT + 300, login=BOOT + 60):
+        self.t = now
+        self.login = login
+        self.jobs_ = {ar.SSH_ADD: {"pid": None, "last_exit": 1},
+                      ar.RELAY_SYNC: {"pid": None, "last_exit": 1},
+                      ar.PACSERVER: {"pid": 900, "last_exit": None},
+                      ar.TUNNELS[0]: {"pid": 901, "last_exit": None},
+                      ar.AGENT_RUN: {"pid": None, "last_exit": 0}}
+        self.keys = 2
+        self.tunnel_after = 0  # passes until the tunnel is up
+        self.passes = 0
+        self.kicked = []
+        self.cmds = []
+        self.agent_run_out = (0, json.dumps({"runs": []}), "")
+        self.procs = [(700, ME, login, "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow console"),
+                      (900, ME, BOOT + 100, "/usr/bin/python3 -m http.server 21444")]
+        self.list_rows = []
+
+    def boot_time(self):
+        return BOOT
+
+    def processes(self):
+        return self.procs
+
+    def job(self, label):
+        return self.jobs_.get(label)
+
+    def jobs(self):
+        return self.list_rows
+
+    def kickstart(self, label):
+        self.kicked.append(label)
+        if label == ar.SSH_ADD:
+            self.jobs_[label]["last_exit"], self.keys = 0, 3
+        if label == ar.RELAY_SYNC:
+            self.jobs_[label]["last_exit"] = 0
+        return 0
+
+    def ssh_keys(self):
+        return self.keys
+
+    def port_open(self, port):
+        self.passes += 1
+        return self.passes > self.tunnel_after
+
+    def http_ok(self, url):
+        return True
+
+    def network_ok(self, name):
+        return True
+
+    def run(self, cmd, timeout=600):
+        self.cmds.append(cmd)
+        if "after-boot" in cmd:
+            return self.agent_run_out
+        return 0, "", ""
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+    def now(self):
+        return self.t
+
+
+class AfterRebootTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="after-reboot-test-"))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AR_")}
+        env.update(AR_STATE_DIR=str(self.tmp), AR_INTERVAL_S="20", AR_DEADLINE_MIN="20", AR_WINDOW_MIN="60")
+        self.env = mock.patch.dict(os.environ, env, clear=True)
+        self.env.start()
+        self.out = contextlib.redirect_stdout(io.StringIO())
+        self.out.__enter__()
+
+    def tearDown(self):
+        self.out.__exit__(None, None, None)
+        self.env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def state(self):
+        return json.loads((self.tmp / "state.json").read_text())
+
+    def notes(self, host):
+        return [c for c in host.cmds if c[:2] == ["work", "note"]]
+
+    def notifications(self, host):
+        return [c for c in host.cmds if c[0] == "osascript"]
+
+    def test_repairs_ssh_and_relay_after_the_tunnel_then_reports_once(self):
+        host = FakeHost()
+        host.tunnel_after = 2
+        self.assertEqual(0, ar.main([], host))
+        # ssh-add-keychain at once; client-relay-sync only once the tunnel was up
+        self.assertEqual([ar.SSH_ADD, ar.RELAY_SYNC], host.kicked)
+        self.assertEqual("ok", self.state()["boots"][str(int(BOOT))]["status"])
+        self.assertEqual(3, self.state()["expected_keys"])
+        notes = self.notes(host)
+        self.assertEqual(1, len(notes))
+        self.assertEqual("reboot-resilience", notes[0][2])
+        self.assertIn("alles ok", notes[0][3])
+        self.assertEqual([], self.notifications(host))  # nothing left for the owner
+        self.assertIn("alles ok", (self.tmp / "latest.txt").read_text())
+        self.assertTrue(any("after-boot" in c for c in host.cmds))
+        # the next LaunchAgent interval: handled, nothing runs
+        again = FakeHost()
+        self.assertEqual(0, ar.main([], again))
+        self.assertEqual([], again.kicked)
+        self.assertEqual([], again.cmds)
+
+    def test_a_boot_first_seen_long_after_the_login_is_only_recorded(self):
+        host = FakeHost(now=BOOT + 3 * 3600)
+        host.jobs_[ar.SSH_ADD]["last_exit"] = 0
+        host.keys = 3
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual([], host.kicked)
+        self.assertEqual([], host.cmds)
+        self.assertEqual("missed", self.state()["boots"][str(int(BOOT))]["status"])
+        self.assertEqual(3, self.state()["expected_keys"])
+        self.assertIn("nichts angestoßen", (self.tmp / "latest.txt").read_text())
+
+    def test_fewer_keys_than_before_is_kicked_again(self):
+        (self.tmp / "state.json").write_text(json.dumps({"expected_keys": 3}))
+        host = FakeHost()
+        host.jobs_[ar.SSH_ADD]["last_exit"] = 0  # exit 0, but a key is missing
+        host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual([ar.SSH_ADD], host.kicked)
+
+    def test_deadline_leaves_a_note_and_a_notification(self):
+        host = FakeHost()
+        host.tunnel_after = 10**6  # the tunnel never comes
+        self.assertEqual(1, ar.main([], host))
+        self.assertEqual([ar.SSH_ADD], host.kicked)  # relay waits for the tunnel
+        self.assertEqual("open", self.state()["boots"][str(int(BOOT))]["status"])
+        self.assertIn("Handgriff nötig", self.notes(host)[0][3])
+        self.assertIn("Tunnel", self.notifications(host)[0][-1])
+        self.assertLessEqual(host.t, BOOT + 300 + 20 * 60)  # no pass after the deadline
+        self.assertGreaterEqual(host.t, BOOT + 300 + 19 * 60)
+
+    def test_ssh_kicks_are_bounded(self):
+        host = FakeHost()
+        host.kickstart = lambda label: host.kicked.append(label) or 0  # never helps
+        ar.main([], host)
+        self.assertEqual(ar.SSH_KICKS, host.kicked.count(ar.SSH_ADD))
+        self.assertIn("nach 5 Anstößen", (self.tmp / "latest.txt").read_text())
+
+    def test_runs_wait_for_the_work_app(self):
+        host = FakeHost()
+        host.agent_run_out = (ar.EX_NOAPP, "", "unreachable")
+        calls = []
+
+        def run(cmd, timeout=600):
+            host.cmds.append(cmd)
+            if "after-boot" in cmd:
+                calls.append(1)
+                return host.agent_run_out if len(calls) < 3 else (0, json.dumps({"runs": [
+                    {"run": "w1", "outcome": "restarted"}]}), "")
+            return 0, "", ""
+        host.run = run
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual(3, len(calls))
+        self.assertIn("restarted w1", self.notes(host)[0][3])
+
+    def test_refused_or_skipped_runs_are_told_to_the_owner(self):
+        host = FakeHost()
+        host.agent_run_out = (0, json.dumps({"runs": [
+            {"run": "w1", "outcome": "refused", "detail": "HTTP 409: handoff merged"}]}), "")
+        self.assertEqual(0, ar.main([], host))
+        text = (self.tmp / "latest.txt").read_text()
+        self.assertIn("[Hinweis] agent-run: refused w1 – w1: HTTP 409: handoff merged", text)
+        self.assertIn("refused w1", self.notifications(host)[0][-1])
+
+    def test_runs_wait_for_the_ssh_keys(self):
+        host = FakeHost()
+        host.kickstart = lambda label: host.kicked.append(label) or 0  # keys never come
+        ar.main([], host)
+        self.assertFalse(any("after-boot" in c for c in host.cmds))
+        self.assertIn("wartet auf Netz und SSH-Schlüssel", (self.tmp / "latest.txt").read_text())
+
+    def test_a_failed_note_is_sent_by_a_later_interval(self):
+        host = FakeHost()
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.keys = 3
+        real = host.run
+        host.run = lambda cmd, timeout=600: (1, "", "down") if cmd[:2] == ["work", "note"] else real(cmd, timeout)
+        ar.main([], host)
+        self.assertIn("note_pending", self.state()["boots"][str(int(BOOT))])
+        later = FakeHost(now=BOOT + 900)
+        self.assertEqual(0, ar.main([], later))
+        self.assertEqual(1, len(self.notes(later)))
+        self.assertEqual([], later.kicked)
+        self.assertNotIn("note_pending", self.state()["boots"][str(int(BOOT))])
+
+    def test_an_empty_work_item_sends_no_note(self):
+        host = FakeHost()
+        with mock.patch.dict(os.environ, {"AR_WORK_ITEM": ""}):
+            ar.main([], host)
+        self.assertEqual([], self.notes(host))
+
+    def test_owner_hints_survive_a_pass_with_pending_runs(self):
+        host = FakeHost()
+        outs = [(0, json.dumps({"runs": [{"run": "w1", "outcome": "pending"},
+                                         {"run": "w2", "outcome": "skipped", "detail": "ran as vibe"}]}), ""),
+                (0, json.dumps({"runs": [{"run": "w1", "outcome": "restarted"}]}), "")]
+        real = host.run
+        host.run = lambda cmd, timeout=600: outs.pop(0) if "after-boot" in cmd else real(cmd, timeout)
+        self.assertEqual(0, ar.main([], host))
+        self.assertIn("w2: ran as vibe", (self.tmp / "latest.txt").read_text())
+        self.assertIn("w2: ran as vibe", self.notifications(host)[0][-1])
+
+    def test_a_skipped_ssh_check_needs_keys_in_the_agent(self):
+        host = FakeHost()
+        del host.jobs_[ar.SSH_ADD]
+        host.keys = 0
+        ar.main(["--once"], host)
+        self.assertFalse(any("after-boot" in c for c in host.cmds))
+
+    def test_a_resumed_run_after_the_deadline_starts_no_agent_run(self):
+        (self.tmp / "state.json").write_text(json.dumps({"boots": {str(int(BOOT)): {
+            "status": "running", "first_run": BOOT + 300}}}))
+        host = FakeHost(now=BOOT + 300 + 25 * 60)
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.keys = 3
+        self.assertEqual(1, ar.main([], host))
+        self.assertFalse(any("after-boot" in c for c in host.cmds))
+        self.assertIn("Frist abgelaufen", (self.tmp / "latest.txt").read_text())
+
+    def test_an_interrupted_notification_is_sent_by_a_later_interval(self):
+        host = FakeHost()
+        host.tunnel_after = 10**6
+        with mock.patch.object(ar, "send_pending", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                ar.main([], host)
+        mem = self.state()["boots"][str(int(BOOT))]
+        self.assertTrue(mem["notify_pending"] and mem["note_pending"])
+        later = FakeHost(now=BOOT + 3600)
+        self.assertEqual(0, ar.main([], later))
+        self.assertEqual(1, len(self.notifications(later)))
+        self.assertEqual(1, len(self.notes(later)))
+        self.assertEqual([], later.kicked)
+
+    def test_zero_keys_are_never_ok(self):
+        host = FakeHost()
+        host.jobs_[ar.SSH_ADD]["last_exit"] = 0
+        host.keys = 0
+        host.kickstart = lambda label: host.kicked.append(label) or 0  # keys stay away
+        ar.main(["--once"], host)
+        self.assertIn(ar.SSH_ADD, host.kicked)
+        self.assertFalse(any("after-boot" in c for c in host.cmds))
+
+    def test_dry_run_changes_nothing(self):
+        host = FakeHost()
+        self.assertEqual(1, ar.main(["--dry-run"], host))
+        self.assertEqual([], host.kicked)
+        self.assertFalse((self.tmp / "state.json").exists())
+        self.assertIn("--dry-run", next(c for c in host.cmds if "after-boot" in c))
+        self.assertEqual([], self.notes(host))
+
+    def test_force_checks_a_handled_boot_again(self):
+        host = FakeHost()
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.keys = 3
+        ar.main([], host)
+        later = FakeHost(now=BOOT + 5 * 3600)
+        later.jobs_[ar.SSH_ADD]["last_exit"] = later.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        later.keys = 3
+        self.assertEqual(0, ar.main(["--force"], later))
+        self.assertEqual(1, len(self.notes(later)))
+
+    def test_browser_started_before_the_pac_server_gets_a_hint(self):
+        host = FakeHost()
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.keys = 3
+        host.procs.append((800, ME, BOOT + 80, "/Applications/Helium.app/Contents/MacOS/Helium --restore"))
+        host.procs.append((801, ME, BOOT + 80, "/Applications/Microsoft Teams.app/Contents/MacOS/MSTeams"))
+        host.list_rows = [("de.wersdoerfer.coord-watchdog", None, 1), ("de.wersdoerfer.smb-mount-keeper", None, 2),
+                          ("de.wersdoerfer.voice-memo-inbox", 77, 0)]
+        self.assertEqual(0, ar.main([], host))
+        text = (self.tmp / "latest.txt").read_text()
+        self.assertIn("Helium lief vor dem PAC-Server", text)
+        self.assertNotIn("Teams", text)
+        self.assertIn("smb-mount-keeper (2)", text)
+        self.assertNotIn("coord-watchdog", text)
+        self.assertIn("Re-apply", self.notifications(host)[0][-1])
+
+    def test_launchctl_print_is_parsed(self):
+        out = ("gui/501/x = {\n\tstate = not running\n\truns = 2\n\tlast exit code = 1: Operation not permitted\n"
+               "\tendpoints = {\n\t\tpid = 5\n\t}\n}\n")
+        with mock.patch.object(ar, "_run", return_value=(0, out, "")):
+            self.assertEqual({"pid": None, "last_exit": 1}, ar.Host().job("x"))
+        with mock.patch.object(ar, "_run", return_value=(0, "\tpid = 42\n\tlast exit code = (never exited)\n", "")):
+            self.assertEqual({"pid": 42, "last_exit": None}, ar.Host().job("x"))
+        with mock.patch.object(ar, "_run", return_value=(113, "", "Could not find service")):
+            self.assertIsNone(ar.Host().job("x"))
+
+    def test_lstart_is_parsed(self):
+        self.assertIsNotNone(ar.parse_lstart("Wed Dec 16 10:26:14 2026"))
+        self.assertIsNone(ar.parse_lstart("garbage"))
+
+
+if __name__ == "__main__":
+    unittest.main()

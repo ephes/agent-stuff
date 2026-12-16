@@ -5,6 +5,13 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- After a reboot everything comes back by itself (ops-meta `reviews/reboot-resilienz-20261216.md`,
+  owner 2026-12-16: no manual `after-reboot` command): new `tools/after-reboot` (chezmoi
+  LaunchAgent at the login: checks and repairs ssh-agent keys, tunnel, client-relay-sync, PAC
+  server, and restarts the agent-run runs the reboot killed), `agent-run after-boot`, and the
+  coord-watchdog finding `host-rebooted` that asks for `coordinator-start`. `work-ledger` and
+  `coordinator-start` mention the one automatic restart. Details in the tools' changelogs.
+
 - Quota pacing (owner 2026-12-15: end each Claude window near 99 %, never above 100 %): the work app's reserve
   is 1 point plus a measured unreserved-usage band (work-ledger `docs/quota-aware-dispatch.md`);
   `multi-agent-coordination` rule 3 says so, and the `coordinator-start` work-app prompt (v5) acts on the

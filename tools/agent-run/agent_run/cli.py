@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
-from . import api, importer, problems, relay, rollback, runner, schedule, secretscan, store, ticks
+from . import afterboot, api, importer, problems, relay, rollback, runner, schedule, secretscan, store, ticks
 
-COMMANDS = {"run", "deliver", "resync", "gc", "schedule", "plan-round", "intent", "integrated",
+COMMANDS = {"run", "deliver", "after-boot", "resync", "gc", "schedule", "plan-round", "intent", "integrated",
             "status", "check-secrets", "import", "rollback-handoff", "review", "problem"}
 
 
@@ -84,6 +85,21 @@ def cmd_status(a):
     return 0
 
 
+def cmd_after_boot(a):
+    url, token = _coordinator_config(a.env_file)
+    if not url or not token:
+        print(f"agent-run after-boot: no coordinator token (WORK_API_URL/WORK_API_TOKEN, {a.env_file})",
+              file=sys.stderr)
+        return 2
+    done = afterboot.after_boot(_client(), api.Client(url, token), dry_run=a.dry_run)
+    if a.json:
+        print(json.dumps({"runs": done}, indent=2))
+    else:
+        for row in done:
+            print(f"{row['run']}\t{row['attempt']}\t{row['outcome']}\t{row['detail']}")
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] not in COMMANDS and not argv[0].startswith("-"):
@@ -98,6 +114,12 @@ def main(argv=None):
                         " dispatch.run_as, else the owner")
     s = sub.add_parser("deliver", help="deliver spooled results, settle dead attempts")
     s.add_argument("--no-start", action="store_true", help="do not start runs assigned here")
+    s = sub.add_parser("after-boot", help="restart and start the runs a reboot of this host killed"
+                       " (coordinator token)")
+    s.add_argument("--dry-run", action="store_true", help="only list; settles and changes nothing")
+    s.add_argument("--json", action="store_true", help="print the outcomes as JSON")
+    s.add_argument("--env-file", default="~/.config/work/env",
+                   help="WORK_API_URL/WORK_API_TOKEN of a coordinator token")
     sub.add_parser("resync", help="re-create runs/attempts after a work-app restore")
     s = sub.add_parser("gc", help="remove attempt dirs 14 days after the confirmed finish")
     s.add_argument("--days", type=int, default=store.RETENTION_DAYS)
@@ -161,6 +183,8 @@ def main(argv=None):
             return runner.run_attempt(a.name, run_as=a.run_as)
         if a.cmd == "deliver":
             return 1 if ticks.deliver(_client(), start_assigned=not a.no_start) else 0
+        if a.cmd == "after-boot":
+            return cmd_after_boot(a)
         if a.cmd == "resync":
             done, damaged = ticks.resync_counts(_client())
             if damaged:

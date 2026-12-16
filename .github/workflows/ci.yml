@@ -60,6 +60,9 @@ jobs:
           - name: coord-watchdog
             dir: tools/coord-watchdog
             args: discover -s tests -t .
+          - name: after-reboot
+            dir: tools/after-reboot
+            args: discover -s tests -t .
           - name: model-floor
             dir: tools/model-floor
             args: discover -s tests -t .

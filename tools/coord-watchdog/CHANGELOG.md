@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `host-rebooted` (ops-meta `reviews/reboot-resilienz-20261216.md`): in work-app mode the watchdog
+  on `COORDINATOR_HOST` (default `studio`) reports when the host booted after the coordinator's
+  last heartbeat. The coordinator's 30-minute check is a session job and is gone after a reboot;
+  the finding is an owner step (notification "Rechner neu gestartet" through herdr and the work
+  item `coord-watchdog` at once, no diagnosis run) asking for `coordinator-start`, and resolves
+  with the coordinator's first heartbeat after the boot. Test hook `BOOT_TIME`.
+
 - A failed hourly `agent-auth check` keeps the last good reading's findings open beside
   `agent-auth-check`. Before, they were resolved and the owner was notified again at the next good
   reading.

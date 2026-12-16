@@ -1,6 +1,7 @@
 """``agent-run deliver | resync | gc``: spool delivery, dead-attempt detection, restore, retention."""
 from __future__ import annotations
 
+import datetime as dt
 import os
 import shutil
 import subprocess
@@ -17,15 +18,39 @@ def _runner_dead(att):
     return not proc.alive(att.get("runner_pid"), att.get("runner_start"))
 
 
-def dead_attempt_result(adir, att, model_ran=True):
+REBOOTED = "rebooted.json"  # marker: settled because the host rebooted (agent-run after-boot)
+
+
+def before_boot(att, boot=None):
+    """The boot time (epoch seconds) when ``att`` was created before this host's last boot, else
+    None. Such an attempt is dead for sure: no process outlives a reboot, so neither its process
+    group nor a relay review can still run (a reused pgid would otherwise keep it pending)."""
+    boot = proc.boot_time() if boot is None else boot
+    try:
+        created = store.parse_iso(att.get("created_at"))
+    except (TypeError, ValueError):
+        return None
+    if boot is None or created is None or created.tzinfo is None:
+        return None
+    return boot if created.timestamp() < boot else None
+
+
+def boot_iso(boot):
+    return store.iso(dt.datetime.fromtimestamp(boot, dt.timezone.utc))
+
+
+def dead_attempt_result(adir, att, model_ran=True, rebooted=None):
     """result.json for an attempt whose runner died. Before the worker was spawned nothing ran:
     failed with model_ran=false (the reservation is released). Afterwards: unknown, with the
-    log tail, and the reservation is completed (a model may have run)."""
+    log tail, and the reservation is completed (a model may have run). ``rebooted`` (the boot
+    time) names the host's reboot as the cause."""
+    why = (f"host rebooted at {boot_iso(rebooted)} (the attempt started before the boot); "
+           if rebooted else "")
     if att.get("phase") in ("starting", "started") or not model_ran:
         return runner.write_result(adir, runner.make_result(
-            "failed", None, "runner ended before the worker was launched; nothing ran"
-            if model_ran else "runner ended; the starter had refused the job before anything ran", False))
-    report = ("(runner ended without a result; state unknown)\n--- log tail ---\n"
+            "failed", None, why + ("runner ended before the worker was launched; nothing ran"
+            if model_ran else "runner ended; the starter had refused the job before anything ran"), False))
+    report = (f"({why}runner ended without a result; state unknown)\n--- log tail ---\n"
               + problems.neutralize(store.tail(adir / "worker.log")))
     if att.get("run_as") == "vibe":
         text = (adir / "report.out").read_text(errors="replace") if (adir / "report.out").is_file() else ""
@@ -148,12 +173,14 @@ def _deliver_attempt(client, adir):
             return True
         res = _read_result(adir, att)
         if res is None:
-            if att.get("pgid") and not proc.group_empty(att["pgid"]):
-                return True
-            if relay.live_review_group(adir):
-                return True
-            if att["phase"] == "starting" and store.age_s(att["created_at"]) < STARTING_GRACE_S:
-                return True
+            rebooted = before_boot(att)
+            if not rebooted:
+                if att.get("pgid") and not proc.group_empty(att["pgid"]):
+                    return True
+                if relay.live_review_group(adir):
+                    return True
+                if att["phase"] == "starting" and store.age_s(att["created_at"]) < STARTING_GRACE_S:
+                    return True
             model_ran = True
             if att.get("run_as") == "vibe" and att["phase"] not in ("starting", "started"):
                 try:
@@ -171,7 +198,12 @@ def _deliver_attempt(client, adir):
                 model_ran = outcome != "refused"
             # A start answer may have been lost. A 404 settles the spool in that case.
             try:
-                res = dead_attempt_result(adir, att, model_ran)
+                if rebooted:
+                    store.write_json(adir / REBOOTED, {"boot": boot_iso(rebooted), "at": store.iso()})
+                res = dead_attempt_result(adir, att, model_ran, rebooted)
+                if rebooted:
+                    runner.log(f"{adir.parent.name}/{adir.name}: host rebooted after the start;"
+                               f" settled as {res['state']}")
             except OSError as exc:
                 runner.log(f"{adir.parent.name}/{adir.name}: result not written ({exc}); pending")
                 return False

@@ -225,6 +225,10 @@ class Client:
     def assign(self, name, host):
         return self.call("POST", f"/api/runs/{self._q(name)}/assign", {"host": host})
 
+    def restart(self, name):
+        """Coordinator token: the run back to queued (``work run restart``)."""
+        return self.call("POST", f"/api/runs/{self._q(name)}/restart", {})
+
     def resync(self, record):
         return self.call("POST", "/api/runs/resync", record)
 
