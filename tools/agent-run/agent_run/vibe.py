@@ -69,14 +69,25 @@ def env():
     return {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"}
 
 
-def status(attempt_id):
+def status_or_raise(attempt_id):
     """The starter's record of the attempt: ``state`` (running, exited, lost, unknown), ``exit``,
-    ``worker_started``, ``processes``, ``cpu_seconds``. None when it cannot be read."""
+    ``worker_started``, ``processes``, ``cpu_seconds``. Raises StarterError when it cannot be
+    read: only an answer ``unknown`` means the starter has no such attempt."""
     try:
         data = json.loads(call("status", attempt_id, timeout=60)[:65536])
-    except (StarterError, ValueError):
+    except ValueError:
+        raise StarterError("status is not JSON") from None
+    if not isinstance(data, dict) or not isinstance(data.get("state"), str):
+        raise StarterError("status is not a JSON object with a state")
+    return data
+
+
+def status(attempt_id):
+    """``status_or_raise``, None when it cannot be read."""
+    try:
+        return status_or_raise(attempt_id)
+    except StarterError:
         return None
-    return data if isinstance(data, dict) else None
 
 
 def stop(attempt_id):

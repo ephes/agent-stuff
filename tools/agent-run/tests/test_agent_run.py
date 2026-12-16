@@ -2166,10 +2166,11 @@ class VibeTests(Base):
     def setUp(self):
         super().setUp()
         self.starter_dir = self.tmp / "starter"
-        self.env.update(AGENT_RUN_VIBE_STARTER=str(FAKE_STARTER), AGENT_RUN_VIBE_SUDO="",
-                        FAKE_STARTER_DIR=str(self.starter_dir))
-        os.environ.update(AGENT_RUN_VIBE_STARTER=str(FAKE_STARTER), AGENT_RUN_VIBE_SUDO="",
-                          FAKE_STARTER_DIR=str(self.starter_dir))
+        extra = dict(AGENT_RUN_VIBE_STARTER=str(FAKE_STARTER), AGENT_RUN_VIBE_SUDO="",
+                     FAKE_STARTER_DIR=str(self.starter_dir), AGENT_RUN_VIBE_TRIES="2",
+                     AGENT_RUN_VIBE_RETRY="0.1")
+        self.env.update(extra)
+        os.environ.update(extra)
         self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
                             "effort": "medium"}
 
@@ -2179,7 +2180,7 @@ class VibeTests(Base):
 
     def test_scout_runs_through_the_starter_and_comes_back_through_collect(self):
         argv_file = self.tmp / "argv"
-        self.st.add_run(name="vs1", kind="scout", brief="FAKE: echo hi\nRead the README.\n")
+        self.st.add_run(name="vs1", kind="scout", brief="FAKE: echo hi; sleep 1\nRead the README.\n")
         r = self.agent_run("vs1", "--run-as", "vibe", FAKE_ARGV_FILE=str(argv_file))
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("run-as=vibe profile=codex-scout", r.stderr)
@@ -2203,7 +2204,8 @@ class VibeTests(Base):
         calls = self.calls()
         self.assertEqual("start", calls[0])
         self.assertEqual(["status", "collect", "cleanup"], calls[-3:])
-        self.assertTrue(self.st.attempts[att["attempt_id"]].get("progress", "cpu=").startswith("cpu="))
+        # the heartbeat's CPU time comes from the starter's status (the fake says 7)
+        self.assertTrue(self.st.attempts[att["attempt_id"]]["progress"].startswith("cpu=7 "))
 
     def test_default_is_the_owner_and_dispatch_can_switch(self):
         argv_file = self.tmp / "argv"
@@ -2217,16 +2219,25 @@ class VibeTests(Base):
         r = self.agent_run("vs3")
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("start", self.calls())
-        self.st.dispatch = dict(self.st.dispatch, run_as="root")
-        self.st.add_run(name="vs4", kind="scout", brief="FAKE: true\n")
-        r = self.agent_run("vs4")
-        self.assertEqual(2, r.returncode, r.stderr)
-        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        for n, value in enumerate(("root", "", False)):
+            with self.subTest(run_as=value):
+                self.st.dispatch = dict(self.st.dispatch, run_as=value)
+                self.st.add_run(name=f"vs4-{n}", kind="scout", brief="FAKE: true\n")
+                r = self.agent_run(f"vs4-{n}")
+                self.assertEqual(2, r.returncode, r.stderr)
+                self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        argv_file.unlink()
+        self.st.dispatch = dict(self.st.dispatch, run_as=None)
+        self.st.add_run(name="vs4-null", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs4-null", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("workspace-write", argv_file.read_text())  # null: the owner
 
     def test_only_codex_scouts_and_only_with_the_starter(self):
         for name, kind, dispatch, env, why in (
             ("vr1", "scout", {"pool": "claude", "provider": "claude"}, {}, "only Codex scouts"),
             ("vr2", "implement", {}, {}, "bundle way back"),
+            ("vr3", "worker", {}, {}, "only scouts"),
             ("vr4", "scout", {}, {"AGENT_RUN_VIBE_STARTER": str(self.tmp / "missing")}, "not installed"),
         ):
             with self.subTest(name=name):
@@ -2267,29 +2278,81 @@ class VibeTests(Base):
         self.assertIn("stop", self.calls())
         self.assertEqual("cleanup", self.calls()[-1])
 
-    def test_dead_runner_collects_and_cleans_up(self):
+    def test_an_unreadable_status_counts_as_ran_and_keeps_the_workspace(self):
+        self.st.add_run(name="vs8", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs8", "--run-as", "vibe", FAKE_STARTER_FAIL="status")
+        body = self.st.finish_bodies[-1]
+        self.assertTrue(body["model_ran"], r.stderr)
+        self.assertIn("no status from the starter", r.stderr)
+        self.assertNotIn("collect", self.calls())
+        self.assertNotIn("cleanup", self.calls())
+
+    def test_a_failed_collect_keeps_the_workspace(self):
+        self.st.add_run(name="vs9", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs9", "--run-as", "vibe", FAKE_STARTER_FAIL="collect")
+        self.assertTrue(self.st.finish_bodies[-1]["model_ran"])
+        self.assertIn("no final message", r.stderr)
+        self.assertEqual(2, self.calls().count("collect"))  # tried again
+        self.assertNotIn("cleanup", self.calls())
+
+    def dead_vibe_attempt(self, name, report=None):
         aid = "2" * 8 + "-0000-4000-8000-" + "2" * 12
-        self.st.add_run(name="vd1", state="running", current_attempt=aid)
-        self.st.attempts[aid] = {"attempt_id": aid, "run": "vd1", "state": "running", "pool": "codex",
+        self.st.add_run(name=name, state="running", current_attempt=aid)
+        self.st.attempts[aid] = {"attempt_id": aid, "run": name, "state": "running", "pool": "codex",
                                  "result": None}
         (self.starter_dir / aid).mkdir(parents=True)
         (self.starter_dir / aid / "record.json").write_text(json.dumps(
             {"state": "exited", "pgid": dead_pgid(), "worker_started": True, "exit": 0}))
         (self.starter_dir / aid / "report.out").write_text("scout report from vibe\n")
-        adir = store.attempt_dir("vd1", aid)
+        adir = store.attempt_dir(name, aid)
         dead = subprocess.Popen(["true"])
         dead.wait()
         store.write_json(adir / "attempt.json", {
-            "name": "vd1", "attempt_id": aid, "host": "studio", "runner_pid": dead.pid,
+            "name": name, "attempt_id": aid, "host": "studio", "runner_pid": dead.pid,
             "runner_start": "Thu Jan 1 00:00:00 1970", "created_at": store.iso(), "phase": "running",
-            "pgid": dead_pgid(), "run": {"name": "vd1", "kind": "scout"}, "run_as": "vibe"})
+            "pgid": dead_pgid(), "run": {"name": name, "kind": "scout"}, "run_as": "vibe"})
         (adir / "worker.log").write_text("{}\n")
+        if report is not None:
+            (adir / "report.out").write_text(report)
+        return adir
+
+    def test_dead_runner_keeps_the_report_it_already_collected(self):
+        adir = self.dead_vibe_attempt("vd2", report="kept by the runner\n")
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertIn("kept by the runner", self.st.finish_bodies[-1]["report"])
+        self.assertEqual(["status", "cleanup"], self.calls())
+        self.assertTrue((adir / "delivered.json").exists())
+
+    def test_dead_runner_writes_the_report_before_a_cleanup_that_fails(self):
+        os.environ["FAKE_STARTER_FAIL"] = "cleanup"
+        adir = self.dead_vibe_attempt("vd3")
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertIn("scout report from vibe", (adir / "report.out").read_text())
+        self.assertIn("scout report from vibe", self.st.finish_bodies[-1]["report"])
+
+    def test_dead_runner_waits_while_the_starter_runs_or_cannot_hand_over(self):
+        for flag, value in (("FAKE_STARTER_RUNNING", "1"), ("FAKE_STARTER_FAIL", "collect"),
+                            ("FAKE_STARTER_FAIL", "status")):
+            with self.subTest(flag=flag, value=value):
+                os.environ[flag] = value
+                try:
+                    adir = self.dead_vibe_attempt(f"vd4-{value}")
+                    ticks.deliver(self.client, start_assigned=False)
+                    self.assertEqual([], self.st.finish_bodies)
+                    self.assertFalse((adir / "delivered.json").exists())
+                    self.assertNotIn("cleanup", self.calls())
+                finally:
+                    del os.environ[flag]
+                    shutil.rmtree(self.starter_dir)
+
+    def test_dead_runner_collects_and_cleans_up(self):
+        adir = self.dead_vibe_attempt("vd1")
         ticks.deliver(self.client, start_assigned=False)
         body = self.st.finish_bodies[-1]
         self.assertEqual("unknown", body["state"])
         self.assertIn("scout report from vibe", body["report"])
-        self.assertEqual(["collect", "cleanup"], self.calls())
-
+        self.assertIn("scout report from vibe", (adir / "report.out").read_text())
+        self.assertEqual(["status", "collect", "cleanup"], self.calls())
 
 if __name__ == "__main__":
     unittest.main()

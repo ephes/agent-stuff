@@ -525,6 +525,12 @@ def run_attempt(name, client=None, run_as=None):
                                    f" launch=false ({resp.get('reason') or 'timeout'});"
                                    " nothing started")
 
+    try:
+        run_as = launch.run_as_of(dispatch, run_as)
+        if run_as == "vibe":
+            launch.check_vibe_kind(run)  # before a clerk fetches anything
+    except launch.LaunchRefused as exc:
+        return _abort_before_model(client, adir, exc.code, f"not started: {exc}")
     clerk = None
     if run.get("kind") == "clerk":
         clerk, early = _clerk_setup(client, run, aid, adir, resp.get("open_intents"))
@@ -605,21 +611,41 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
     return 0 if state == "finished" and delivered else 1
 
 
+VIBE_TRIES = int(os.environ.get("AGENT_RUN_VIBE_TRIES", "3"))
+VIBE_RETRY_S = float(os.environ.get("AGENT_RUN_VIBE_RETRY", "10"))
+
+
+def _vibe_retry(call):
+    """``call`` with a few tries (the starter answers through sudo; a timeout is not an answer)."""
+    for n in range(VIBE_TRIES):
+        try:
+            return call()
+        except vibe.StarterError:
+            if n == VIBE_TRIES - 1:
+                raise
+            time.sleep(VIBE_RETRY_S)
+    return None
+
+
 def _finish_vibe(name, aid, spec):
     """After a worker that ran as the agent account: its final message from the starter into
-    report.out, then the workspace removed. Returns whether a worker was started at all (a
-    starter that refused the job ran no model)."""
-    state = vibe.status(aid)
-    if state is None or state.get("state") == "unknown":
+    report.out, and only then the workspace removed. Returns whether a model may have run: only
+    an explicit ``unknown`` from the starter (it refused the job before anything ran) says no;
+    a status that cannot be read counts as ran and leaves the workspace for `deliver`'s
+    recovery."""
+    try:
+        state = _vibe_retry(lambda: vibe.status_or_raise(aid))
+    except vibe.StarterError as exc:
+        log(f"{name}/{aid}: run as vibe: no status from the starter ({exc}); workspace kept")
+        return True
+    if state.get("state") == "unknown":
         return False  # refused before anything ran (the reason is in worker.log)
     try:
-        text = vibe.collect(aid)
+        text = _vibe_retry(lambda: vibe.collect(aid))
     except vibe.StarterError as exc:
-        text = ""
-        log(f"{name}/{aid}: run as vibe: no final message: {exc}")
-    with open(spec.report_path, "w", errors="replace") as out:
-        out.write(text)
-    os.chmod(spec.report_path, 0o600)
+        log(f"{name}/{aid}: run as vibe: no final message ({exc}); workspace kept")
+        return True
+    store.atomic_write(spec.report_path, text.encode("utf-8", "replace"))
     try:
         vibe.cleanup(aid)
     except vibe.StarterError as exc:

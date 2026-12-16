@@ -27,22 +27,38 @@ def dead_attempt_result(adir, att):
     report = ("(runner ended without a result; state unknown)\n--- log tail ---\n"
               + problems.neutralize(store.tail(adir / "worker.log")))
     if att.get("run_as") == "vibe":
-        report += _vibe_leftovers(adir.name)
+        text = (adir / "report.out").read_text(errors="replace") if (adir / "report.out").is_file() else ""
+        if text.strip():
+            report += "\n--- final message (from the starter) ---\n" + problems.neutralize(text)
     report += problems.section(adir)
     return runner.write_result(adir, runner.make_result("unknown", None, report, True))
 
 
-def _vibe_leftovers(aid):
-    """A worker that ran as the agent account: its final message from the starter, then its
-    workspace removed (the starter ended with the runner's process group)."""
+def vibe_recover(adir):
+    """Before a dead runner's attempt that ran as the agent account is settled: True when its
+    final message is in report.out (kept from the runner, else collected now and written before
+    the starter's cleanup) or the starter never had the attempt; None while the starter still
+    runs it; False while the starter cannot be read or cannot hand the message over (pending)."""
+    state = vibe.status(adir.name)
+    if state is None:
+        return False
+    if state.get("state") in ("starting", "running"):
+        return None
+    if state.get("state") == "unknown":
+        return True
+    report = adir / "report.out"
+    if not (report.is_file() and report.stat().st_size):
+        try:
+            text = vibe.collect(adir.name)
+        except vibe.StarterError as exc:
+            runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: collect failed ({exc}); pending")
+            return False
+        store.atomic_write(report, text.encode("utf-8", "replace"))
     try:
-        text = vibe.collect(aid)
-        vibe.cleanup(aid)
+        vibe.cleanup(adir.name)
     except vibe.StarterError as exc:
-        return f"\n(run as vibe: {exc})\n"
-    if not text.strip():
-        return ""
-    return "\n--- final message (from the starter) ---\n" + problems.neutralize(text)
+        runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: workspace not removed: {exc}")
+    return True
 
 
 def spawn(name, log_dir=None):
@@ -164,6 +180,12 @@ def _deliver_attempt(client, adir):
                 return True
             if att["phase"] == "starting" and store.age_s(att["created_at"]) < STARTING_GRACE_S:
                 return True
+            if att.get("run_as") == "vibe" and att["phase"] not in ("starting", "started"):
+                ready = vibe_recover(adir)
+                if ready is None:
+                    return True  # the starter still runs the worker
+                if not ready:
+                    return False
             # A start answer may have been lost. A 404 settles the spool in that case.
             res = dead_attempt_result(adir, att)
         return runner.deliver_locked(client, adir, att, res)

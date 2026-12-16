@@ -154,8 +154,10 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   the slot; simulator, GUI and browser suites one per host at a time, through a lane of one.
   Codex briefs carry the same sentences through `codex-common.md`.
 
-Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`, and `tools/agent-run/bin`
-on its PATH.
+Every worker that runs as the owner gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`, and
+`tools/agent-run/bin` on its PATH. The launch rules above (review relay, heavy-slot and
+check-push-remote on PATH, Codex rules and tool directories) are the owner's runs; a worker that
+runs as `vibe` gets none of them (next section).
 
 ### Workers as the agent account (`--run-as vibe`)
 
@@ -164,12 +166,14 @@ only the worker runs as the agent account `vibe`, through the root-owned starter
 `/usr/local/libexec/agent-run-vibe/agent-run-vibe` (ops-deploy `agent_run_vibe`, one sudoers rule:
 `sudo -n <starter> start|stop|status|collect|cleanup`, no other argument). Off by default: a run
 goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's `dispatch` says
-`run_as: "vibe"` (the work app sends no such field yet); any other value refuses the start (exit 2).
+`run_as: "vibe"` (the work app sends no such field yet). A missing or null field means the owner;
+any other value (also `""` or `false`) refuses the start (exit 2).
 
-- Only read-only Codex scouts so far (profile `codex-scout`: `codex exec --ephemeral --json -s
-  read-only`, model and effort from `dispatch` as usual). A Claude pool (the starter's token store
-  comes in step 2), an `implement` or a `clerk` run, or a host without the starter refuse the start
-  with exit 2 and `model_ran=false`. `codex-quota-guard` still runs first, as the owner.
+- Only read-only Codex scouts so far (`kind=scout`, profile `codex-scout`: `codex exec --ephemeral
+  --json -s read-only`, model and effort from `dispatch` as usual). Any other kind (checked before a
+  clerk fetches anything), a Claude pool (the starter's token store comes in step 2) or a host
+  without the starter refuse the start with exit 2 and `model_ran=false`. `codex-quota-guard` still
+  runs first, as the owner.
 - The job goes to the starter on stdin (`<attempt>/vibe-start.json`: attempt id, run name, profile,
   model, effort, brief); `brief.md` keeps the same brief. It is the run's brief, a note that the
   worker runs read-only as `vibe` in a throwaway workspace and that its final message is the
@@ -178,9 +182,13 @@ goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's
 - The worker's event stream (`--json`) and the starter's messages go to `worker.log`; the
   heartbeat's CPU time comes from `status`. A cancel calls `stop` first (the runner may not signal
   the account's processes), then stops its own process group (sudo and the starter).
-- After the exit: `status` (a job the starter refused before anything ran: `model_ran=false`),
-  `collect` into `report.out`, `cleanup` (workspace and run record gone). A runner that died is
-  settled by `deliver` as before, with the collected final message and a `cleanup`.
+- After the exit: `status` (only the answer `unknown`, a job the starter refused before anything
+  ran, gives `model_ran=false`), `collect` into `report.out` and only after that `cleanup`
+  (workspace and run record gone); `status` and `collect` are tried three times. When either
+  cannot be read the workspace stays and the attempt counts as ran. A runner that died is settled
+  by `deliver` once the starter no longer runs the worker: the final message (the one the runner
+  kept, else collected and written to `report.out` before the `cleanup`) goes into the report; an
+  unreadable starter or a failed `collect` keeps the attempt pending.
 - Not yet: Claude profiles, implementation runs (bundle way back), the review relay, `agent-run
   problem` and heavy-slot for `vibe` (plan steps 2 to 4).
 

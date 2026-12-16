@@ -407,11 +407,22 @@ RUN_AS = ("jochen", "vibe")
 
 def run_as_of(dispatch, run_as=None):
     """Who the worker runs as: the runner's ``--run-as``, else the work app's ``dispatch.run_as``,
-    else the owner (the default; the agent account only when one of them says so)."""
-    who = run_as or dispatch.get("run_as") or "jochen"
+    else the owner (the default; the agent account only when one of them says so). A field that
+    is present but neither name (empty, false) refuses the start rather than falling back."""
+    who = run_as if run_as is not None else (dispatch or {}).get("run_as")
+    if who is None:
+        return "jochen"
     if who not in RUN_AS:
         raise LaunchRefused(f"refused run_as {str(who)[:40]!r} (jochen or vibe)", 2)
     return who
+
+
+def check_vibe_kind(run):
+    """Step 1 runs only scouts as the agent account (read-only profile)."""
+    kind = run.get("kind")
+    if kind != "scout":
+        raise LaunchRefused(f"run as vibe: only scouts so far, not a {str(kind)[:20]} run (an"
+                            " implementation needs the bundle way back, not built yet)", 2)
 
 
 def prepare_vibe(run, attempt_id, dispatch, adir, provider, started):
@@ -419,12 +430,10 @@ def prepare_vibe(run, attempt_id, dispatch, adir, provider, started):
     root-owned starter on stdin, the worker's event stream to worker.log. The previous attempt's
     report and the Codex rules are not appended: the worker cannot read the owner's files and
     cannot write any."""
-    kind = run.get("kind")
+    check_vibe_kind(run)
     if provider != "codex":
         raise LaunchRefused("run as vibe: only Codex scouts so far (claude-scout waits for the"
                             " starter's token store)", 2)
-    if kind in ("implement", "clerk"):
-        raise LaunchRefused(f"run as vibe: a {kind} run needs the bundle way back (not built yet)", 2)
     model, effort = codex_model(run, dispatch)
     if not vibe.installed():
         raise LaunchRefused(f"run as vibe: the starter {vibe.starter()} is not installed here", 2)

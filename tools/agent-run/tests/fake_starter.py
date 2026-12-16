@@ -5,7 +5,8 @@ root-owned starter (ops-deploy agent_run_vibe), without root or another account.
 State in $FAKE_STARTER_DIR/<attempt>/ (job.json, record.json, report.out); every call is appended
 to $FAKE_STARTER_DIR/calls. `start` runs the brief's "FAKE: " lines with sh in a process group of
 its own, prints one JSON event per line and writes the final message; FAKE_STARTER_REFUSE=<code>
-refuses the job before anything runs (no record, as the real starter)."""
+refuses the job before anything runs (no record, as the real starter); FAKE_STARTER_FAIL=<verb>
+makes that verb fail (exit 70), FAKE_STARTER_RUNNING=1 makes status report a running worker."""
 import json
 import os
 import signal
@@ -71,6 +72,12 @@ if verb == "start":
     sys.exit(exit_code)
 
 aid = sys.stdin.read().strip()
+if os.environ.get("FAKE_STARTER_FAIL") == verb:
+    print("agent-run-vibe: error: fake failure", file=sys.stderr)
+    sys.exit(70)
+if verb == "status" and os.environ.get("FAKE_STARTER_RUNNING"):
+    print(json.dumps({"attempt": aid, "state": "running", "worker_started": True}))
+    sys.exit(0)
 if verb == "status":
     try:
         rec = read_record(aid)
