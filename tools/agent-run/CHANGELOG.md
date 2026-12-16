@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Workers as the agent account `vibe` (ops-meta `reviews/agent-run-vibe-starter-plan-20261216.md`,
+  step 1), off by default: `agent-run <name> --run-as vibe`, or `run_as: "vibe"` in the work app's
+  `dispatch`, starts a read-only Codex scout through the root-owned starter `agent-run-vibe`
+  (ops-deploy `agent_run_vibe`; `sudo -n`, job on stdin). Event stream into `worker.log`, CPU time
+  and cancel through the starter (`status`, `stop`), the final message through `collect`, then
+  `cleanup`. Claude pools, `implement` and `clerk` runs and hosts without the starter refuse the
+  start (exit 2, `model_ran=false`). `deliver` collects and cleans up after a dead runner.
+  `tests/e2e_local.py --real-vibe` runs a real scout as `vibe` against a local work app.
+
 - Review relay: a `codex` review gets `--source-path=<the worker's clone>` (ops-meta
   `reviews/tagesreview-20261215.md`, Offen 2): Codex keeps the review's transcript, and its working
   directory is a copy of the relay's snapshot, so a review of a clone in an excluded workspace

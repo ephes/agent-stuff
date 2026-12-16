@@ -20,6 +20,7 @@ from unittest import mock
 TOOL = Path(__file__).resolve().parents[1]
 BIN = TOOL / "bin" / "agent-run"
 FAKE = TOOL / "tests" / "fake_agent.py"
+FAKE_STARTER = TOOL / "tests" / "fake_starter.py"
 sys.path.insert(0, str(TOOL))
 
 from agent_run import api, cli, handoff, launch, problems, proc, rules, runner, schedule, secretscan, store, ticks  # noqa: E402
@@ -2156,6 +2157,138 @@ class ApiTests(unittest.TestCase):
         with self.assertRaises(api.Unreachable):
             api.retry(fail, 10, 3, sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
         self.assertEqual(4, len(calls))
+
+
+class VibeTests(Base):
+    """Workers as the agent account through the starter (tests/fake_starter.py stands in for the
+    root-owned agent-run-vibe; no sudo)."""
+
+    def setUp(self):
+        super().setUp()
+        self.starter_dir = self.tmp / "starter"
+        self.env.update(AGENT_RUN_VIBE_STARTER=str(FAKE_STARTER), AGENT_RUN_VIBE_SUDO="",
+                        FAKE_STARTER_DIR=str(self.starter_dir))
+        os.environ.update(AGENT_RUN_VIBE_STARTER=str(FAKE_STARTER), AGENT_RUN_VIBE_SUDO="",
+                          FAKE_STARTER_DIR=str(self.starter_dir))
+        self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
+                            "effort": "medium"}
+
+    def calls(self):
+        path = self.starter_dir / "calls"
+        return path.read_text().split() if path.exists() else []
+
+    def test_scout_runs_through_the_starter_and_comes_back_through_collect(self):
+        argv_file = self.tmp / "argv"
+        self.st.add_run(name="vs1", kind="scout", brief="FAKE: echo hi\nRead the README.\n")
+        r = self.agent_run("vs1", "--run-as", "vibe", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("run-as=vibe profile=codex-scout", r.stderr)
+        self.assertFalse(argv_file.exists())  # the owner's codex never ran
+        adir = self.only_attempt("vs1")
+        att = store.read_json(adir / "attempt.json")
+        self.assertEqual("vibe", att["run_as"])
+        job = json.loads((self.starter_dir / f"{adir.name}.cleaned" / "job.json").read_text())
+        self.assertEqual({"attempt", "run", "profile", "model", "effort", "brief"}, set(job))
+        self.assertEqual((adir.name, "vs1", "codex-scout", "gpt-6.2-sol", "medium"),
+                         (job["attempt"], job["run"], job["profile"], job["model"], job["effort"]))
+        self.assertIn("Runner note (run as vibe)", job["brief"])
+        self.assertIn("Clock: this attempt started at", job["brief"])
+        self.assertNotIn("# Codex rules (all runs)", job["brief"])  # paths the account cannot reach
+        self.assertEqual(job["brief"], (adir / "brief.md").read_text())
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("finished", body["state"])
+        self.assertTrue(body["model_ran"])
+        self.assertIn("final message as vibe (rc 0)", body["report"])
+        self.assertIn('"thread.started"', (adir / "worker.log").read_text())
+        calls = self.calls()
+        self.assertEqual("start", calls[0])
+        self.assertEqual(["status", "collect", "cleanup"], calls[-3:])
+        self.assertTrue(self.st.attempts[att["attempt_id"]].get("progress", "cpu=").startswith("cpu="))
+
+    def test_default_is_the_owner_and_dispatch_can_switch(self):
+        argv_file = self.tmp / "argv"
+        self.st.add_run(name="vs2", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs2", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("workspace-write", argv_file.read_text())  # the owner's codex, as before
+        self.assertEqual([], self.calls())
+        self.st.dispatch = dict(self.st.dispatch, run_as="vibe")
+        self.st.add_run(name="vs3", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs3")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("start", self.calls())
+        self.st.dispatch = dict(self.st.dispatch, run_as="root")
+        self.st.add_run(name="vs4", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs4")
+        self.assertEqual(2, r.returncode, r.stderr)
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+
+    def test_only_codex_scouts_and_only_with_the_starter(self):
+        for name, kind, dispatch, env, why in (
+            ("vr1", "scout", {"pool": "claude", "provider": "claude"}, {}, "only Codex scouts"),
+            ("vr2", "implement", {}, {}, "bundle way back"),
+            ("vr4", "scout", {}, {"AGENT_RUN_VIBE_STARTER": str(self.tmp / "missing")}, "not installed"),
+        ):
+            with self.subTest(name=name):
+                self.st.dispatch = dict({"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
+                                         "effort": "medium"}, **dispatch)
+                self.st.add_run(name=name, kind=kind, brief="FAKE: true\n", parent="x", repo="ephes/demo")
+                r = self.agent_run(name, "--run-as", "vibe", **env)
+                self.assertEqual(2, r.returncode, r.stderr)
+                body = self.st.finish_bodies[-1]
+                self.assertFalse(body["model_ran"])
+                self.assertIn(why, body["report"])
+        self.assertEqual([], self.calls())
+
+    def test_a_refused_job_ran_no_model(self):
+        self.st.add_run(name="vs5", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs5", "--run-as", "vibe", FAKE_STARTER_REFUSE="65")
+        self.assertEqual(1, r.returncode, r.stderr)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("failed", body["state"])
+        self.assertFalse(body["model_ran"])
+        self.assertIn("fake refusal", body["report"])
+        self.assertNotIn("collect", self.calls())
+
+    def test_quota_guard_still_runs_first(self):
+        self.st.add_run(name="vs6", kind="scout", brief="FAKE: true\n")
+        r = self.agent_run("vs6", "--run-as", "vibe", FAKE_GUARD_RC="3")
+        self.assertEqual(3, r.returncode, r.stderr)
+        self.assertEqual([], self.calls())
+
+    def test_cancel_goes_through_the_starters_stop(self):
+        self.st.add_run(name="vs7", kind="scout", brief="FAKE: sleep 60\n")
+        self.st.cancel.add("vs7")
+        t = time.time()
+        r = self.agent_run("vs7", "--run-as", "vibe")
+        self.assertLess(time.time() - t, 30)
+        self.assertEqual(1, r.returncode, r.stderr)
+        self.assertEqual("cancelled", self.st.finish_bodies[-1]["state"])
+        self.assertIn("stop", self.calls())
+        self.assertEqual("cleanup", self.calls()[-1])
+
+    def test_dead_runner_collects_and_cleans_up(self):
+        aid = "2" * 8 + "-0000-4000-8000-" + "2" * 12
+        self.st.add_run(name="vd1", state="running", current_attempt=aid)
+        self.st.attempts[aid] = {"attempt_id": aid, "run": "vd1", "state": "running", "pool": "codex",
+                                 "result": None}
+        (self.starter_dir / aid).mkdir(parents=True)
+        (self.starter_dir / aid / "record.json").write_text(json.dumps(
+            {"state": "exited", "pgid": dead_pgid(), "worker_started": True, "exit": 0}))
+        (self.starter_dir / aid / "report.out").write_text("scout report from vibe\n")
+        adir = store.attempt_dir("vd1", aid)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        store.write_json(adir / "attempt.json", {
+            "name": "vd1", "attempt_id": aid, "host": "studio", "runner_pid": dead.pid,
+            "runner_start": "Thu Jan 1 00:00:00 1970", "created_at": store.iso(), "phase": "running",
+            "pgid": dead_pgid(), "run": {"name": "vd1", "kind": "scout"}, "run_as": "vibe"})
+        (adir / "worker.log").write_text("{}\n")
+        ticks.deliver(self.client, start_assigned=False)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("unknown", body["state"])
+        self.assertIn("scout report from vibe", body["report"])
+        self.assertEqual(["collect", "cleanup"], self.calls())
 
 
 if __name__ == "__main__":

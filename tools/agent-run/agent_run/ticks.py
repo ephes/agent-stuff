@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import api, problems, proc, relay, runner, store
+from . import api, problems, proc, relay, runner, store, vibe
 
 SPAWN_MAX = int(os.environ.get("AGENT_RUN_SPAWN_MAX", "3"))
 COOLDOWN_S = 600
@@ -25,8 +25,24 @@ def dead_attempt_result(adir, att):
         return runner.write_result(adir, runner.make_result(
             "failed", None, "runner ended before the worker was launched; nothing ran", False))
     report = ("(runner ended without a result; state unknown)\n--- log tail ---\n"
-              + problems.neutralize(store.tail(adir / "worker.log")) + problems.section(adir))
+              + problems.neutralize(store.tail(adir / "worker.log")))
+    if att.get("run_as") == "vibe":
+        report += _vibe_leftovers(adir.name)
+    report += problems.section(adir)
     return runner.write_result(adir, runner.make_result("unknown", None, report, True))
+
+
+def _vibe_leftovers(aid):
+    """A worker that ran as the agent account: its final message from the starter, then its
+    workspace removed (the starter ended with the runner's process group)."""
+    try:
+        text = vibe.collect(aid)
+        vibe.cleanup(aid)
+    except vibe.StarterError as exc:
+        return f"\n(run as vibe: {exc})\n"
+    if not text.strip():
+        return ""
+    return "\n--- final message (from the starter) ---\n" + problems.neutralize(text)
 
 
 def spawn(name, log_dir=None):

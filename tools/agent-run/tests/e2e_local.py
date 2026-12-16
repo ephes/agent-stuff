@@ -2,6 +2,7 @@
 """End-to-end test of agent-run against a LOCAL dev instance of the work app (never the live one).
 
 usage: python3 tests/e2e_local.py --work-ledger <worktree of work-ledger origin/main> [--real-claude]
+       python3 tests/e2e_local.py --work-ledger <worktree> --real-vibe
 
 Runs the work app from that worktree (`uv run python manage.py`, config.settings.local, SQLite in a
 fresh scratch directory, port 127.0.0.1:<free>), seeds three usage pools with synthetic readings,
@@ -18,6 +19,11 @@ an item and two tokens (coordinator; runner+scheduler), and then drives the real
    remote, records `integrated`; finish -> parent merged.
 4. Outage: a worker runs while the app is stopped; its result is spooled; after the restart
    `agent-run deliver` delivers it exactly once.
+With --real-vibe only one scenario runs instead: a read-only Codex scout as the agent account `vibe`
+(`agent-run <name> --run-as vibe`) through the installed root-owned starter (ops-deploy
+agent_run_vibe, `sudo -n`), the real `codex` and the real codex-quota-guard: the worker must report
+that it runs as vibe and cannot list the owner's home; the report comes back through `collect` and
+the workspace is gone afterwards.
 The scratch directory is created under $TMPDIR. Exit 0 when every scenario passed. Tokens stay in
 files (mode 600) in the scratch directory and are never printed.
 """
@@ -173,6 +179,41 @@ class E2E:
         self.check("worker: acknowledged (attempt-exact)",
                    not run.get("unacknowledged") and run.get("acknowledged_attempt"), json.dumps(run)[:300])
 
+    def vibe_scout(self):
+        """A real read-only Codex scout as the agent account through the installed starter."""
+        brief = ("Read-only check, no file changes. Run exactly: `id -un; pwd; ls /Users/jochen 2>&1 | head -1`."
+                 " Then answer with three lines: `user=<output of id -un>`, `dir=<output of pwd>` and"
+                 " `owner-home=<listed or denied>`.\n")
+        self.coord.create_run({"name": "e2e-vibe-scout", "kind": "scout", "item": "e2e-item",
+                               "integrates": False, "brief": brief, "account": "codex",
+                               "model": "gpt-6.2-sol", "effort": "medium"})
+        env = {k: v for k, v in self.env().items() if k != "AGENT_RUN_CODEX"}
+        r = subprocess.run([sys.executable, str(BIN), "e2e-vibe-scout", "--run-as", "vibe"], env=env,
+                           capture_output=True, text=True, timeout=1800)
+        run = self.run("e2e-vibe-scout")
+        att = run.get("last_attempt") or {}
+        report = next((a.get("report", "") for a in run.get("attempts", [])
+                       if a.get("attempt_id") == att.get("attempt_id")), "")
+        print(r.stderr.strip(), flush=True)
+        self.check("vibe: runner exit 0", r.returncode == 0, r.stderr[-800:])
+        self.check("vibe: run finished on the codex pool",
+                   run.get("state") == "finished" and att.get("pool") == "codex", f"{run.get('state')} {att}")
+        self.check("vibe: started through the starter", "run-as=vibe profile=codex-scout" in r.stderr)
+        self.check("vibe: worker ran as vibe", "user=vibe" in report, report[:500])
+        self.check("vibe: owner home denied", "denied" in report.lower(), report[:500])
+        ws = [line for line in report.splitlines() if line.startswith("dir=")]
+        self.check("vibe: workspace below /Users/vibe/workspaces",
+                   bool(ws) and ws[0].startswith("dir=/Users/vibe/workspaces/ws-e2e-vibe-scout-"), report[:500])
+        state_dir = self.dir / "state" / "e2e-vibe-scout"
+        adir = next(d for d in state_dir.iterdir() if d.is_dir())
+        log = (adir / "worker.log").read_text(errors="replace")
+        self.check("vibe: event stream in worker.log", '"type":"turn.completed"' in log.replace(" ", ""),
+                   log[-500:])
+        status = subprocess.run(["/usr/bin/sudo", "-n", "/usr/local/libexec/agent-run-vibe/agent-run-vibe",
+                                 "status"], input=adir.name + "\n", capture_output=True, text=True)
+        self.check("vibe: run record removed by cleanup", '"unknown"' in status.stdout, status.stdout)
+        print("vibe report:\n" + report.strip(), flush=True)
+
     def handoff_and_clerk(self):
         ws = '"$AGENT_RUN_WORKSPACES/ws-e2e-impl"'
         brief = (f"FAKE: mkdir -p {ws} && cd {ws} && git clone -q \"$U\" demo && cd demo && "
@@ -276,6 +317,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--work-ledger", required=True)
     ap.add_argument("--real-claude", action="store_true")
+    ap.add_argument("--real-vibe", action="store_true",
+                    help="only a real read-only Codex scout as vibe through the installed starter")
     ap.add_argument("--host", default=socket.gethostname().split(".")[0].lower())
     a = ap.parse_args()
     e = E2E(a.work_ledger, a.real_claude, a.host)
@@ -283,9 +326,12 @@ def main():
     try:
         e.setup()
         e.start_server()
-        e.worker()
-        e.handoff_and_clerk()
-        e.outage()
+        if a.real_vibe:
+            e.vibe_scout()
+        else:
+            e.worker()
+            e.handoff_and_clerk()
+            e.outage()
     finally:
         e.stop_server()
     failed = [label for label, ok in e.results if not ok]

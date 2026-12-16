@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, handoff, launch, problems, proc, relay, rules, store
+from . import api, handoff, launch, problems, proc, relay, rules, store, vibe
 
 HEARTBEAT_S = float(os.environ.get("AGENT_RUN_HEARTBEAT", "60"))
 START_DEADLINE_S = float(os.environ.get("AGENT_RUN_START_DEADLINE", "120"))
@@ -77,14 +77,17 @@ def cpu_seconds(pgid):
     return int(total)
 
 
-def progress(pgid, adir):
+def progress(pgid, adir, vibe_attempt=None):
+    """``vibe_attempt``: the worker runs as the agent account; its CPU time comes from the starter
+    (the runner cannot see its processes' group)."""
     sizes = []
     for f in ("worker.log", "report.out"):
         try:
             sizes.append(os.path.getsize(adir / f))
         except OSError:
             sizes.append(0)
-    return f"cpu={cpu_seconds(pgid)} log={sizes[0]} out={sizes[1]}"
+    cpu = vibe.progress(vibe_attempt) if vibe_attempt else cpu_seconds(pgid)
+    return f"cpu={cpu} log={sizes[0]} out={sizes[1]}"
 
 
 def make_result(state, exit_code, report, model_ran, **extra):
@@ -461,7 +464,7 @@ def recently_blocked(name, seconds):
     return bool(t) and (store.now() - t).total_seconds() < seconds
 
 
-def run_attempt(name, client=None):
+def run_attempt(name, client=None, run_as=None):
     store.check_name(name)
     held = lock(name)
     if held is None:
@@ -532,12 +535,14 @@ def run_attempt(name, client=None):
         clerk["review"] = resp.get("review")
     try:
         spec = launch.prepare(run, resp.get("attempt") or {}, dispatch, adir, clerk,
-                              started=started_at)
+                              started=started_at, run_as=run_as)
     except launch.LaunchRefused as exc:
         return _abort_before_model(client, adir, exc.code, f"not started: {exc}")
     except (OSError, ValueError) as exc:
         return _abort_before_model(client, adir, 2, f"not started: {exc}")
     log(f"{name}/{aid}: " + "; ".join(spec.notes))
+    if spec.run_as != "jochen":
+        store.update_json(adir / "attempt.json", run_as=spec.run_as)
     review_relay = relay.Relay(adir, launch.workspace(run)).start() if spec.relay else None
     try:
         return _run_worker(client, run, name, aid, adir, spec, review_relay)
@@ -567,10 +572,13 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
                                    f"process group not registered ({exc}); worker not started")
     proc.go(gate)
     store.update_json(adir / "attempt.json", phase="running")
-    rc, cancelled = _wait(name, aid, client, child, pgid, adir)
+    rc, cancelled = _wait(name, aid, client, child, pgid, adir, spec.run_as)
 
     exit_code = rc if rc >= 0 else 128 - rc
     state = "cancelled" if cancelled else ("finished" if rc == 0 else "failed")
+    model_ran = True
+    if spec.run_as == "vibe":
+        model_ran = _finish_vibe(name, aid, spec)
     report = spec.report_path.read_text(errors="replace") if spec.report_path.exists() else ""
     if not report.strip():
         report = "(no final message)\n--- log tail ---\n" + store.tail(spec.log_path)
@@ -590,16 +598,40 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
             report += f"\n\nRunner: {CLERK_OUTCOME_NOTE[integ['outcome']]}\n"
             if state == "finished":
                 state = "failed"  # a clerk is finished only with a proven integration
-    write_result(adir, make_result(state, exit_code, report, True, **extra))
+    write_result(adir, make_result(state, exit_code, report, model_ran, **extra))
     store.update_json(adir / "attempt.json", phase="ended")
     delivered = _try_deliver(client, adir)
     log(f"{name}/{aid}: {state} (exit {exit_code}){'' if delivered else ', delivery pending'}")
     return 0 if state == "finished" and delivered else 1
 
 
-def _wait(name, aid, client, child, pgid, adir):
+def _finish_vibe(name, aid, spec):
+    """After a worker that ran as the agent account: its final message from the starter into
+    report.out, then the workspace removed. Returns whether a worker was started at all (a
+    starter that refused the job ran no model)."""
+    state = vibe.status(aid)
+    if state is None or state.get("state") == "unknown":
+        return False  # refused before anything ran (the reason is in worker.log)
+    try:
+        text = vibe.collect(aid)
+    except vibe.StarterError as exc:
+        text = ""
+        log(f"{name}/{aid}: run as vibe: no final message: {exc}")
+    with open(spec.report_path, "w", errors="replace") as out:
+        out.write(text)
+    os.chmod(spec.report_path, 0o600)
+    try:
+        vibe.cleanup(aid)
+    except vibe.StarterError as exc:
+        log(f"{name}/{aid}: run as vibe: workspace not removed: {exc}")
+    return bool(state.get("worker_started"))
+
+
+def _wait(name, aid, client, child, pgid, adir, run_as="jochen"):
     """Wait for the worker and then for its whole process group, with heartbeats; a cancel
-    (work app or a signal to the runner) stops the group. Returns (exit status, cancelled)."""
+    (work app or a signal to the runner) stops the group. Returns (exit status, cancelled).
+    A worker that runs as the agent account is stopped through the starter first (the runner
+    may not signal its processes) and reports its CPU time through it."""
     cancel = {"requested": False}
 
     def on_signal(signum, _frame):
@@ -618,6 +650,8 @@ def _wait(name, aid, client, child, pgid, adir):
             return rc, cancel["requested"]
         if not stopped and cancel["requested"]:
             log(f"{name}/{aid}: cancel: stopping process group {pgid}")
+            if run_as == "vibe" and not vibe.stop(aid):
+                log(f"{name}/{aid}: cancel: the starter did not confirm the stop")
             proc.stop_group(pgid, reap=child.poll)
             stopped = True
         if not stopped and grace_end and time.monotonic() > grace_end:
@@ -627,7 +661,8 @@ def _wait(name, aid, client, child, pgid, adir):
             stopped = True
         if time.monotonic() >= next_beat:
             try:
-                if client.heartbeat(aid, progress(pgid, adir)).get("cancel_requested"):
+                beat = progress(pgid, adir, aid if run_as == "vibe" else None)
+                if client.heartbeat(aid, beat).get("cancel_requested"):
                     cancel["requested"] = True
             except (api.Unreachable, api.ApiError) as exc:
                 log(f"{name}/{aid}: heartbeat failed ({exc}); the worker keeps running")

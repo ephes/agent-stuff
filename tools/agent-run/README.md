@@ -20,6 +20,7 @@ pressure block starts nothing new (`host load: …`).
 ```sh
 A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
 $A <name>                 # one attempt of a queued run (same as: $A run <name>)
+$A <name> --run-as vibe   # the same, the worker as the agent account (read-only Codex scouts)
 $A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
 $A schedule               # planner tick, only on the scheduler_host (every minute)
 $A plan-round scout250    # one implement run per repo of a finished scout run (--dry-run)
@@ -155,6 +156,33 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
 
 Every worker gets `AGENT_RUN_DIR`, `AGENT_RUN_ATTEMPT` and `AGENT_RUN_NAME`, and `tools/agent-run/bin`
 on its PATH.
+
+### Workers as the agent account (`--run-as vibe`)
+
+Step 1 of ops-meta `reviews/agent-run-vibe-starter-plan-20261216.md`: the runner stays the owner,
+only the worker runs as the agent account `vibe`, through the root-owned starter
+`/usr/local/libexec/agent-run-vibe/agent-run-vibe` (ops-deploy `agent_run_vibe`, one sudoers rule:
+`sudo -n <starter> start|stop|status|collect|cleanup`, no other argument). Off by default: a run
+goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's `dispatch` says
+`run_as: "vibe"` (the work app sends no such field yet); any other value refuses the start (exit 2).
+
+- Only read-only Codex scouts so far (profile `codex-scout`: `codex exec --ephemeral --json -s
+  read-only`, model and effort from `dispatch` as usual). A Claude pool (the starter's token store
+  comes in step 2), an `implement` or a `clerk` run, or a host without the starter refuse the start
+  with exit 2 and `model_ran=false`. `codex-quota-guard` still runs first, as the owner.
+- The job goes to the starter on stdin (`<attempt>/vibe-start.json`: attempt id, run name, profile,
+  model, effort, brief); `brief.md` keeps the same brief. It is the run's brief, a note that the
+  worker runs read-only as `vibe` in a throwaway workspace and that its final message is the
+  report, and the `Clock:` line; no Codex rules, no previous-report pointer (the worker cannot
+  read the owner's files).
+- The worker's event stream (`--json`) and the starter's messages go to `worker.log`; the
+  heartbeat's CPU time comes from `status`. A cancel calls `stop` first (the runner may not signal
+  the account's processes), then stops its own process group (sudo and the starter).
+- After the exit: `status` (a job the starter refused before anything ran: `model_ran=false`),
+  `collect` into `report.out`, `cleanup` (workspace and run record gone). A runner that died is
+  settled by `deliver` as before, with the collected final message and a `cleanup`.
+- Not yet: Claude profiles, implementation runs (bundle way back), the review relay, `agent-run
+  problem` and heavy-slot for `vibe` (plan steps 2 to 4).
 
 ### Harness problems (`agent-run problem`)
 
@@ -522,7 +550,14 @@ restart.
 
 ```sh
 TMPDIR=<scratch> python3 tests/e2e_local.py --work-ledger <work-ledger worktree> [--real-claude]
+TMPDIR=<scratch> python3 tests/e2e_local.py --work-ledger <work-ledger worktree> --real-vibe
 ```
+
+`--real-vibe` runs only one scenario: a real read-only Codex scout as `vibe` through the installed
+starter (`--run-as vibe`); it checks that the worker runs as `vibe` in
+`/Users/vibe/workspaces/ws-<run>-<attempt8>`, cannot list the owner's home, that the report comes
+back through `collect` and that `cleanup` removed the run record. The unit tests use
+`tests/fake_starter.py` (same verbs, no root; `AGENT_RUN_VIBE_STARTER`, `AGENT_RUN_VIBE_SUDO=""`).
 
 LaunchAgent templates for `deliver` and `schedule` are in the chezmoi source; they were ignored (not
 installed) until the cutover and run on studio and atlas since 2026-12-03.

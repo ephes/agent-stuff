@@ -92,6 +92,10 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("run", help="run one attempt of <name> (default command)")
     s.add_argument("name")
+    s.add_argument("--run-as", choices=["jochen", "vibe"], default=None,
+                   help="vibe: the worker runs as the agent account through the root-owned starter"
+                        " agent-run-vibe (read-only Codex scouts only); default: the work app's"
+                        " dispatch.run_as, else the owner")
     s = sub.add_parser("deliver", help="deliver spooled results, settle dead attempts")
     s.add_argument("--no-start", action="store_true", help="do not start runs assigned here")
     sub.add_parser("resync", help="re-create runs/attempts after a work-app restore")
@@ -154,7 +158,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     try:
         if a.cmd == "run":
-            return runner.run_attempt(a.name)
+            return runner.run_attempt(a.name, run_as=a.run_as)
         if a.cmd == "deliver":
             return 1 if ticks.deliver(_client(), start_assigned=not a.no_start) else 0
         if a.cmd == "resync":

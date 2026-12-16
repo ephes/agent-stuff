@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import problems, rules, store
+from . import problems, rules, store, vibe
 
 CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}
 CODEX_EFFORTS = {"medium", "high", "xhigh"}
@@ -90,6 +90,7 @@ class Launch:
     nice: int = NICE
     notes: list = field(default_factory=list)
     relay: bool = False   # serve the worker's review requests outside its sandbox (relay.py)
+    run_as: str = "jochen"  # "vibe": the worker runs as the agent account through vibe.py
 
 
 def provider_of(pool):
@@ -389,7 +390,60 @@ def guard_reason(rc, stderr):
     return "see codex-quota-guard on this host"
 
 
-def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
+def quota_guard(env):
+    """Right before the process start: Codex would spend paid credits instead of refusing."""
+    guard = env.get("AGENT_RUN_QUOTA_GUARD") or os.path.expanduser(
+        "~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard")
+    guard_run = subprocess.run([guard, "--quiet"], env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, text=True, errors="replace")
+    rc = guard_run.returncode
+    if rc != 0:
+        raise LaunchRefused(f"codex-quota-guard refused (exit {rc}):"
+                            f" {guard_reason(rc, guard_run.stderr)}", 3)
+
+
+RUN_AS = ("jochen", "vibe")
+
+
+def run_as_of(dispatch, run_as=None):
+    """Who the worker runs as: the runner's ``--run-as``, else the work app's ``dispatch.run_as``,
+    else the owner (the default; the agent account only when one of them says so)."""
+    who = run_as or dispatch.get("run_as") or "jochen"
+    if who not in RUN_AS:
+        raise LaunchRefused(f"refused run_as {str(who)[:40]!r} (jochen or vibe)", 2)
+    return who
+
+
+def prepare_vibe(run, attempt_id, dispatch, adir, provider, started):
+    """A read-only Codex scout as the agent account (step 1 of the plan): the job goes to the
+    root-owned starter on stdin, the worker's event stream to worker.log. The previous attempt's
+    report and the Codex rules are not appended: the worker cannot read the owner's files and
+    cannot write any."""
+    kind = run.get("kind")
+    if provider != "codex":
+        raise LaunchRefused("run as vibe: only Codex scouts so far (claude-scout waits for the"
+                            " starter's token store)", 2)
+    if kind in ("implement", "clerk"):
+        raise LaunchRefused(f"run as vibe: a {kind} run needs the bundle way back (not built yet)", 2)
+    model, effort = codex_model(run, dispatch)
+    if not vibe.installed():
+        raise LaunchRefused(f"run as vibe: the starter {vibe.starter()} is not installed here", 2)
+    brief = run.get("brief", "").rstrip("\n") + "\n" + vibe.NOTE
+    if started:
+        brief += CLOCK_NOTE.format(started=started)
+    brief_path, job_path = adir / "brief.md", adir / "vibe-start.json"
+    brief_path.write_text(brief)
+    os.chmod(brief_path, 0o600)
+    job_path.write_bytes(vibe.start_job(attempt_id, run["name"], model, effort, brief))
+    os.chmod(job_path, 0o600)
+    quota_guard(dict(os.environ))
+    return Launch(vibe.command("start"), vibe.env(), str(adir), job_path, adir / "report.out",
+                  adir / "worker.log", stdout_to_log=True, run_as="vibe",
+                  notes=[f"codex model={model} effort={effort} run-as=vibe profile={vibe.PROFILE}",
+                         "no previous report (run as vibe)"])
+
+
+def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None, run_as=None):
     """Everything up to the process start: checks, brief file, argv. ``dispatch`` is the work
     app's admission (pool, provider, model, effort): used exactly, an empty model/effort taken from
     the attempt. Raises LaunchRefused."""
@@ -406,6 +460,9 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
     ws, logs = workspace(run), adir / "logs"
     logs.mkdir(mode=0o700, exist_ok=True)
     started = clock(started)
+    brief_kind(run)  # an unknown kind refuses before anything starts
+    if run_as_of(dispatch, run_as) == "vibe":
+        return prepare_vibe(run, adir.name, dispatch, adir, provider, started)
     previous = previous_report(adir, run, store.host())
     brief_path, report, log = adir / "brief.md", adir / "report.out", adir / "worker.log"
     for k in ("AGENT_RUN_DIR", "AGENT_RUN_ATTEMPT", "AGENT_RUN_NAME"):
@@ -443,15 +500,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None):
                    UV_TOOL_BIN_DIR=str(ws / ".cache" / "uv-tool-bin"), PREK_HOME=str(prek))
         brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started, previous))
         os.chmod(brief_path, 0o600)
-        # Right before the process start: Codex would spend paid credits instead of refusing.
-        guard = env.get("AGENT_RUN_QUOTA_GUARD") or os.path.expanduser(
-            "~/projects/agent-stuff/tools/codex-quota-guard/bin/codex-quota-guard")
-        guard_run = subprocess.run([guard, "--quiet"], env=env, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.PIPE, text=True, errors="replace")
-        rc = guard_run.returncode
-        if rc != 0:
-            raise LaunchRefused(f"codex-quota-guard refused (exit {rc}):"
-                                f" {guard_reason(rc, guard_run.stderr)}", 3)
+        quota_guard(env)
         h = str(Path(env.get("HOME", "~")).expanduser())
         argv = [env.get("AGENT_RUN_CODEX", "codex"), "exec", "--skip-git-repo-check",
                 "-m", model, "-c", f"model_reasoning_effort={effort}", "-s", "workspace-write",
