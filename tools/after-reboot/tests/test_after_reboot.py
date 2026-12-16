@@ -315,6 +315,20 @@ class AfterRebootTests(unittest.TestCase):
             ar.main(["--once"], host)
         self.assertNotIn("expected_keys", self.state())
         self.assertIn("[Hinweis] ssh-add-keychain", (self.tmp / "latest.txt").read_text())
+        host.tunnel_after = 0
+        ar.main([], host)  # the boot ends with the hint; its count is for the next boot
+        self.assertEqual(3, self.state()["expected_keys"])
+        host.cmds.clear()
+        ar.main(["--force", "--once"], host)  # same boot: the hint's count does not make it ok
+        self.assertNotIn("[ok] ssh-agent", (self.tmp / "latest.txt").read_text())
+        self.assertFalse(any("after-boot" in c for c in host.cmds))
+        nxt = FakeHost()
+        nxt.boot_time = lambda: BOOT + 86400
+        nxt.t, nxt.procs[0] = BOOT + 86400 + 300, (700, ME, BOOT + 86400 + 60, nxt.procs[0][3])
+        nxt.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        nxt.keys = 3
+        self.assertEqual(0, ar.main([], nxt))  # next boot: the count decides, exit 1 is fine
+        self.assertEqual([], nxt.kicked)
 
     def test_dry_run_changes_nothing(self):
         host = FakeHost()

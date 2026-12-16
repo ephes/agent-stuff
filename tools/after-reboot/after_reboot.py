@@ -481,7 +481,9 @@ def main(argv=None, host=None):
     if a.force:
         mem = {"expected_keys": mem.get("expected_keys")}
     mem.setdefault("first_run", now)
-    mem["expected_keys"] = mem.get("expected_keys") or state.get("expected_keys")
+    # a count learned from this boot's hint is for the next boot only
+    learned = state.get("expected_keys") if state.get("expected_keys_from") != int(boot) else None
+    mem["expected_keys"] = mem.get("expected_keys") or learned
     deadline = mem["first_run"] + float(cfg("DEADLINE_MIN")) * 60
     interval = float(cfg("INTERVAL_S"))
     while True:
@@ -506,8 +508,9 @@ def main(argv=None, host=None):
         return 0 if p.done else 1
     if mem.get("expected_keys"):
         state["expected_keys"] = mem["expected_keys"]
+        state.pop("expected_keys_from", None)
     elif mem.get("seen_keys") and status in ("ok", "open"):  # a hint's count: for the next boot only
-        state["expected_keys"] = mem["seen_keys"]
+        state["expected_keys"], state["expected_keys_from"] = mem["seen_keys"], int(boot)
     state["boots"] = {str(int(boot)): mem}  # only the current boot
     if status in ("ok", "open"):
         # saved before the sends: an interrupted send is retried by the next interval, never re-checked
