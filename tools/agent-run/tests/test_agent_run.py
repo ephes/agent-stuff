@@ -23,7 +23,7 @@ FAKE = TOOL / "tests" / "fake_agent.py"
 FAKE_STARTER = TOOL / "tests" / "fake_starter.py"
 sys.path.insert(0, str(TOOL))
 
-from agent_run import api, cli, handoff, launch, problems, proc, rules, runner, schedule, secretscan, store, ticks  # noqa: E402
+from agent_run import api, cli, handoff, launch, problems, proc, rules, runner, schedule, secretscan, store, ticks, vibe  # noqa: E402
 from tests import fake_server  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -2283,7 +2283,8 @@ class VibeTests(Base):
         r = self.agent_run("vs8", "--run-as", "vibe", FAKE_STARTER_FAIL="status")
         body = self.st.finish_bodies[-1]
         self.assertTrue(body["model_ran"], r.stderr)
-        self.assertIn("no status from the starter", r.stderr)
+        self.assertEqual("failed", body["state"])  # the message stays with the starter
+        self.assertIn("could not be collected", body["report"])
         self.assertNotIn("collect", self.calls())
         self.assertNotIn("cleanup", self.calls())
 
@@ -2291,7 +2292,8 @@ class VibeTests(Base):
         self.st.add_run(name="vs9", kind="scout", brief="FAKE: true\n")
         r = self.agent_run("vs9", "--run-as", "vibe", FAKE_STARTER_FAIL="collect")
         self.assertTrue(self.st.finish_bodies[-1]["model_ran"])
-        self.assertIn("no final message", r.stderr)
+        self.assertEqual("failed", self.st.finish_bodies[-1]["state"])
+        self.assertIn("final message not collected", r.stderr)
         self.assertEqual(2, self.calls().count("collect"))  # tried again
         self.assertNotIn("cleanup", self.calls())
 
@@ -2318,10 +2320,42 @@ class VibeTests(Base):
 
     def test_dead_runner_keeps_the_report_it_already_collected(self):
         adir = self.dead_vibe_attempt("vd2", report="kept by the runner\n")
+        store.write_json(adir / vibe.COLLECTED, {"at": store.iso()})
         ticks.deliver(self.client, start_assigned=False)
         self.assertIn("kept by the runner", self.st.finish_bodies[-1]["report"])
-        self.assertEqual(["status", "cleanup"], self.calls())
+        self.assertEqual(["cleanup"], self.calls())
         self.assertTrue((adir / "delivered.json").exists())
+
+    def test_dead_runner_without_the_marker_collects_again(self):
+        adir = self.dead_vibe_attempt("vd5", report="half a rep")  # cut off before the marker
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertIn("scout report from vibe", self.st.finish_bodies[-1]["report"])
+        self.assertTrue((adir / vibe.COLLECTED).exists())
+
+    def test_dead_runner_after_a_refused_job_ran_no_model(self):
+        adir = self.dead_vibe_attempt("vd6")
+        shutil.rmtree(self.starter_dir / adir.name)  # the starter never kept the attempt
+        ticks.deliver(self.client, start_assigned=False)
+        body = self.st.finish_bodies[-1]
+        self.assertFalse(body["model_ran"])
+        self.assertIn("refused the job", body["report"])
+
+    def test_collect_answers_of_another_shape_are_errors(self):
+        for raw, ok in ((b'{"files": null}', False), (b'{"files": {"report.out": {"text": 1}}}', False),
+                        (b'{"files": {"report.out": {"text": "x"}}}', False), (b'[]', False),
+                        (b'{"files": {}}', ""), (b'{"files": {"report.out": {"skipped": "missing"}}}', ""),
+                        (b'{"files": {"report.out": {"text": "r", "truncated": false}}}', "r")):
+            with self.subTest(raw=raw), mock.patch.object(vibe, "call", return_value=raw):
+                if ok is False:
+                    with self.assertRaises(vibe.StarterError):
+                        vibe.collect("a")
+                else:
+                    self.assertEqual(ok, vibe.collect("a"))
+
+    def test_retry_settings_fall_back_and_never_reach_zero(self):
+        with mock.patch.dict(os.environ, {"X_TRIES": "0", "X_BAD": "many"}):
+            self.assertEqual(1, vibe._setting("X_TRIES", "3", int, 1))
+            self.assertEqual(3, vibe._setting("X_BAD", "3", int, 1))
 
     def test_dead_runner_writes_the_report_before_a_cleanup_that_fails(self):
         os.environ["FAKE_STARTER_FAIL"] = "cleanup"

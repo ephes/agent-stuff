@@ -13,11 +13,29 @@ import json
 import os
 import shlex
 import subprocess
+import time
+
+from . import store
 
 DEFAULT_STARTER = "/usr/local/libexec/agent-run-vibe/agent-run-vibe"
 PROFILE = "codex-scout"  # step 1: read-only Codex scouts only
 COLLECT_LIMIT = 8 << 20
 CALL_TIMEOUT_S = 120
+# Written into the attempt directory once report.out holds the collected final message, before
+# the starter's cleanup: the only proof that the message is safe on the runner's side.
+COLLECTED = "vibe-collected.json"
+
+
+def _setting(name, default, cast, minimum):
+    try:
+        value = cast(os.environ.get(name, default))
+    except ValueError:
+        value = cast(default)
+    return max(minimum, value)
+
+
+TRIES = _setting("AGENT_RUN_VIBE_TRIES", "3", int, 1)
+RETRY_S = _setting("AGENT_RUN_VIBE_RETRY", "10", float, 0.0)
 NOTE = ("\n\nRunner note (run as vibe): you run as the agent account `vibe` in a read-only Codex sandbox, "
         "in a throwaway workspace that is removed after you exit. You cannot write files, and the "
         "owner's files, `~/projects`, `agent-run`, `heavy-slot` and the review relay are out of your "
@@ -103,8 +121,9 @@ def cleanup(attempt_id):
 
 
 def collect(attempt_id):
-    """The final message as text (``truncated`` noted), '' when there is none. Raises
-    StarterError when the starter cannot deliver it."""
+    """The final message as text (``truncated`` noted), '' when the starter says there is none
+    (``skipped``: missing, not a regular file, a link). Raises StarterError when the starter
+    cannot deliver it or its answer has another shape."""
     raw = call("collect", attempt_id)
     if len(raw) > COLLECT_LIMIT:
         raise StarterError("collect output too large")
@@ -112,13 +131,69 @@ def collect(attempt_id):
         files = json.loads(raw.decode("utf-8"))["files"]
     except (ValueError, KeyError, TypeError):
         raise StarterError("collect output is not the expected JSON") from None
+    if files == {}:
+        return ""  # the starter never made a workspace
     report = files.get("report.out") if isinstance(files, dict) else None
-    if not isinstance(report, dict) or not isinstance(report.get("text"), str):
+    if isinstance(report, dict) and isinstance(report.get("skipped"), str) and "text" not in report:
         return ""
+    if (not isinstance(report, dict) or not isinstance(report.get("text"), str)
+            or not isinstance(report.get("truncated"), bool)):
+        raise StarterError("collect output is not the expected JSON")
     text = report["text"]
-    if report.get("truncated"):
+    if report["truncated"]:
         text += "\n(runner: the final message was cut at the starter's size limit)\n"
     return text
+
+
+def secure_report(adir, tries=1):
+    """Bring the final message of the attempt in ``adir`` to ``adir/report.out`` and only then
+    let the starter remove the workspace. Returns (outcome, detail):
+
+    - ``saved``: report.out holds the collected message (``COLLECTED`` is written); the
+      starter's cleanup was asked for (a failed cleanup is only logged by the caller via detail)
+    - ``refused``: the starter never had the attempt (it refused the job before anything ran)
+    - ``running``: the starter still runs the worker
+    - ``unreadable`` / ``stranded``: no status, or the message could not be collected; the
+      workspace stays
+    Each starter call is tried ``tries`` times."""
+    aid = adir.name
+    marker = adir / COLLECTED
+
+    def tried(fn):
+        for n in range(tries):
+            try:
+                return fn()
+            except StarterError:
+                if n == tries - 1:
+                    raise
+                time.sleep(RETRY_S)
+
+    if not marker.exists():
+        try:
+            state = tried(lambda: status_or_raise(aid))
+        except StarterError as exc:
+            return "unreadable", str(exc)
+        if state["state"] == "unknown":
+            return "refused", "the starter has no record of the attempt"
+        if state["state"] in ("starting", "running"):
+            return "running", "the starter still runs the worker"
+        try:
+            text = tried(lambda: collect(aid))
+        except StarterError as exc:
+            return "stranded", str(exc)
+        store.atomic_write(adir / "report.out", text.encode("utf-8", "replace"))
+        store.write_json(marker, {"at": store.iso()})
+    try:
+        cleanup(aid)
+    except StarterError as exc:
+        return "saved", f"workspace not removed: {exc}"
+    return "saved", ""
+
+
+def stranded_note(attempt_id, detail):
+    return ("\n\nRunner: the worker ran as vibe, but its final message could not be collected"
+            f" ({detail}). It stays in vibe's workspace: `echo {attempt_id} | sudo -n"
+            f" {starter()} collect`; `deliver` does not retry it.\n")
 
 
 def progress(attempt_id):

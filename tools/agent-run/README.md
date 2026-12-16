@@ -166,8 +166,9 @@ only the worker runs as the agent account `vibe`, through the root-owned starter
 `/usr/local/libexec/agent-run-vibe/agent-run-vibe` (ops-deploy `agent_run_vibe`, one sudoers rule:
 `sudo -n <starter> start|stop|status|collect|cleanup`, no other argument). Off by default: a run
 goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's `dispatch` says
-`run_as: "vibe"` (the work app sends no such field yet). A missing or null field means the owner;
-any other value (also `""` or `false`) refuses the start (exit 2).
+`run_as: "vibe"` (the work app sends no such field yet). Valid values are `jochen` and `vibe`; a
+missing or null field means `jochen`, any other value (also `""` or `false`) refuses the start
+(exit 2).
 
 - Only read-only Codex scouts so far (`kind=scout`, profile `codex-scout`: `codex exec --ephemeral
   --json -s read-only`, model and effort from `dispatch` as usual). Any other kind (checked before a
@@ -183,12 +184,16 @@ any other value (also `""` or `false`) refuses the start (exit 2).
   heartbeat's CPU time comes from `status`. A cancel calls `stop` first (the runner may not signal
   the account's processes), then stops its own process group (sudo and the starter).
 - After the exit: `status` (only the answer `unknown`, a job the starter refused before anything
-  ran, gives `model_ran=false`), `collect` into `report.out` and only after that `cleanup`
-  (workspace and run record gone); `status` and `collect` are tried three times. When either
-  cannot be read the workspace stays and the attempt counts as ran. A runner that died is settled
-  by `deliver` once the starter no longer runs the worker: the final message (the one the runner
-  kept, else collected and written to `report.out` before the `cleanup`) goes into the report; an
-  unreadable starter or a failed `collect` keeps the attempt pending.
+  ran, gives `model_ran=false`), `collect` (an answer of another shape is an error), the message
+  written atomically to `report.out`, then `<attempt>/vibe-collected.json` as the proof, and only
+  then `cleanup` (workspace and run record gone). `status` and `collect` are tried three times
+  (`AGENT_RUN_VIBE_TRIES`, at least 1; `AGENT_RUN_VIBE_RETRY` seconds apart). When the message
+  cannot be collected the workspace stays, the attempt counts as ran and ends `failed` with a
+  note on how to collect it by hand.
+- A runner that died is settled by `deliver` once the starter no longer runs the worker: with
+  `vibe-collected.json` the kept `report.out`, else the message collected now (same order as
+  above); an unreadable starter, a failed `collect` or an unwritable attempt directory keep the
+  attempt pending, and a job the starter never had (refused) is settled with `model_ran=false`.
 - Not yet: Claude profiles, implementation runs (bundle way back), the review relay, `agent-run
   problem` and heavy-slot for `vibe` (plan steps 2 to 4).
 

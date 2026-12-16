@@ -7,8 +7,12 @@
   `dispatch`, starts a read-only Codex scout through the root-owned starter `agent-run-vibe`
   (ops-deploy `agent_run_vibe`; `sudo -n`, job on stdin). Event stream into `worker.log`, CPU time
   and cancel through the starter (`status`, `stop`), the final message through `collect`, then
-  `cleanup`. Claude pools, `implement` and `clerk` runs and hosts without the starter refuse the
-  start (exit 2, `model_ran=false`). `deliver` collects and cleans up after a dead runner.
+  `cleanup` only after the message is safe in `report.out` (proof: `vibe-collected.json`). Only
+  `kind=scout` on a Codex pool; any other kind, a Claude pool, an invalid `run_as` value (valid:
+  `jochen`, `vibe`; absent or null = `jochen`) and hosts without the starter refuse the start
+  (exit 2, `model_ran=false`). A message that cannot be collected fails the attempt and stays
+  with the starter. `deliver` recovers a dead runner's message the same way and keeps the
+  attempt pending while the starter runs the worker or cannot hand the message over.
   `tests/e2e_local.py --real-vibe` runs a real scout as `vibe` against a local work app.
 
 - Review relay: a `codex` review gets `--source-path=<the worker's clone>` (ops-meta

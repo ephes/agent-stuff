@@ -582,9 +582,19 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
 
     exit_code = rc if rc >= 0 else 128 - rc
     state = "cancelled" if cancelled else ("finished" if rc == 0 else "failed")
-    model_ran = True
+    model_ran, vibe_note = True, ""
     if spec.run_as == "vibe":
-        model_ran = _finish_vibe(name, aid, spec)
+        # Only an explicit "no such attempt" from the starter means nothing ran; a final message
+        # that cannot be collected fails the attempt and stays with the starter.
+        outcome, detail = vibe.secure_report(adir, tries=vibe.TRIES)
+        model_ran = outcome != "refused"
+        if outcome == "saved" and detail:
+            log(f"{name}/{aid}: run as vibe: {detail}")
+        elif outcome in ("unreadable", "stranded", "running"):
+            log(f"{name}/{aid}: run as vibe: final message not collected: {detail}")
+            vibe_note = vibe.stranded_note(aid, detail)
+            if state == "finished":
+                state = "failed"
     report = spec.report_path.read_text(errors="replace") if spec.report_path.exists() else ""
     if not report.strip():
         report = "(no final message)\n--- log tail ---\n" + store.tail(spec.log_path)
@@ -592,7 +602,7 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
     if review_relay is not None:
         review_relay.stop()  # a review still running when the worker ended does not count
         report = relay.neutralize(report) + relay.summary(adir)
-    report += problems.section(adir)
+    report += problems.section(adir) + vibe_note
     extra = {}
     if run.get("kind") == "implement":
         extra["handoff"], note = _finish_implement(run, adir, state)
@@ -609,48 +619,6 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
     delivered = _try_deliver(client, adir)
     log(f"{name}/{aid}: {state} (exit {exit_code}){'' if delivered else ', delivery pending'}")
     return 0 if state == "finished" and delivered else 1
-
-
-VIBE_TRIES = int(os.environ.get("AGENT_RUN_VIBE_TRIES", "3"))
-VIBE_RETRY_S = float(os.environ.get("AGENT_RUN_VIBE_RETRY", "10"))
-
-
-def _vibe_retry(call):
-    """``call`` with a few tries (the starter answers through sudo; a timeout is not an answer)."""
-    for n in range(VIBE_TRIES):
-        try:
-            return call()
-        except vibe.StarterError:
-            if n == VIBE_TRIES - 1:
-                raise
-            time.sleep(VIBE_RETRY_S)
-    return None
-
-
-def _finish_vibe(name, aid, spec):
-    """After a worker that ran as the agent account: its final message from the starter into
-    report.out, and only then the workspace removed. Returns whether a model may have run: only
-    an explicit ``unknown`` from the starter (it refused the job before anything ran) says no;
-    a status that cannot be read counts as ran and leaves the workspace for `deliver`'s
-    recovery."""
-    try:
-        state = _vibe_retry(lambda: vibe.status_or_raise(aid))
-    except vibe.StarterError as exc:
-        log(f"{name}/{aid}: run as vibe: no status from the starter ({exc}); workspace kept")
-        return True
-    if state.get("state") == "unknown":
-        return False  # refused before anything ran (the reason is in worker.log)
-    try:
-        text = _vibe_retry(lambda: vibe.collect(aid))
-    except vibe.StarterError as exc:
-        log(f"{name}/{aid}: run as vibe: no final message ({exc}); workspace kept")
-        return True
-    store.atomic_write(spec.report_path, text.encode("utf-8", "replace"))
-    try:
-        vibe.cleanup(aid)
-    except vibe.StarterError as exc:
-        log(f"{name}/{aid}: run as vibe: workspace not removed: {exc}")
-    return bool(state.get("worker_started"))
 
 
 def _wait(name, aid, client, child, pgid, adir, run_as="jochen"):

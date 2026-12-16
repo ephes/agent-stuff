@@ -17,13 +17,14 @@ def _runner_dead(att):
     return not proc.alive(att.get("runner_pid"), att.get("runner_start"))
 
 
-def dead_attempt_result(adir, att):
+def dead_attempt_result(adir, att, model_ran=True):
     """result.json for an attempt whose runner died. Before the worker was spawned nothing ran:
     failed with model_ran=false (the reservation is released). Afterwards: unknown, with the
     log tail, and the reservation is completed (a model may have run)."""
-    if att.get("phase") in ("starting", "started"):
+    if att.get("phase") in ("starting", "started") or not model_ran:
         return runner.write_result(adir, runner.make_result(
-            "failed", None, "runner ended before the worker was launched; nothing ran", False))
+            "failed", None, "runner ended before the worker was launched; nothing ran"
+            if model_ran else "runner ended; the starter had refused the job before anything ran", False))
     report = ("(runner ended without a result; state unknown)\n--- log tail ---\n"
               + problems.neutralize(store.tail(adir / "worker.log")))
     if att.get("run_as") == "vibe":
@@ -32,33 +33,6 @@ def dead_attempt_result(adir, att):
             report += "\n--- final message (from the starter) ---\n" + problems.neutralize(text)
     report += problems.section(adir)
     return runner.write_result(adir, runner.make_result("unknown", None, report, True))
-
-
-def vibe_recover(adir):
-    """Before a dead runner's attempt that ran as the agent account is settled: True when its
-    final message is in report.out (kept from the runner, else collected now and written before
-    the starter's cleanup) or the starter never had the attempt; None while the starter still
-    runs it; False while the starter cannot be read or cannot hand the message over (pending)."""
-    state = vibe.status(adir.name)
-    if state is None:
-        return False
-    if state.get("state") in ("starting", "running"):
-        return None
-    if state.get("state") == "unknown":
-        return True
-    report = adir / "report.out"
-    if not (report.is_file() and report.stat().st_size):
-        try:
-            text = vibe.collect(adir.name)
-        except vibe.StarterError as exc:
-            runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: collect failed ({exc}); pending")
-            return False
-        store.atomic_write(report, text.encode("utf-8", "replace"))
-    try:
-        vibe.cleanup(adir.name)
-    except vibe.StarterError as exc:
-        runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: workspace not removed: {exc}")
-    return True
 
 
 def spawn(name, log_dir=None):
@@ -180,14 +154,23 @@ def _deliver_attempt(client, adir):
                 return True
             if att["phase"] == "starting" and store.age_s(att["created_at"]) < STARTING_GRACE_S:
                 return True
+            model_ran = True
             if att.get("run_as") == "vibe" and att["phase"] not in ("starting", "started"):
-                ready = vibe_recover(adir)
-                if ready is None:
-                    return True  # the starter still runs the worker
-                if not ready:
+                try:
+                    outcome, detail = vibe.secure_report(adir)
+                except OSError as exc:
+                    runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: report not saved ({exc}); pending")
                     return False
+                if outcome == "running":
+                    return True  # the starter still runs the worker
+                if outcome in ("unreadable", "stranded"):
+                    runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: {detail}; pending")
+                    return False
+                if detail:
+                    runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: {detail}")
+                model_ran = outcome != "refused"
             # A start answer may have been lost. A 404 settles the spool in that case.
-            res = dead_attempt_result(adir, att)
+            res = dead_attempt_result(adir, att, model_ran)
         return runner.deliver_locked(client, adir, att, res)
 
 
