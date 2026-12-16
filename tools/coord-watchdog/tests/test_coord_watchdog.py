@@ -921,6 +921,10 @@ class WorkAppMode(unittest.TestCase):
                   '  "run list")\n'
                   f'    case "$*" in *--active*) cat {self.data}/run-active.json ;;'
                   f' *) cat {self.data}/run-unacked.json ;; esac ;;\n'
+                  '  "coord list")\n'
+                  f'    case "$*" in *--archived*) cat {self.data}/coord-archived.json ;;'
+                  f' *) [ -e {self.data}/coord-down ] && {{ echo "invalid choice: coord" >&2; exit 64; }};'
+                  f' cat {self.data}/coord.json ;; esac ;;\n'
                   '  "usage status") exit 0 ;;\n'
                   'esac\nexit 0\n')
         write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
@@ -928,6 +932,8 @@ class WorkAppMode(unittest.TestCase):
                   'print(\'{"load1": 3.5, "cores": 16, "slots": 3, "held": 2, "waiting": 1, "max_load": 16}\')\n')
         self.flags([])
         self.beats({"coordinator": 1, "watchdog-studio": 1})
+        self.coords([])
+        self.coords([], archived=True)
         self.runs("unacked", [])
         self.runs("active", [])
         self.env = {
@@ -958,6 +964,17 @@ class WorkAppMode(unittest.TestCase):
 
     def runs(self, which, rows):
         (self.data / f"run-{which}.json").write_text(json.dumps({"runs": rows}))
+
+    def coords(self, rows, archived=False):
+        name = "coord-archived.json" if archived else "coord.json"
+        (self.data / name).write_text(json.dumps({"coordinations": rows}))
+
+    def coord(self, slug, seen_min=None, client="claude", changed_min=600, archived=False):
+        life = ({"last_seen": self.iso(T0 - seen_min * MIN), "stale": seen_min > 120} if seen_min is not None
+                else {"last_seen": None, "stale": True})
+        return {"slug": slug, "version": 2, "archived_at": self.iso(T0) if archived else None,
+                "lead": {"client": client, "host": "studio", "user": "jochen", "session": "s1"},
+                "sign_of_life": life, "updated_at": self.iso(T0 - changed_min * MIN)}
 
     def run_check(self, now=T0, extra=None, args=("check",)):
         out = io.StringIO()
@@ -1055,6 +1072,78 @@ class WorkAppMode(unittest.TestCase):
         # the coordinator's first heartbeat after the boot resolves it
         self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 10 * MIN)
         rc, out = self.run_check(now=T0 + 10 * MIN, extra=boot)
+        self.assertEqual((rc, self.keys(out)), (0, []))
+
+    def test_topic_coordination_without_sign_of_life(self):
+        self.coords([self.coord("podcast", seen_min=130), self.coord("pipy", seen_min=20),
+                     self.coord("websites", seen_min=None, client=""),  # no lead: the Stamm covers it
+                     self.coord("agenten", seen_min=500),  # the Stamm: the coordinator heartbeat speaks for it
+                     self.coord("auto", seen_min=None, changed_min=30),  # handed over just now
+                     self.coord("betrieb", seen_min=None, changed_min=300)])
+        self.beats({"coordinator": 1, "watchdog-studio": 1, "coord-podcast": 130, "coord-pipy": 20})
+        rc, out = self.run_check(args=("check", "-v"))
+        self.assertEqual((rc, sorted(self.keys(out))), (1, ["coord:betrieb", "coord:podcast"]))
+        self.assertIn("coordinations registered 6, stale 2", out)
+        calls = self.calls.read_text()
+        # an owner step each: told at once, no diagnosis run
+        self.assertIn("work note coord-watchdog Koordinations-Watchdog: Koordination ohne Lebenszeichen: coord:podcast:"
+                      " Koordination podcast (claude studio jochen, Version 2): letztes Lebenszeichen vor 130 min", calls)
+        self.assertIn("kein Lebenszeichen mit der aktuellen Version", calls)
+        self.assertIn("coordinator-start <thema>", calls)
+        self.run_check(now=T0 + 5 * MIN)
+        self.assertEqual(1, self.calls.read_text().count("ohne Lebenszeichen: coord:podcast"))  # once per finding
+        self.coords([self.coord("podcast", seen_min=1)])
+        rc, out = self.run_check(now=T0 + 6 * MIN)
+        self.assertEqual((rc, self.keys(out)), (0, []))
+
+    def test_unregistered_and_archived_topic_heartbeats(self):
+        self.coords([self.coord("weihnachten-2026", seen_min=600, archived=True)], archived=True)
+        self.beats({"coordinator": 1, "watchdog-studio": 1, "coord-mail": 180, "coord-fotos": 30,
+                    "coord-alt": 8 * 24 * 60, "coord-weihnachten-2026": 600, "coord-agenten": 300})
+        rc, out = self.run_check()
+        self.assertEqual((rc, self.keys(out)), (1, ["coord:mail"]))
+        self.assertIn("nicht registriert", self.calls.read_text())
+        # an unreadable register keeps the last known members (the archived topic too), no work-app finding
+        (self.data / "coord-down").write_text("")
+        rc, out = self.run_check(now=T0 + MIN, args=("check", "-v"))
+        self.assertEqual(self.keys(out), ["coord:mail"])
+        self.assertIn("coordinations not readable", out)
+        # a host that never read the register (an older CLI) judges every heartbeat row
+        (self.tmp / "state" / "state.json").unlink()
+        rc, out = self.run_check(now=T0 + MIN, args=("check", "-v"))
+        self.assertEqual(sorted(self.keys(out)), ["coord:mail", "coord:weihnachten-2026"])
+        # COORD_STALE_MIN=0 turns the check off
+        rc, out = self.run_check(now=T0 + 2 * MIN, extra={"CW_COORD_STALE_MIN": "0"})
+        self.assertEqual((rc, self.keys(out)), (0, []))
+
+    def test_register_read_failure_keeps_open_findings(self):
+        self.coords([self.coord("betrieb", seen_min=None, changed_min=300)])
+        rc, out = self.run_check()
+        self.assertEqual(self.keys(out), ["coord:betrieb"])
+        (self.data / "coord-down").write_text("")
+        rc, out = self.run_check(now=T0 + 5 * MIN)
+        self.assertEqual(self.keys(out), ["coord:betrieb"])  # kept open, not resolved
+        (self.data / "coord-down").unlink()
+        rc, out = self.run_check(now=T0 + 10 * MIN)
+        self.assertEqual(self.keys(out), ["coord:betrieb"])
+        self.assertEqual(1, self.calls.read_text().count("ohne Lebenszeichen: coord:betrieb"))  # told once
+        self.assertNotIn("resolved coord:betrieb", (self.tmp / "state" / "watchdog.log").read_text())
+        # a work-app outage keeps it open too
+        (self.data / "down").write_text("")
+        rc, out = self.run_check(now=T0 + 15 * MIN)
+        self.assertIn("coord:betrieb", self.keys(out))
+        self.assertIn("workapp", self.keys(out))
+        (self.data / "down").unlink()
+        rc, out = self.run_check(now=T0 + 20 * MIN)
+        self.assertEqual(self.keys(out), ["coord:betrieb"])
+        self.assertEqual(1, self.calls.read_text().count("ohne Lebenszeichen: coord:betrieb"))
+        self.assertNotIn("resolved coord:betrieb", (self.tmp / "state" / "watchdog.log").read_text())
+
+    def test_secondary_leaves_coordinations_to_the_primary(self):
+        self.env["CW_HOST"] = "atlas"
+        self.coords([self.coord("podcast", seen_min=300)])
+        self.beats({"coordinator": 1, "watchdog-studio": 5, "coord-podcast": 300})
+        rc, out = self.run_check()
         self.assertEqual((rc, self.keys(out)), (0, []))
 
     def test_host_rebooted_only_on_the_coordinator_host(self):

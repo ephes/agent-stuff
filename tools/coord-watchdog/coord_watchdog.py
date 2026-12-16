@@ -48,6 +48,15 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     # `host-rebooted` when the host booted after the coordinator's last heartbeat (its 30-minute check
     # is a session job and does not survive a reboot).
     "COORDINATOR_HOST": ("studio", "str"),
+    # Topic coordinations (agent-stuff coordinator-start <topic>, work-ledger docs/design-coordinations-life.md):
+    # a `coord-<topic>` sign of life older than this is `coord-stale` (the work app's own stale limit,
+    # WORK_COORDINATION_STALE_S, is 2 h); 0 disables the check. A registered coordination counts only the
+    # heartbeat admitted with its current version (`sign_of_life` of `work coord list`); an unregistered
+    # topic's heartbeat is forgotten COORD_FORGET_DAYS after its last beat (a session that ended for good).
+    "COORD_STALE_MIN": ("120", "float"),
+    "COORD_FORGET_DAYS": ("7", "float"),
+    # The Stamm's topic: its life is the `coordinator` heartbeat (`heartbeat` finding), not reported twice.
+    "STAMM_TOPIC": ("agenten", "str"),
     "HUNG_HEARTBEAT_MIN": ("15", "float"),
     "HUNG_PROGRESS_MIN": ("60", "float"),
     "PRIMARY_STALE_MIN": ("30", "float"),
@@ -726,14 +735,19 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     since = state.setdefault("workapp_since", now)
     try:
         flags = work_json(cfg, "flag", "list").get("flags", [])
-        beats = {b["agent"]: parse_iso(b.get("last_seen"))
-                 for b in work_json(cfg, "heartbeats").get("heartbeats", [])}
+        beat_rows = work_json(cfg, "heartbeats").get("heartbeats", [])
+        beats = {b["agent"]: parse_iso(b.get("last_seen")) for b in beat_rows}
         # Imported runs ended before the switch; the 2-day margin only bounds the list size.
         recent = iso_utc(since - 2 * 86400)
         unacked = work_json(cfg, "run", "list", "--unacknowledged", "--since", recent).get("runs", [])
         active = work_json(cfg, "run", "list", "--active").get("runs", [])
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
+        # An outage is no news about the coordinations: their open findings stay open (no resolve, no re-send).
+        if cfg.f("COORD_STALE_MIN") > 0:
+            for key, entry in state.get("findings", {}).items():
+                if entry.get("kind") == "coord-stale":
+                    res.add(key, "coord-stale", entry.get("detail", key))
         return True
     res.coord_seen = beats.get(cfg.s("COORDINATOR_AGENT"))
     primary = active_flag(flags, "watchdog_primary") or "studio"
@@ -754,6 +768,7 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
                 f"coordinator heartbeat (work app) last seen {minutes(now - coord)} ago")
     else:
         res.info.append(f"heartbeat {minutes(now - coord)} old")
+    check_coordinations(cfg, now, state, beat_rows, res)
     for run in unacked:
         att = run.get("last_attempt") or {}
         finished = parse_iso(att.get("finished_at"))
@@ -781,6 +796,71 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
     res.info.append(f"runs active {len(active)}, unacknowledged since switch "
                     f"{sum(1 for k in res.findings if k.kind in ('report-unacked', 'run-unknown'))}")
     return True
+
+
+def check_coordinations(cfg: Config, now: float, state: dict, beat_rows: list[dict], res: CheckResult) -> None:
+    """Every topic coordination's sign of life (primary only, from ``check_workapp``). A registered coordination
+    with a lead is stale when the heartbeat admitted with its current version is older than COORD_STALE_MIN, or
+    when there is none and the coordination changed (registration, handover) longer ago than that. An unregistered
+    ``coord-<topic>`` heartbeat is stale between COORD_STALE_MIN and COORD_FORGET_DAYS. The Stamm's topic is left
+    to the ``heartbeat`` finding. A register that cannot be read keeps the last readable cycle's open
+    ``coord:<topic>`` findings of registered topics and their membership (``coord_known``, archived ones included), and
+    judges only the other heartbeat rows; an archive list that cannot be read keeps the last known members too."""
+    limit = cfg.f("COORD_STALE_MIN") * 60
+    if limit <= 0:
+        return
+    stamm = cfg.s("STAMM_TOPIC")
+    remembered = {s for s in state.get("coord_known", []) if isinstance(s, str)}
+    try:
+        coords = work_json(cfg, "coord", "list").get("coordinations", [])
+    except WorkAppError as exc:
+        coords = None
+        res.info.append(f"coordinations not readable ({exc}): last known register kept, other coord-* heartbeats judged")
+    stale = 0
+    if coords is None:
+        known = remembered
+        for key, entry in state.get("findings", {}).items():
+            if entry.get("kind") == "coord-stale" and key[len("coord:"):] in known:
+                res.add(key, "coord-stale", entry.get("detail", f"Koordination {key[len('coord:'):]} ohne Lebenszeichen"))
+                stale += 1
+    else:
+        known = {c.get("slug") for c in coords if isinstance(c.get("slug"), str)}
+        try:
+            known |= {c.get("slug") for c in work_json(cfg, "coord", "list", "--archived").get("coordinations", [])
+                      if isinstance(c.get("slug"), str)}
+        except WorkAppError:
+            known |= remembered  # archived members of the last readable cycle stay archived
+        state["coord_known"] = sorted(known)
+    for c in coords or []:
+        slug, lead = c.get("slug") or "", c.get("lead") or {}
+        if not slug or slug == stamm or not lead.get("client") or c.get("archived_at"):
+            continue
+        where = " ".join(str(v) for v in (lead.get("client"), lead.get("host"), lead.get("user")) if v)
+        head = f"Koordination {slug} ({where}, Version {c.get('version')})"
+        seen = parse_iso((c.get("sign_of_life") or {}).get("last_seen"))
+        if seen is None:
+            changed = parse_iso(c.get("updated_at"))
+            if changed is not None and now - changed <= limit:
+                continue  # registered or handed over just now: the lead has not checked in yet
+            detail = f"{head}: kein Lebenszeichen mit der aktuellen Version"
+        elif now - seen > limit:
+            detail = f"{head}: letztes Lebenszeichen vor {minutes(now - seen)}"
+        else:
+            continue
+        res.add(f"coord:{slug}", "coord-stale", detail)
+        stale += 1
+    for row in beat_rows:
+        agent = str(row.get("agent") or "")
+        topic = agent[len("coord-"):]
+        seen = parse_iso(row.get("last_seen"))
+        if not agent.startswith("coord-") or not topic or topic == stamm or topic in known or seen is None:
+            continue
+        if limit < now - seen <= cfg.f("COORD_FORGET_DAYS") * 86400:
+            place = " ".join(str(row.get("note") or "").split())[:80] or "ohne Ort"
+            res.add(f"coord:{topic}", "coord-stale",
+                    f"Koordination {topic} (nicht registriert, {place}): letztes Lebenszeichen vor {minutes(now - seen)}")
+            stale += 1
+    res.info.append(f"coordinations registered {len(coords) if coords is not None else '?'}, stale {stale}")
 
 
 def boot_time(cfg: Config) -> float | None:
@@ -864,11 +944,14 @@ def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult
 AUTH_KINDS = {"warn": "auth-expiring", "crit": "auth-broken"}
 AUTH_NAME = re.compile(r"[a-z0-9][a-z0-9@._-]{0,39}")
 # Findings only the owner can resolve: no diagnosis run, the notification goes out at once.
-OWNER_STEP_KINDS = {"auth-expiring", "auth-broken", "auth-check-failed", "host-rebooted"}
+OWNER_STEP_KINDS = {"auth-expiring", "auth-broken", "auth-check-failed", "host-rebooted", "coord-stale"}
 # Title and reason of an owner step's notification (default: a login to check).
 OWNER_STEP_NOTES = {
     "host-rebooted": ("Koordinations-Watchdog: Rechner neu gestartet",
                       "Eigentümerschritt: Koordinator neu anstoßen (Skill coordinator-start), kein Diagnoselauf"),
+    "coord-stale": ("Koordinations-Watchdog: Koordination ohne Lebenszeichen",
+                    "Eigentümerschritt: die führende Sitzung öffnen und `coordinator-start <thema>` sagen, oder sie im"
+                    " anderen Client starten und die Übernahme auf der Koordinationsseite bestätigen; kein Diagnoselauf"),
 }
 
 
@@ -1675,6 +1758,9 @@ def valid_state(state: object, *, daily_file: bool) -> bool:
             auth.get("rows", []), list) or not isinstance(auth.get("error", ""), str) or not all(
             isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("name", "status", "detail"))
             for r in auth.get("rows", [])):
+        return False
+    known = state.get("coord_known", [])
+    if not isinstance(known, list) or not all(isinstance(s, str) for s in known):
         return False
     waiters = state.get("stopped_waiters", {})
     if not isinstance(waiters, dict) or not all(number(t) for t in waiters.values()):

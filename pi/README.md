@@ -11,6 +11,7 @@ Skills for the Pi coding agent.
 | `review-handoff` | Generate a code review prompt for a second agent (includes `scripts/gather-changes.sh`) |
 | `work-ledger` (shared) | Read and update the work app via its CLI/API, loaded from `../codex/skills/work-ledger` |
 | `multi-agent-coordination` (shared) | Coordinator playbook for running many workers, loaded from `../codex/skills/multi-agent-coordination` |
+| `work-session` (shared) | Per-session routine for the work app (item under a fixed key, executing session, handover note, close, "done myself"), loaded from `../codex/skills/work-session` |
 
 ## Install note
 

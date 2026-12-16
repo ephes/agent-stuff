@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Topic coordinations (ops-meta `reviews/koordinationen-vorschlag-20261216.md`; work-ledger
+  `98a18ca`): in work-app mode the primary checks every `coord-<topic>` heartbeat. A registered
+  coordination with a lead (`work coord list`) whose sign of life of its current version is older
+  than `COORD_STALE_MIN` (120), or missing longer than that after its last change, and an
+  unregistered topic's heartbeat between that age and `COORD_FORGET_DAYS` (7) are `coord-stale`
+  (`coord:<topic>`): an owner step, notified once at once ("Koordination ohne Lebenszeichen"), no
+  diagnosis run. Archived coordinations, coordinations without a lead and the Stamm's topic
+  (`STAMM_TOPIC`, `agenten`) are left out. An unreadable register keeps the last known members
+  (`coord_known`) and their open findings, and a work-app outage (`workapp-unreachable`) keeps the open
+  `coord-stale` findings too, so a transient failure neither resolves nor re-sends one.
+
 - `host-rebooted` (ops-meta `reviews/reboot-resilienz-20261216.md`): in work-app mode the watchdog
   on `COORDINATOR_HOST` (default `studio`) reports when the host booted after the coordinator's
   last heartbeat. The coordinator's 30-minute check is a session job and is gone after a reboot;

@@ -40,6 +40,7 @@ configuration or unreadable/invalid state, 3 another check holds the lock.
 | `agent-auth:<login>:crit` | `auth-broken` | the same reading reports that login broken: expired token, token file with a wrong mode or content, no login at all, Codex `auth.json` missing |
 | `agent-auth-check` | `auth-check-failed` | `agent-auth check` did not answer with its JSON |
 | `rebooted` | `host-rebooted` | work-app mode, only on `COORDINATOR_HOST` (studio), also as the secondary: this host booted (`sysctl kern.boottime`) after the coordinator's last work-app heartbeat. The coordinator's 30-minute check is a job of its Claude Desktop session and did not survive the reboot; the notification asks for the skill `coordinator-start`. An owner step like the logins: told at once, no diagnosis run; resolved by the coordinator's first heartbeat after the boot |
+| `coord:<topic>` | `coord-stale` | work-app mode, primary only: a topic coordination's `coord-<topic>` sign of life is older than `COORD_STALE_MIN` (registered: the heartbeat of its current version; unregistered: up to `COORD_FORGET_DAYS`), see *Work-app mode*. An owner step: told at once, no diagnosis run; resolved by the next fresh heartbeat |
 | `swap` | `swap-high` | swap in use (`sysctl -n vm.swapusage`) stayed above `SWAP_THRESHOLD_GB` for `SWAP_SUSTAIN_MIN`; an unreadable value never opens the finding but keeps an open one open (a failed read is no recovery) |
 
 Notes:
@@ -152,6 +153,22 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   (`COORDINATOR_AGENT`, older than `HEARTBEAT_MIN` → `heartbeat-stale`). Only runs that ended after
   the first work-app cycle on this host count (imported runs are history); an unreadable work app
   is `workapp-unreachable`;
+- every topic coordination (agent-stuff `coordinator-start <topic>`, work-ledger
+  `docs/design-coordinations-life.md`): `work coord list` (and `--archived`) and the `coord-<topic>`
+  heartbeats. A registered coordination with a lead whose sign of life (the heartbeat admitted with
+  its current version) is older than `COORD_STALE_MIN`, or missing while the coordination last
+  changed (registration, handover) longer ago than that, is `coord-stale` (key `coord:<topic>`); so
+  is an unregistered `coord-<topic>` heartbeat between `COORD_STALE_MIN` and `COORD_FORGET_DAYS`
+  old. A coordination without a lead (the Stamm covers it), an archived one and the Stamm's topic
+  (`STAMM_TOPIC`, judged by the `coordinator` heartbeat) are left out. `coord-stale` is an owner
+  step like `host-rebooted`: one notification "Koordination ohne Lebenszeichen" per finding at
+  once, no diagnosis run (no diagnosis can restart a Claude Desktop or Happy session; the Stamm
+  offers the takeover, the owner confirms it). A register that cannot be read (a transient failure, or
+  an older `work` checkout without `coord`) keeps the last readable cycle's members (`coord_known` in
+  the state, archived ones included) and their open `coord-stale` findings, and judges only the
+  other heartbeat rows, with an info line, never `workapp-unreachable`; a host that never read the
+  register judges every row. A work-app outage (`workapp-unreachable`) keeps the open `coord-stale`
+  findings as they are (unless `COORD_STALE_MIN` is 0). Only the primary reports it;
 - usage, load and swap as in file mode; no feeder, queue or automerge checks;
 - it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle, with the
   host's capacity in the note: `findings N load1=<1-min load> cores=<n> slots=<n> held=<n>
@@ -236,6 +253,9 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `COORD_DIR` | `~/workspaces/ws-work-planning/coordination` | coordination directory (file mode) |
 | `STATE_DIR` | `<COORD_DIR>/watchdog`; work-app mode `~/.local/state/coord-watchdog` | state, logs, diagnosis runs |
 | `HOST` | short hostname | name in the `watchdog-<host>` heartbeat and the primary rule |
+| `COORD_STALE_MIN` | 120 | minutes after which a `coord-<topic>` sign of life is `coord-stale` (the work app's own limit is 2 h); 0 disables the check |
+| `COORD_FORGET_DAYS` | 7 | an unregistered topic's heartbeat older than this is no longer reported |
+| `STAMM_TOPIC` | `agenten` | the Stamm's topic, left to the `coordinator` heartbeat check |
 | `AUTH_CHECK_MIN` | 60 | minutes between two `agent-auth check` readings; 0 disables the check |
 | `AGENT_AUTH_BIN` | `../agent-auth/bin/agent-auth` | run with `PYTHON_BIN` |
 | `HEAVY_SLOT_BIN` | `../heavy-slot/bin/heavy-slot` | read with `PYTHON_BIN` for the capacity in the work-app heartbeat |

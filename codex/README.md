@@ -14,7 +14,8 @@ Skills for the Codex coding agent.
 | `review-handoff` | Generate a code review prompt for a second agent |
 | `work-ledger` | Read and update the work app via its CLI/API; one agent-neutral copy shared with Claude and Pi |
 | `multi-agent-coordination` | Coordinator playbook for running many workers; one agent-neutral copy shared with Claude and Pi |
-| `coordinator-start` | Restart procedure for the owner's Claude coordinator session; lives here with the shared coordination skills, installed for Claude only |
+| `work-session` | Per-session routine for the work app (search, fixed key, create or return, executing session, handover note, close with evidence, "done myself"); one agent-neutral copy shared with Claude and Pi |
+| `coordinator-start` | `coordinator-start <topic>`: (re)start a topic coordinator or the Stamm in Claude Desktop or Happy (register, version fence, `coord-<topic>` heartbeat, handover with the owner's confirmation, daily selection); lives here with the shared coordination skills, installed for Claude (also inside Happy) and Codex |
 | `parity-improve` | pipy only: turn captured parity-loop lessons into gated edits |
 | `pipy-parity-loop` | pipy only: drive one pi-mono parity gap end to end |
 | `workspace-wrap-up` | Wrap up a multi-repo workspace: validate, commit per repo, sync/promote, report pushed refs |

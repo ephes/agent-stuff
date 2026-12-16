@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `coordinator-start <topic>` (ops-meta `reviews/koordinationen-vorschlag-20261216.md`, section 10
+  first; work-ledger `98a18ca`): every topic of the topic tree, in Claude Desktop or Happy on studio;
+  without a topic the Stamm (`agenten`, `~/projects/matters`). Mandate and state come from the work
+  app's register of coordinations; the session registers itself as lead of an unregistered topic or
+  proposes a handover that only the owner confirms, keeps the version as its fence (412: replaced,
+  stop) and sends `coord-<topic>` heartbeats with client, host, user and folder. Old transcripts may
+  now be read for a concrete gap (only the passages needed, the result recorded), no longer never.
+  Topic coordinators nominate candidates in their state (`Für Jochen:` lines); only the Stamm shows
+  the owner 0-5 points a day and records them with `work daily record`. Stamm prompt v6 (also
+  `coord-agenten`, coordinations, daily selection; replace a stored v5 job), new topic prompt v1
+  (`17,47 * * * *`).
+
 - Work-app prompt v5: `work heartbeat coordinator` now prints `pacing: <pool>: pool behind, N slots free`
   for pools that leave worker slots free (work-ledger, 2026-12-15); step 0 tells the coordinator to fill
   them from the mandate's next work. Replace a stored v4 job.

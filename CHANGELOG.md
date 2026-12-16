@@ -5,6 +5,17 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Items and coordinations for every session (ops-meta `reviews/koordinationen-vorschlag-20261216.md`,
+  sections 3-8, 10, 11; work-ledger `98a18ca`): new shared skill `work-session` (when an item exists,
+  search, fixed key, create or return, executing session with the owner's choice "dort weiter / hier
+  übernehmen / getrennt", handover note, close with result and evidence, "done myself" with the real
+  date), installed for Claude (also Happy), Codex and Pi; `coordinator-start <topic>` for every topic
+  in Claude Desktop and Happy (register, version fence, `coord-<topic>` heartbeat with place, handover
+  only with the owner's confirmation, targeted transcript reading, the Stamm's daily 0-5 points);
+  `multi-agent-coordination` gains *Coordinations by topic*, `work-ledger` the new commands and life
+  stages; coord-watchdog reports `coord-stale` for every topic coordination without a fresh sign of
+  life.
+
 - After a reboot everything comes back by itself (ops-meta `reviews/reboot-resilienz-20261216.md`,
   owner 2026-12-16: no manual `after-reboot` command): new `tools/after-reboot` (chezmoi
   LaunchAgent at the login: checks and repairs ssh-agent keys, tunnel, client-relay-sync, PAC

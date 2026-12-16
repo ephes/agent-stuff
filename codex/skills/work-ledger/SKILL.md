@@ -1,6 +1,6 @@
 ---
 name: work-ledger
-description: Use when coordinating multi-project agent work through the owner's work app (https://work.home.xn--wersdrfer-47a.de, repo github.com/ephes/work-ledger) - reading what is in flight or waiting on the owner, recording a stage change, asking the owner something, picking up the owner's answers, or reporting subscription usage. Provider-neutral; shared by Claude, Codex and Pi coordinators.
+description: Use when coordinating multi-project agent work through the owner's work app (https://work.home.xn--wersdrfer-47a.de, repo github.com/ephes/work-ledger) - reading what is in flight or waiting on the owner, recording a stage change, asking the owner something, picking up the owner's answers, reporting subscription usage, or using life items, to-dos, the register of coordinations and the daily selection (the per-session routine is work-session). Provider-neutral; shared by Claude, Codex and Pi coordinators.
 ---
 
 # Work Ledger
@@ -97,6 +97,30 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   fetch/scan failures). `--no-fetch` uses the last fetch; `--dry-run` prints
   and needs no token. No file names, contents, remote URLs or absolute paths
   are sent; nothing schedules it.
+- **Reconcile** (since work-ledger `98a18ca`, 2026-12-16; routine in
+  `work-session`): `work upsert <slug> --create-only ...` creates the item or
+  returns the existing one unchanged (`exists ..., unchanged`, with `merged
+  into <target>` when it was merged); `work session <slug> --client
+  claude|happy|codex|pi --session ID [--host H --user U --link URL]
+  [--takeover ID | --release]` records the session working on it (409 while
+  another session ran it within 2 hours; take over only after asking the
+  owner); `work merge <slug> --into <target>` merges a duplicate with its
+  history.
+- **Life items and to-dos**: `--kind life` with stages `open`, `active`,
+  `done` (plus `blocked`, `parked`, `dropped`), `project` = the topic;
+  `--due-on`/`--due-source` (a proposal until the owner confirms it),
+  `--wanted-on`, `--finished-at` (the real completion time);
+  `work items --kind life --owner jochen`, `work today [--all]`, `work today
+  add "<text>" --topic T [--on D]`, `work today done <slug>`, and `work done
+  "<title>" [--on D | --at TS] [--project P] [--note T]` for what the owner
+  did themselves. Nothing private (health, tax figures, client content): every
+  life item is readable by coordinator tokens and exported.
+- **Coordinations** (`coordinator-start`): `work coord list|show|register|
+  update|propose|withdraw`, the heartbeat `work heartbeat coord-<topic>
+  --version N --session ID --note "<client> <host> <user> <folder>"`, the
+  fence `--coordination <topic>@<version>` on writes (412
+  `coordination_replaced`: this session was replaced, stop), and the daily
+  selection `work daily record FILE` / `work daily show [--day D] [--item S]`.
 - Workers inside a project slice do not write to the app; their coordinator
   does, after verifying the report.
 
@@ -316,7 +340,10 @@ Agents never set `parked` to give up on a slice: the worker ends a review loop
 itself (`cross-agent-review-cycle`, **Review Until Diminishing Returns**), and
 an item held by a real external blocker is `blocked` with that reason (owner
 2026-12-09: "es wird bitte nie geparkt"). `parked` stays for the owner's own
-pauses and items that already carry it. Reviewed is not merged, merged is not
+pauses and items that already carry it. Life items (`--kind life`) use
+`open` (agreed), `active` (being worked on) and `done` (result and evidence
+recorded by the session that did the work, or the owner) instead of this
+ladder; the two never mix. Reviewed is not merged, merged is not
 installed, installed is not accepted. Items with history cannot be deleted;
 retire them as `dropped`.
 

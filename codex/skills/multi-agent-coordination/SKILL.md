@@ -71,6 +71,37 @@ instead of this section.
   (herdr, work item `coord-watchdog`). The periodic prompt with the exact
   commands is in `coordinator-start`.
 
+## Coordinations by topic
+
+Since 2026-12-16 (ops-meta `reviews/koordinationen-vorschlag-20261216.md`,
+section 10; work-ledger `docs/design-coordinations-life.md`) every topic of
+the topic tree has at most one coordination in the work app's register
+(`work coord list`), led by exactly one session; `coordinator-start <topic>`
+has the procedure and the topic list.
+
+- **One lead per topic**, in Claude Desktop or Happy as the owner chooses per
+  topic, always on studio as `jochen`; the other client is the fallback
+  route, not a standby. Its sign of life is the heartbeat `coord-<topic>`
+  with place (client, host, user, folder), checked by `coord-watchdog`.
+- **Takeover only with the owner's confirmation**: a session proposes
+  (`work coord propose`), the owner confirms on the coordination page, the
+  version rises and the old session's fenced writes get 412. A stale lead is
+  offered to the owner, never taken over unasked.
+- **The Stamm** (topic `agenten`) covers topics without a lead and keeps the
+  pipeline-wide duties (clerks, scheduler, usage, watchdog notes,
+  repos-sync) and the owner's daily 0-5 points; topic coordinators nominate
+  candidates in their state and dispatch only for their own topic's items.
+  One handler per run: a run of a topic with a registered lead is that
+  coordinator's even while its heartbeat is stale; its own (`agenten`) runs, clerk
+  runs and runs of topics without a lead are the Stamm's.
+- **Mandate and state** live in the register and on the items, so any
+  coordination restarts in either client; owner instructions given in a
+  topic's chat are recorded there.
+- **Every piece of work an interactive session does** is tied to an item by
+  `work-session` (search, fixed key, create or return, executing session,
+  handover note, close with evidence, "done myself"); a running session of
+  another client is taken over only after asking the owner.
+
 ## Roles
 
 - **Coordinator** only coordinates: reads the work app, decides, writes briefs,
