@@ -10,8 +10,8 @@
   `cleanup` only after the message is safe in `report.out` (proof: `vibe-collected.json`). Only
   `kind=scout` on a Codex pool; any other kind, a Claude pool, an invalid `run_as` value (valid:
   `jochen`, `vibe`; absent or null = `jochen`) and hosts without the starter refuse the start
-  (exit 2, `model_ran=false`). A message that cannot be collected fails the attempt and stays
-  with the starter. `deliver` recovers a dead runner's message the same way and keeps the
+  (exit 2, `model_ran=false`). A message that cannot be collected stays with the starter and turns
+  an otherwise finished attempt into `failed`. `deliver` recovers a dead runner's message the same way and keeps the
   attempt pending while the starter runs the worker or cannot hand the message over.
   `tests/e2e_local.py --real-vibe` runs a real scout as `vibe` against a local work app.
 

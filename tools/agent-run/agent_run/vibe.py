@@ -10,6 +10,7 @@ through ``collect``.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -29,7 +30,9 @@ COLLECTED = "vibe-collected.json"
 def _setting(name, default, cast, minimum):
     try:
         value = cast(os.environ.get(name, default))
-    except ValueError:
+    except (ValueError, OverflowError):
+        value = cast(default)
+    if not math.isfinite(value):
         value = cast(default)
     return max(minimum, value)
 
@@ -93,7 +96,7 @@ def status_or_raise(attempt_id):
     read: only an answer ``unknown`` means the starter has no such attempt."""
     try:
         data = json.loads(call("status", attempt_id, timeout=60)[:65536])
-    except ValueError:
+    except (ValueError, RecursionError):
         raise StarterError("status is not JSON") from None
     if not isinstance(data, dict) or not isinstance(data.get("state"), str):
         raise StarterError("status is not a JSON object with a state")
@@ -129,15 +132,15 @@ def collect(attempt_id):
         raise StarterError("collect output too large")
     try:
         files = json.loads(raw.decode("utf-8"))["files"]
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, RecursionError):
         raise StarterError("collect output is not the expected JSON") from None
     if files == {}:
         return ""  # the starter never made a workspace
     report = files.get("report.out") if isinstance(files, dict) else None
-    if isinstance(report, dict) and isinstance(report.get("skipped"), str) and "text" not in report:
+    if isinstance(report, dict) and set(report) == {"skipped"} and isinstance(report["skipped"], str):
         return ""
-    if (not isinstance(report, dict) or not isinstance(report.get("text"), str)
-            or not isinstance(report.get("truncated"), bool)):
+    if (not isinstance(report, dict) or set(report) != {"text", "truncated"}
+            or not isinstance(report["text"], str) or not isinstance(report["truncated"], bool)):
         raise StarterError("collect output is not the expected JSON")
     text = report["text"]
     if report["truncated"]:
@@ -177,6 +180,8 @@ def secure_report(adir, tries=1):
             return "refused", "the starter has no record of the attempt"
         if state["state"] in ("starting", "running"):
             return "running", "the starter still runs the worker"
+        if state["state"] not in ("exited", "failed", "lost"):
+            return "unreadable", f"unexpected state {state['state'][:40]!r}"
         try:
             text = tried(lambda: collect(aid))
         except StarterError as exc:

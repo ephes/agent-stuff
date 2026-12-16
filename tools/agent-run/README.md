@@ -188,8 +188,8 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   written atomically to `report.out`, then `<attempt>/vibe-collected.json` as the proof, and only
   then `cleanup` (workspace and run record gone). `status` and `collect` are tried three times
   (`AGENT_RUN_VIBE_TRIES`, at least 1; `AGENT_RUN_VIBE_RETRY` seconds apart). When the message
-  cannot be collected the workspace stays, the attempt counts as ran and ends `failed` with a
-  note on how to collect it by hand.
+  cannot be collected the workspace stays, the attempt counts as ran, an otherwise finished
+  attempt ends `failed`, and the report says how to collect the message by hand.
 - A runner that died is settled by `deliver` once the starter no longer runs the worker: with
   `vibe-collected.json` the kept `report.out`, else the message collected now (same order as
   above); an unreadable starter, a failed `collect` or an unwritable attempt directory keep the

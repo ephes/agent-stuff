@@ -170,7 +170,11 @@ def _deliver_attempt(client, adir):
                     runner.log(f"{adir.parent.name}/{adir.name}: run as vibe: {detail}")
                 model_ran = outcome != "refused"
             # A start answer may have been lost. A 404 settles the spool in that case.
-            res = dead_attempt_result(adir, att, model_ran)
+            try:
+                res = dead_attempt_result(adir, att, model_ran)
+            except OSError as exc:
+                runner.log(f"{adir.parent.name}/{adir.name}: result not written ({exc}); pending")
+                return False
         return runner.deliver_locked(client, adir, att, res)
 
 

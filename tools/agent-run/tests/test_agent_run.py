@@ -2342,6 +2342,8 @@ class VibeTests(Base):
 
     def test_collect_answers_of_another_shape_are_errors(self):
         for raw, ok in ((b'{"files": null}', False), (b'{"files": {"report.out": {"text": 1}}}', False),
+                        (b'{"files": {"report.out": {"skipped": "missing", "truncated": true}}}', False),
+                        (b'{"files": ' * 5000 + b'1' + b'}' * 5000, False),
                         (b'{"files": {"report.out": {"text": "x"}}}', False), (b'[]', False),
                         (b'{"files": {}}', ""), (b'{"files": {"report.out": {"skipped": "missing"}}}', ""),
                         (b'{"files": {"report.out": {"text": "r", "truncated": false}}}', "r")):
@@ -2356,6 +2358,24 @@ class VibeTests(Base):
         with mock.patch.dict(os.environ, {"X_TRIES": "0", "X_BAD": "many"}):
             self.assertEqual(1, vibe._setting("X_TRIES", "3", int, 1))
             self.assertEqual(3, vibe._setting("X_BAD", "3", int, 1))
+        for bad in ("inf", "1e999", "nan"):
+            with mock.patch.dict(os.environ, {"X_RETRY": bad}):
+                self.assertEqual(10.0, vibe._setting("X_RETRY", "10", float, 0.0))
+
+    def test_a_full_disk_keeps_a_dead_vibe_attempt_pending(self):
+        adir = self.dead_vibe_attempt("vd7", report="kept\n")
+        store.write_json(adir / vibe.COLLECTED, {"at": store.iso()})
+        with mock.patch.object(ticks, "dead_attempt_result", side_effect=OSError("no space")):
+            ticks.deliver(self.client, start_assigned=False)  # no exception escapes the tick
+        self.assertEqual([], self.st.finish_bodies)
+        self.assertFalse((adir / "delivered.json").exists())
+
+    def test_an_unexpected_starter_state_is_unreadable(self):
+        adir = self.tmp / "state" / "x" / ("3" * 8 + "-0000-4000-8000-" + "3" * 12)
+        adir.mkdir(parents=True)
+        with mock.patch.object(vibe, "status_or_raise", return_value={"state": "exitted"}):
+            self.assertEqual("unreadable", vibe.secure_report(adir)[0])
+        self.assertFalse((adir / vibe.COLLECTED).exists())
 
     def test_dead_runner_writes_the_report_before_a_cleanup_that_fails(self):
         os.environ["FAKE_STARTER_FAIL"] = "cleanup"
