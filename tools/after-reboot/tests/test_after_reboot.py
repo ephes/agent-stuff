@@ -289,6 +289,33 @@ class AfterRebootTests(unittest.TestCase):
         self.assertIn("[Hinweis] ssh-add-keychain Exit 1", (self.tmp / "latest.txt").read_text())
         self.assertEqual(3, self.state()["expected_keys"])
 
+    def test_a_missed_run_never_lowers_the_learned_count(self):
+        (self.tmp / "state.json").write_text(json.dumps({"expected_keys": 3}))
+        host = FakeHost(now=BOOT + 3 * 3600)
+        host.keys = 1
+        ar.main([], host)
+        self.assertEqual(3, self.state()["expected_keys"])
+
+    def test_no_hint_fallback_for_a_loader_that_never_exited(self):
+        host = FakeHost()
+        host.jobs_[ar.SSH_ADD]["last_exit"] = None
+        host.keys = 1
+        host.kickstart = lambda label: host.kicked.append(label) or 0
+        ar.main([], host)
+        self.assertIn("[Handgriff nötig] ssh-add-keychain", (self.tmp / "latest.txt").read_text())
+        self.assertNotIn("expected_keys", self.state())
+
+    def test_a_hint_count_is_not_used_on_the_same_boot(self):
+        host = FakeHost()
+        host.tunnel_after = 10**6  # another check stays open
+        host.keys = 3
+        host.kickstart = lambda label: host.kicked.append(label) or 0
+        for _ in range(ar.SSH_KICKS + 1):
+            host.t += 60
+            ar.main(["--once"], host)
+        self.assertNotIn("expected_keys", self.state())
+        self.assertIn("[Hinweis] ssh-add-keychain", (self.tmp / "latest.txt").read_text())
+
     def test_dry_run_changes_nothing(self):
         host = FakeHost()
         self.assertEqual(1, ar.main(["--dry-run"], host))

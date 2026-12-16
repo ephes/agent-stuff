@@ -241,7 +241,7 @@ def check_ssh(host, mem, dry, p):
         return p.add("ssh", "wait", what + ", läuft gerade")
     kicks, last = mem.get("ssh_kicks", 0), mem.get("ssh_kick_at", 0)
     if kicks >= SSH_KICKS:
-        if enough:  # no learned count yet, keys there, the job never says 0: worth a look, no block
+        if enough and job["last_exit"] == 1:  # no learned count, keys there, the silent exit 1: a look, no block
             mem["seen_keys"] = keys  # the count for the next boot (this one stays a hint)
             return p.add("ssh", "hint", what + f" nach {kicks} Anstößen; `ssh-add -l` prüfen")
         return p.add("ssh", "fail", what + f" nach {kicks} Anstößen: `ssh-add --apple-load-keychain` von Hand")
@@ -471,8 +471,8 @@ def main(argv=None, host=None):
             f"\n- erst {(now - login) / 60:.0f} min nach der Anmeldung gelaufen (z. B. eben installiert):"
             " nichts angestoßen; `after-reboot --force` prüft jetzt")
         keys = host.ssh_keys()
-        if host.job(SSH_ADD) and keys:  # learn this host's key count for the next boot
-            state["expected_keys"] = keys
+        if host.job(SSH_ADD) and keys:  # learn this host's key count for the next boot, never lower it
+            state["expected_keys"] = max(state.get("expected_keys") or 0, keys)
         if not a.dry_run:
             state["boots"] = {str(int(boot)): mem}
             save_state(state_file, state)
@@ -504,8 +504,10 @@ def main(argv=None, host=None):
     report(host, state_dir, record, text, a.dry_run)
     if a.dry_run:
         return 0 if p.done else 1
-    if mem.get("expected_keys") or mem.get("seen_keys"):
-        state["expected_keys"] = mem.get("expected_keys") or mem["seen_keys"]
+    if mem.get("expected_keys"):
+        state["expected_keys"] = mem["expected_keys"]
+    elif mem.get("seen_keys") and status in ("ok", "open"):  # a hint's count: for the next boot only
+        state["expected_keys"] = mem["seen_keys"]
     state["boots"] = {str(int(boot)): mem}  # only the current boot
     if status in ("ok", "open"):
         # saved before the sends: an interrupted send is retried by the next interval, never re-checked
