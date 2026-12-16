@@ -132,8 +132,7 @@ class AfterRebootTests(unittest.TestCase):
 
     def test_a_boot_first_seen_long_after_the_login_is_only_recorded(self):
         host = FakeHost(now=BOOT + 3 * 3600)
-        host.jobs_[ar.SSH_ADD]["last_exit"] = 0
-        host.keys = 3
+        host.keys = 3  # learned also when the job's last exit is 1
         self.assertEqual(0, ar.main([], host))
         self.assertEqual([], host.kicked)
         self.assertEqual([], host.cmds)
@@ -195,6 +194,7 @@ class AfterRebootTests(unittest.TestCase):
 
     def test_runs_wait_for_the_ssh_keys(self):
         host = FakeHost()
+        host.keys = 0
         host.kickstart = lambda label: host.kicked.append(label) or 0  # keys never come
         ar.main([], host)
         self.assertFalse(any("after-boot" in c for c in host.cmds))
@@ -270,6 +270,24 @@ class AfterRebootTests(unittest.TestCase):
         ar.main(["--once"], host)
         self.assertIn(ar.SSH_ADD, host.kicked)
         self.assertFalse(any("after-boot" in c for c in host.cmds))
+
+    def test_exit_1_with_all_learned_keys_is_ok(self):
+        (self.tmp / "state.json").write_text(json.dumps({"expected_keys": 3}))
+        host = FakeHost()
+        host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.keys = 3  # ssh-add-keychain exit 1 although every key is loaded
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual([], host.kicked)
+
+    def test_exit_1_without_a_learned_count_ends_as_a_hint(self):
+        host = FakeHost()
+        host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.keys = 3
+        host.kickstart = lambda label: host.kicked.append(label) or 0  # stays exit 1
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual(ar.SSH_KICKS, host.kicked.count(ar.SSH_ADD))
+        self.assertIn("[Hinweis] ssh-add-keychain Exit 1", (self.tmp / "latest.txt").read_text())
+        self.assertEqual(3, self.state()["expected_keys"])
 
     def test_dry_run_changes_nothing(self):
         host = FakeHost()

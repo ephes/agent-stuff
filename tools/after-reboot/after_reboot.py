@@ -228,8 +228,12 @@ def check_ssh(host, mem, dry, p):
         return p.add("ssh", "skip", "ssh-add-keychain nicht geladen")
     keys = host.ssh_keys()
     expected = mem.get("expected_keys") or 0
-    if job["pid"] is None and job["last_exit"] == 0 and keys is not None and keys >= max(expected, 1):
-        mem["expected_keys"] = max(expected, keys)
+    # The key count decides, not the exit code: `ssh-add --apple-load-keychain` also exits 1
+    # without a word when every key is loaded (studio and atlas, 2026-12-16). Only without a
+    # learned count does an exit 0 have to vouch for the keys.
+    enough = keys is not None and keys >= max(expected, 1)
+    if job["pid"] is None and enough and (expected or job["last_exit"] == 0):
+        mem["expected_keys"] = keys
         return p.add("ssh", "ok", f"ssh-agent: {keys} Schlüssel aus dem Schlüsselbund")
     what = (f"ssh-add-keychain Exit {job['last_exit']}, {keys if keys is not None else 'kein Agent'}"
             f"/{expected or '?'} Schlüssel")
@@ -237,6 +241,9 @@ def check_ssh(host, mem, dry, p):
         return p.add("ssh", "wait", what + ", läuft gerade")
     kicks, last = mem.get("ssh_kicks", 0), mem.get("ssh_kick_at", 0)
     if kicks >= SSH_KICKS:
+        if enough:  # no learned count yet, keys there, the job never says 0: worth a look, no block
+            mem["seen_keys"] = keys  # the count for the next boot (this one stays a hint)
+            return p.add("ssh", "hint", what + f" nach {kicks} Anstößen; `ssh-add -l` prüfen")
         return p.add("ssh", "fail", what + f" nach {kicks} Anstößen: `ssh-add --apple-load-keychain` von Hand")
     if dry:
         return p.add("ssh", "wait", what + " (würde neu anstoßen)")
@@ -371,7 +378,7 @@ def one_pass(host, mem, dry, deadline):
     pac_job = check_pac(host, p)
     ssh = next(c.status for c in p.checks if c.key == "ssh")
     # A skipped check (job not loaded, launchctl failed) proves nothing: then the agent must hold keys.
-    ssh_ready = ssh == "ok" or (ssh == "skip" and (host.ssh_keys() or 0) >= max(mem.get("expected_keys") or 0, 1))
+    ssh_ready = ssh in ("ok", "hint") or (ssh == "skip" and (host.ssh_keys() or 0) >= max(mem.get("expected_keys") or 0, 1))
     check_agent_run(host, mem, dry, net and (ssh_ready or dry), p, deadline)  # a dry run only lists
     return p, pac_job
 
@@ -463,9 +470,9 @@ def main(argv=None, host=None):
         text = checklist(host_name, boot, login, "missed", Pass()) + (
             f"\n- erst {(now - login) / 60:.0f} min nach der Anmeldung gelaufen (z. B. eben installiert):"
             " nichts angestoßen; `after-reboot --force` prüft jetzt")
-        job, keys = host.job(SSH_ADD), host.ssh_keys()
-        if job and job["last_exit"] == 0 and keys:  # learn this host's key count for the next boot
-            state["expected_keys"] = max(state.get("expected_keys") or 0, keys)
+        keys = host.ssh_keys()
+        if host.job(SSH_ADD) and keys:  # learn this host's key count for the next boot
+            state["expected_keys"] = keys
         if not a.dry_run:
             state["boots"] = {str(int(boot)): mem}
             save_state(state_file, state)
@@ -497,8 +504,8 @@ def main(argv=None, host=None):
     report(host, state_dir, record, text, a.dry_run)
     if a.dry_run:
         return 0 if p.done else 1
-    if mem.get("expected_keys"):
-        state["expected_keys"] = mem["expected_keys"]
+    if mem.get("expected_keys") or mem.get("seen_keys"):
+        state["expected_keys"] = mem.get("expected_keys") or mem["seen_keys"]
     state["boots"] = {str(int(boot)): mem}  # only the current boot
     if status in ("ok", "open"):
         # saved before the sends: an interrupted send is retried by the next interval, never re-checked

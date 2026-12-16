@@ -14,7 +14,7 @@ until every check passes:
 | Check | ok when | Repair |
 |---|---|---|
 | network | DNS answers for `AR_NET_HOST` (github.com) | waits |
-| ssh-agent | `de.wersdoerfer.ssh-add-keychain` exited 0 and `ssh-add -l` shows at least as many keys as this host had before (learned in `state.json`) | kickstarts the job again, up to 5 times, 30 s apart |
+| ssh-agent | `ssh-add -l` shows at least as many keys as this host had before (learned in `state.json`, also by a `missed` run); the exit code of `de.wersdoerfer.ssh-add-keychain` counts only while no count is learned, because `ssh-add --apple-load-keychain` also exits 1 without a word when every key is loaded (studio and atlas, 2026-12-16) | kickstarts the job again, up to 5 times, 30 s apart; keys there but no count learned and still exit 1: a hint, and the count is learned for the next boot |
 | tunnel | 127.0.0.1:`AR_TUNNEL_PORT` (21443) accepts (`eu.example.client.interactive-tunnel` on studio, `de.wersdoerfer.staging-socks` on atlas) | waits (both are KeepAlive jobs) |
 | client-relay-sync | its last exit is 0 | kickstarts it once the tunnel is open, up to 2 times |
 | PAC server | `AR_PAC_URL` answers 200 | waits (KeepAlive job) |
