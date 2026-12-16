@@ -419,6 +419,21 @@ class RunTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def test_a_round_over_its_time_logs_claudes_last_diagnostic_without_the_token(self) -> None:
+        token = self.root / "oauth-token"
+        token.write_text("secret-value-123\n")
+        claude = self.root / "slow-claude"
+        claude.write_text('#!/bin/bash\ncat > /dev/null\necho "retrying $CLAUDE_CODE_OAUTH_TOKEN" >&2\nsleep 30\n')
+        claude.chmod(0o755)
+        env = {"OBS_TRIAGE_CLAUDE_TOKEN_FILE": str(token), "OBS_TRIAGE_CLAUDE_BIN": str(claude),
+               "OBS_TRIAGE_STATE": str(self.root / "state")}  # fmt: skip
+        (self.root / "state").mkdir()
+        logged = []
+        with mock.patch.dict(os.environ, env), mock.patch.object(ot, "MIN_ROUND", 0), \
+                mock.patch.object(ot, "log", logged.append), self.assertRaises(ot.Skipped):  # fmt: skip
+            ot.run_model("prompt", timeout=1)
+        self.assertEqual(logged, ["claude killed after 1 s: retrying <redacted>"])
+
 
     def query(self, text: str, **extra: object) -> dict[str, object]:
         return {"kind": "loki", "query": text, "start": "-2h", "end": "", "limit": 0, "step": 0, "why": "look", **extra}

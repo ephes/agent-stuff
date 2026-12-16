@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A round killed after its 25 minutes now logs the last line Claude wrote to stderr
+  (`claude killed after <s> s: ...`, token redacted, `(no output on stderr)` when there was
+  none). On 16.12.2026 the first round hung without a trace: the Claude CLI on Studio
+  stopped answering from about 03:40 to 08:25 for every account (usage-collect timed out
+  the same way) until Claude Code was upgraded to 2.1.348; the rerun at 08:35 went through.
+
 - The model call uses the claude-katharina account's long-lived token from
   `~/.config/claude-katharina/oauth-token` (`OBS_TRIAGE_CLAUDE_TOKEN_FILE`) where it is readable,
   instead of the keychain login that can end without notice; an inherited

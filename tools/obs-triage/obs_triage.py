@@ -526,7 +526,11 @@ def run_model(text: str, timeout: int = MODEL_TIMEOUT) -> dict[str, Any]:
         except subprocess.TimeoutExpired:
             # The group was created by this Popen (start_new_session): only Claude and its children are in it.
             os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            # What Claude wrote before it was killed stays in the log (without the token it was given).
+            _, stderr = process.communicate()
+            secret = environment.get("CLAUDE_CODE_OAUTH_TOKEN")
+            last = (stderr or "").strip().splitlines()[-1:] or ["(no output on stderr)"]
+            log(f"claude killed after {timeout} s: {last[0].replace(secret, '<redacted>') if secret else last[0]}"[:400])
             raise Skipped(f"Claude brauchte für eine Runde länger als {timeout // 60} Minuten") from None
         finally:
             _RUNNING.remove(process)

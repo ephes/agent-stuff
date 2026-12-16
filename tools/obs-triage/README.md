@@ -60,7 +60,10 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    login it uses; where `~/.config/claude-katharina/oauth-token` is readable,
    that account's long-lived token from `claude setup-token` is the login, see
    `tools/agent-auth`), the prompt on standard
-   input; SIGTERM/SIGINT kill the process group it started. The prompt is
+   input; SIGTERM/SIGINT kill the process group it started. A round over
+   its time is killed the same way; the last line Claude wrote to stderr
+   goes to the log (`claude killed after <s> s: ...`, token redacted) and
+   the day is `skipped`. The prompt is
    the brief (`triage-brief.md`), the pack, the launchd jobs and the items
    (the same in every round, first, so the provider can cache it), then the
    rounds so far: the model's `notes` and its queries with their results.
