@@ -142,9 +142,11 @@ coordination of its topic sees it at its next round:
    `Message-ID` at hand, the mail key and marks of `work-session` section 1
    (**Mail items**: `mail-<8 hex>`, `--campaign mail`, the hash note);
    without it ([Journal] runs on studio, the mail is on atlas), an ordinary
-   to-do whose summary names the mail (date, counterparty), which the
-   coordination merges into daybook's `mail-…` item once that appears (`work
-   merge <slug> --into <mail item>`).
+   to-do whose summary names the mail (date, counterparty). Whoever first
+   sees daybook's `mail-…` item for it (the topic coordination, or
+   [Journal] when it lands in `journal`) searches for such a to-do (`work
+   items --search "<counterparty>"`), checks that it names the same mail and
+   merges it into the mail item (`work merge <slug> --into <mail item>`).
 3. Create or get:
 
    ```sh
@@ -179,7 +181,12 @@ Stamm sorts), the owner is asked here:
   waits: no coordination looks after it; the proposal as recommendation). In
   the first conversation of a day, the ones still waiting get one line each
   next to the daily selection, without a new record.
-- The owner names the topic: `work show <slug> --json`, then `work upsert
+- Before asking, look for an ordinary to-do about the same mail (section 3,
+  step 2) and merge it into the mail item.
+- The owner names the topic: it must be a coordination with a registered
+  lead (`work coord list`); a topic without one: say so, and the item stays
+  in `journal` until the owner names another or a lead is there. Then
+  `work show <slug> --json`, then `work upsert
   <slug> --project <topic> --owner <topic> --expect-updated-at <updated_at>
   --checked-at now --coordination journal@<version>` and the answer note of
   section 4 (`work note <slug> "Antwort von Jochen (Journal, <date>) auf

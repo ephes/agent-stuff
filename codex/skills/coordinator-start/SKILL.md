@@ -357,7 +357,11 @@ in its periodic check with its other items (`work items --project <topic>
   `work upsert <slug> --stage done --expect-updated-at <updated_at>
   --checked-at now` (fenced, like every write). daybook only reports it and
   never closes a mail to-do itself;
-- **moves one that belongs elsewhere**: `work upsert <slug> --project <other
+- **merges** an ordinary to-do of its own that names the same mail (date,
+  counterparty; one [Journal] or a session made without the `Message-ID`)
+  into the new mail to-do: `work merge <slug> --into <mail item>`;
+- **moves one that belongs elsewhere** (only to a coordination with a
+  registered lead, else to `journal`): `work upsert <slug> --project <other
   topic> --owner <other topic> --expect-updated-at <updated_at> --checked-at
   now` and a note why; unclear: `--project journal --owner journal`. A
   coordination that gets a new key or is split moves its open mail to-dos to
@@ -596,7 +600,8 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    section 0); one whose next action or newest daybook note says „laut Mail-Prüfung erledigt“, with no later new
    mail and nothing else open and no agent's text as the only reply: note "Ergebnis: laut Mail-Prüfung erledigt
    (<date>)", then work upsert <slug> --stage done --expect-updated-at <updated_at> --checked-at now; one of
-   another topic: move it (--project and --owner <that topic>, unclear: journal) with a note.
+   another topic: move it (--project and --owner <that topic> when it has a registered lead, else journal) with a
+   note; an ordinary to-do of <topic> naming the same mail: work merge <slug> --into <mail item>.
 3. Runs of <topic>'s items (only those; clerk runs are the Stamm's): work run list --active and --unacknowledged;
    act and ack as multi-agent-coordination says; before every ack bring the run's item to the state you checked
    (read it first with work show <slug> --json and weigh the run's evidence against that snapshot, an owner or clerk
