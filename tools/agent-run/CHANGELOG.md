@@ -6,6 +6,8 @@
   globs in `AGENT_RUN_STUDIO_ONLY` (environment, or the private site file
   `~/.config/agent-stuff/site.env`); site repos are no longer named in the code. The planner
   also skips the site's private repos in `AGENT_RUN_SKIP_REPOS` besides `coordination/skip.txt`.
+  In the site file the last assignment of a key wins; a site file that exists but cannot be read
+  stops `plan-round` with an error before it creates a run (a missing file means no site values).
 
 - After a reboot (ops-meta `reviews/reboot-resilienz-20261216.md`, proposal 3): `deliver` settles
   an attempt created before the host's last boot at once (no process outlives a reboot), without

@@ -56,7 +56,8 @@ def site_value(name):
     """``name`` from the environment, else from the private site file ``~/.config/agent-stuff/site.env``
     (chezmoi, ``KEY=VALUE`` lines, the last assignment wins; ``AGENT_STUFF_SITE_ENV`` names another
     file), else empty. A missing file means no site values; a file that exists but cannot be read
-    raises ``RuntimeError``, so the planner never drops a private skip or studio-only entry silently."""
+    raises ``ValueError`` (the CLI reports it), so the planner never drops a private skip or
+    studio-only entry silently."""
     if name in os.environ:
         return os.environ[name]
     path = os.environ.get("AGENT_STUFF_SITE_ENV") or os.path.expanduser("~/.config/agent-stuff/site.env")
@@ -66,7 +67,7 @@ def site_value(name):
     except FileNotFoundError:
         return ""
     except (OSError, UnicodeDecodeError) as exc:
-        raise RuntimeError(f"site file {path} unreadable: {exc.__class__.__name__}") from None
+        raise ValueError(f"site file {path} unreadable: {exc.__class__.__name__}") from None
     value = ""
     for line in lines:
         key, sep, rest = line.strip().partition("=")

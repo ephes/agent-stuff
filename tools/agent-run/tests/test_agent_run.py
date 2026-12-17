@@ -2157,8 +2157,11 @@ class ScheduleTests(Base):
                 self.assertTrue(schedule.studio_only("client"))  # the last assignment wins
                 self.assertFalse(schedule.studio_only("other"))
                 site.write_bytes(b"AGENT_RUN_SKIP_REPOS=\xff\n")
-                with self.assertRaises(RuntimeError):
+                with self.assertRaises(ValueError):
                     rules.skip_list()  # unreadable: never an empty skip list
+                with redirect_stderr(io.StringIO()) as err:
+                    self.assertNotEqual(0, cli.main(["plan-round", "scout250"]))
+                self.assertIn("site file", err.getvalue())
                 site.unlink()
                 self.assertFalse(schedule.studio_only("client"))
         # private skip repos (AGENT_RUN_SKIP_REPOS) join coordination/skip.txt

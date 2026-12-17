@@ -21,8 +21,9 @@ def studio_only_patterns():
     return STUDIO_ONLY + rules.site_list("AGENT_RUN_STUDIO_ONLY")
 
 
-def studio_only(repo):
-    return any(fnmatch.fnmatchcase(repo.lower(), pattern) for pattern in studio_only_patterns())
+def studio_only(repo, patterns=None):
+    patterns = studio_only_patterns() if patterns is None else patterns
+    return any(fnmatch.fnmatchcase(repo.lower(), pattern) for pattern in patterns)
 OTHER_HOST = {"studio": "atlas", "atlas": "studio"}
 
 
@@ -201,7 +202,9 @@ def plan_round(client, scout_name, dry_run=False):
     tsv = f"bundles-round{nr}.tsv" if numbered else f"bundles-{scout_name}.tsv"
     by = parse_bundles(*scout_sources(scout, stem, tsv))
     names = {repo: implement_name(scout_name, nr, repo) for repo in by}
+    # both site settings once, before any run is created (an unreadable site file stops here)
     skip = rules.skip_list()
+    studio = studio_only_patterns()
     busy = set()
     open_runs = client.list_runs(kind="implement", state="queued") + \
         client.list_runs(kind="implement", active=1)
@@ -229,7 +232,7 @@ def plan_round(client, scout_name, dry_run=False):
         payload = {
             "name": name, "kind": "implement", "repo": f"ephes/{repo}", "integrates": False,
             "campaign": scout.get("campaign"), "item": scout.get("item"),
-            "host_requirement": "studio" if studio_only(repo) else "any",
+            "host_requirement": "studio" if studio_only(repo, studio) else "any",
             "brief": rules.render("implement.md", N=name, SCOUT=scout_name, STEM=stem,
                                   R=repo, BL="; ".join(bundles)),
             "rules_ref": rules.rules_ref(),
