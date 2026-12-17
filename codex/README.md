@@ -24,6 +24,10 @@ Skills for the Codex coding agent.
 `opus-review-loop` remains in the repository as an uninstalled compatibility
 shim for older CLI callers. New skill references must use `claude-review-loop`.
 
+Reviewers reserve Critical and Warning for concrete failures in intended use.
+Run affected checks before round 1. See the shared review skill for when
+another round is due.
+
 ## What stays private in chezmoi
 
 - `AGENTS.md` — local operating guidance for the chezmoi workflow

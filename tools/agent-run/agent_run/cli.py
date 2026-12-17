@@ -70,7 +70,7 @@ def cmd_review(a):
         return 2
     return relay.request(adir, a.repo, a.base, baseline_ref=a.baseline_ref, slice_id=a.slice_id,
                          reviewer=a.reviewer, timeout=a.timeout,
-                         continue_after=a.continue_after)
+                         continue_after=a.continue_after, verdicts=a.verdicts)
 
 
 def cmd_status(a):
@@ -143,8 +143,11 @@ def main(argv=None):
     s.add_argument("--baseline-ref", help="re-review: the previous round's baseline_commit")
     s.add_argument("--slice-id")
     s.add_argument("--continue-after", metavar="REASON",
-                   help="with --slice-id and --reviewer codex: the reason for a fourth or later"
+                   help="with --slice-id and --reviewer codex: the reason for a third or later"
                         " round (codex-review-loop's round gate, exit 5 without it)")
+    s.add_argument("--verdicts", metavar="SPEC",
+                   help="with --slice-id and --reviewer codex: verdicts on the previous"
+                        " round's findings, e.g. accepted:1,rejected:2")
     s.add_argument("--reviewer", choices=sorted(relay.REVIEWERS), default=relay.DEFAULT_REVIEWER)
     s.add_argument("--timeout", type=float, default=4 * 3600,
                    help="seconds to wait for the result (default 4 h)")

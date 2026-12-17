@@ -45,7 +45,8 @@ LOAD_NOTE = ("\nLoad cap (agent-stuff coordination/rules/common.md): run every t
              "change affects, before the merge too): Affected tests are the test files of the code you "
              "touched, of the code that uses what you changed, and the test files you edited; they stay "
              "affected tests where they add up to a whole directory or most of a suite. While you implement, "
-             "between review rounds and before the merge, run the static checks (lint, types) and the affected "
+             "before review round 1, between review rounds and before the merge, run the static checks (lint, "
+             "types) and the affected "
              "tests and nothing beyond them. A whole suite, a whole test directory or a gate chain that "
              "contains one runs only when your brief names that run, or once before the merge when the effect "
              "of your change cannot be narrowed (shared test fixtures or conftest, the configuration of the "
@@ -173,20 +174,11 @@ def clerk_overrides(run):
             f" {checkout}-$AGENT_RUN_ATTEMPT (this attempt's id), work only there and clean up only"
             " that one. A checkout an earlier attempt left is not yours: do not reuse, change or"
             " remove it.\n"
-            "- Review rounds (owner 2026-12-09 and 2026-12-10; overrides every older review-round rule"
-            " above: until clean, round limits, park or ask rules): review only until returns diminish."
-            " Another round follows only after a behaviour finding (a Critical or Warning you accept as"
-            " real that says the change does something wrong where it is used; a Critical you accept as"
-            " real always counts as one); Suggestions, wording, missing tests, style and cases the"
-            " intended use does not produce are minor: fix the cheap ones, note the rest and merge"
-            " without another round. A round 4 or later needs a Critical you accept as real or a"
-            " behaviour finding that survived a repair, and starts with raised effort and a simpler"
-            " design; a behaviour finding repaired after the last round gets a regression test that"
-            " fails without the repair; never park, never ask the owner about review rounds; decide"
-            " disputed findings on"
-            " the evidence and give your reasoning in the report; merge when the loop has ended and say"
-            " in the report after which round and why (agent-stuff coordination/rules/common.md,"
-            " \"Review rounds\").")
+            "- Review rounds and checks (overrides older rules above): follow agent-stuff"
+            " coordination/rules/common.md, \"Review rounds\" and \"Test budget\". Run static checks"
+            " and affected tests before round 1, and review only until returns diminish. During review,"
+            " never park, never ask the owner about review rounds. Report after which round and why"
+            " the loop ended.")
 
 
 def reviewer_note(review, origin_pool):

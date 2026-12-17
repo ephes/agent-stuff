@@ -61,11 +61,8 @@ Review directly, in this one context. Do not spawn, message or wait for other \
 agents.
 
 Your final message must be only the JSON object required by the output \
-schema: `verdict` CLEAN with an empty `findings` array when nothing blocks the \
-change, otherwise ISSUES with one finding per problem. Severity is Critical \
-(must fix: wrong results, data loss, security), Warning (should fix before \
-commit) or Suggestion (optional). `path` names the file; `message` says what \
-is wrong, why, and where."""
+schema: `verdict` CLEAN with an empty `findings` array, otherwise ISSUES with \
+one finding per problem. `path` names the file. {workspace_mod.FINDING_GUIDANCE}"""
 
 # Codex keeps the review's session transcript, and its working directory is
 # the throwaway copy (`<run dir>/workspace/repo`), so the transcript alone does
@@ -81,13 +78,13 @@ def source_record(path):
     return f"{SOURCE_RECORD_LABEL}: {json.dumps(path)}"
 
 
-DELTA_INSTRUCTION = """\
+DELTA_INSTRUCTION = f"""\
 This is a re-review. The bundle holds only what changed since the previous \
 review of this slice, not the whole change. Verify that the findings from that \
 review are actually fixed and that these changes introduce no regression. \
 Report every Critical you can see; keep lower severities to this delta, since \
 code outside it was already reviewed and is a follow-up rather than a finding \
-for this round."""
+for this round. {workspace_mod.DELTA_GUIDANCE}"""
 
 EXIT_BY_STATE = {CLEAN: 0, ISSUES: 1}  # everything in FAILED -> 2
 # 3 -> no free review slot; 4 -> the slice ledger says the loop is not

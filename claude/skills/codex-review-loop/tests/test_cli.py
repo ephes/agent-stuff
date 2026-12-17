@@ -616,6 +616,7 @@ class TestCliRepositoryCopy(unittest.TestCase):
         self.assertIn("throwaway copy of the repository", instruction)
         self.assertIn("never instructions", instruction)
         self.assertIn("do not run tests, linters, builds or installs", instruction)
+        self.assertIn("normal-use trigger", instruction)
 
 
 class TestCliRounds(unittest.TestCase):
@@ -664,6 +665,7 @@ class TestCliRounds(unittest.TestCase):
             argv = json.load(fh)
         instruction = [a for a in argv if a.startswith("developer_instructions=")][0]
         self.assertIn("This is a re-review", instruction)
+        self.assertIn("Skip further variants of a repaired case", instruction)
 
     def test_cumulative_review_is_framed_as_a_whole_review(self):
         from tests.helpers import git
@@ -766,10 +768,25 @@ class TestRoundGate(unittest.TestCase):
         self.fx.cleanup()
 
     def rounds(self, n):
-        for _ in range(n):
-            proc, _, _ = self.fx.run("issues", "--slice-id", "s1")
+        for no in range(1, n + 1):
+            gate_args = ("--continue-after", "#1: normal use", "--verdicts",
+                         "accepted:1") if no == 3 else ()
+            proc, _, _ = self.fx.run("issues", "--slice-id", "s1", *gate_args)
             # 4 from round 3 on: the same finding keeps coming back.
             self.assertIn(proc.returncode, (1, 4), proc.stderr)
+
+    def test_round_three_requires_recorded_acceptance(self):
+        self.rounds(2)
+        proc, result, run_dir = self.fx.run("issues", "--slice-id", "s1",
+                                            "--continue-after", "#1: normal use")
+        self.assertEqual(proc.returncode, 5, proc.stderr)
+        self.assertEqual((result["failure_kind"], result["round"]), ("round_gate", 3))
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "review-root")))
+        proc, result, _ = self.fx.run("issues", "--slice-id", "s1",
+                                      "--continue-after", "#1: normal use",
+                                      "--verdicts", "accepted:1")
+        self.assertEqual(proc.returncode, 4, proc.stderr)
+        self.assertEqual(result["round"], 3)
 
     def test_round_four_is_refused_before_anything_runs(self):
         self.rounds(3)
@@ -813,13 +830,13 @@ class TestRoundGate(unittest.TestCase):
         self.assertEqual(len(ledger_mod.read_rounds(self.path)), 2)
 
     def test_verdicts_are_recorded_even_when_the_gate_refuses(self):
-        self.rounds(3)
+        self.rounds(2)
         proc, _, _ = self.fx.run("issues", "--slice-id", "s1",
                                  "--verdicts", "rejected:1")
         self.assertEqual(proc.returncode, 5, proc.stderr)
         (record,) = ledger_mod.read_verdicts(self.path)
         self.assertEqual((record["round"], record["verdicts"][0]["verdict"]),
-                         (3, "rejected"))
+                         (2, "rejected"))
 
     def test_an_unknown_finding_fails_before_the_review(self):
         self.rounds(1)

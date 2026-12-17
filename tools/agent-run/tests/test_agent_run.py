@@ -402,8 +402,8 @@ class RunTests(Base):
             "Affected tests are the test files of the code you touched, of the code that uses what you "
             "changed, and the test files you edited; they stay affected tests where they add up to a whole "
             "directory or most of a suite.",
-            "While you implement, between review rounds and before the merge, run the static checks (lint, "
-            "types) and the affected tests and nothing beyond them.",
+            "While you implement, before review round 1, between review rounds and before the merge, run "
+            "the static checks (lint, types) and the affected tests and nothing beyond them.",
             "A whole suite, a whole test directory or a gate chain that contains one runs only when your "
             "brief names that run, or once before the merge when the effect of your change cannot be "
             "narrowed (shared test fixtures or conftest, the configuration of the test runner or the build, "
@@ -2049,10 +2049,9 @@ class ClerkTests(Base):
         self.assertIn(f"worktree at {checkout}-$AGENT_RUN_ATTEMPT", text)
         self.assertIn("never park, never ask the owner", text)
         self.assertIn("review only until returns diminish", text)
-        self.assertIn("Another round follows only after a behaviour finding", text)
+        self.assertIn('coordination/rules/common.md, "Review rounds" and "Test budget"', text)
         self.assertNotIn("until the last round is clean", text)
-        self.assertIn("a Critical you accept as real always counts as one", text)
-        self.assertIn("regression test that fails without the repair", text)
+        self.assertIn("affected tests before round 1", text)
 
     def test_an_assembled_clerk_brief_states_one_review_rule(self):
         # Owner 2026-12-10: review only until returns diminish. The runner's own parts of a clerk's

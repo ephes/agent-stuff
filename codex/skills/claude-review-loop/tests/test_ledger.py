@@ -222,11 +222,11 @@ class TestRoundGate(unittest.TestCase):
         return ledger.round_gate([round_record([item()])] * n, reason,
                                  prog="h", slice_id="s")
 
-    def test_three_rounds_run_freely_and_a_fourth_needs_a_reason(self):
-        for n in range(3):
+    def test_two_rounds_run_freely_and_a_third_needs_a_reason(self):
+        for n in range(2):
             self.assertIsNone(self.gate(n))
-        refusal = self.gate(3)
-        self.assertIn("round 4 is refused", refusal)
+        refusal = self.gate(2)
+        self.assertIn("round 3 is refused", refusal)
         self.assertIn("merge", refusal)
         self.assertIn("Do not park", refusal)
         self.assertIn('--continue-after "rebase delta" or "red gate repair"', refusal)
@@ -235,6 +235,33 @@ class TestRoundGate(unittest.TestCase):
     def check(self, rounds, reason, verdicts=()):
         return ledger.round_gate(rounds, reason, prog="h", slice_id="s",
                                  verdict_records=verdicts)
+
+    def test_third_round_requires_a_recorded_acceptance_for_a_required_finding(self):
+        latest = round_record([item("Warning", "new.py"), item("Suggestion", "a.py"),
+                               item("Critical", "a.py")])
+        rounds = [round_record([]), latest]
+        accepted = [{"round": 2, "verdicts": [{"finding": n, "verdict": "accepted"}
+                                             for n in (1, 2)]}]
+        rejected = {"round": 2, "verdicts": [{"finding": 1, "verdict": "rejected"}]}
+        self.assertIsNone(self.check(rounds, "#1: fails on supported input", accepted))
+        for reason, verdicts in (("#2", accepted), ("#3", accepted),
+                                 ("#1", accepted + [rejected])):
+            self.assertIn("does not allow round 3", self.check(rounds, reason, verdicts))
+
+    def test_new_repair_is_only_a_third_round_reason(self):
+        rounds = [round_record([])] * 2
+        reason = "new repair: migration needs a review"
+        self.assertIsNone(self.check(rounds, reason))
+        self.assertIsNotNone(self.check(rounds, "new repair: "))
+        self.assertIsNotNone(self.check(rounds + rounds[:1], reason))
+
+    def test_coverage_retry_requires_a_scoped_previous_round(self):
+        rounds = [round_record([])] * 2
+        reason = "coverage retry: repair was truncated"
+        self.assertIsNotNone(self.check(rounds, reason))
+        rounds[-1] = dict(rounds[-1], scoped=True)
+        self.assertIsNone(self.check(rounds, reason))
+        self.assertIsNotNone(self.check(rounds, "coverage retry: "))
 
     def test_a_reason_must_name_an_eligible_finding_of_the_previous_round(self):
         earlier = [round_record([item(path="a.py")])] * 2

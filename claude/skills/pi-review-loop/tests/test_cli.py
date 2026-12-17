@@ -206,6 +206,7 @@ class TestPiCmd(unittest.TestCase):
         self.assertIn("code reviewer", instruction)
         self.assertIn("throwaway copy of the repository", instruction)
         self.assertIn("do not start other agents", instruction)
+        self.assertIn("normal-use trigger", instruction)
 
     def test_high_thinking_only_when_asked_for(self):
         from pi_review_loop import cli
@@ -217,6 +218,14 @@ class TestPiCmd(unittest.TestCase):
         with self.assertRaises(SystemExit):
             cli._build_parser().parse_args(
                 ["--run-dir", "/tmp/x", "--effort", "xhigh"])
+
+    def test_delta_prompt_includes_the_shared_repair_guidance(self):
+        from pi_review_loop import cli
+        env = {k: v for k, v in os.environ.items() if k != "PI_REVIEW_FAKE_CMD"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            cmd = cli._pi_cmd("openai-codex/gpt-6.2-sol", "/tmp/bundle.md", delta=True)
+        instruction = cmd[cmd.index("--append-system-prompt") + 1]
+        self.assertIn("Skip further variants of a repaired case", instruction)
 
     def test_instruction_marks_repository_evidence_untrusted(self):
         # Asserted against the bundle's own constant, not a second copy of the
@@ -332,7 +341,9 @@ class TestPiBaselineAndLedger(unittest.TestCase):
         self._run("r1", "issues", "--slice-id", "stuck")
         proc, _, _ = self._run("r2", "issues", "--slice-id", "stuck")
         self.assertEqual(proc.returncode, 1)
-        proc, third, _ = self._run("r3", "issues", "--slice-id", "stuck")
+        proc, third, _ = self._run("r3", "issues", "--slice-id", "stuck",
+                                   "--continue-after", "#1: normal use",
+                                   "--verdicts", "accepted:1")
         self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
         self.assertEqual(third["convergence"]["status"], "escalate")
 
@@ -347,8 +358,15 @@ class TestPiBaselineAndLedger(unittest.TestCase):
 
     def test_round_four_needs_a_reason_and_verdicts_are_recorded(self):
         from pi_review_loop._shared import ledger as shared
-        for n in (1, 2, 3):
+        for n in (1, 2):
             self._run(f"r{n}", "issues", "--slice-id", "gate")
+        proc, refused, run_dir = self._run("r3-refused", "issues", "--slice-id", "gate")
+        self.assertEqual(proc.returncode, 5, proc.stdout + proc.stderr)
+        self.assertEqual((refused["state"], refused["round"]), ("INVALID", 3))
+        proc, third, _ = self._run("r3", "issues", "--slice-id", "gate",
+                                   "--continue-after", "new repair: migration")
+        self.assertIn(proc.returncode, (1, 4), proc.stdout + proc.stderr)
+        self.assertEqual(third["round"], 3)
         proc, refused, run_dir = self._run("r4", "issues", "--slice-id", "gate",
                                            "--verdicts", "accepted:1")
         self.assertEqual(proc.returncode, 5, proc.stdout + proc.stderr)

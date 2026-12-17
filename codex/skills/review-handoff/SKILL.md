@@ -22,9 +22,10 @@ owns adjudication, repairs, further rounds and commit authorization.
   (`cross-agent-review-cycle`, **Review Until Diminishing Returns**): no
   parking, no owner question about review rounds. A behaviour finding (an
   accepted finding that says the change does something wrong where it is used)
-  gets a repair, the required checks and a fresh scoped re-review. Minor
-  findings (wording, missing tests, style, cases the intended use does not
-  produce) get a cheap fix or a one-line note and no further round. A round 4
+  gets a repair and the required checks. Plan for at most two rounds. A third
+  requires an accepted behaviour issue from round 2 or a repair introducing
+  behaviour needing review. Reject edge cases outside intended use with one
+  line of rationale. A round 4
   or later needs an accepted Critical or a behaviour finding that survived a
   repair; the driver then raises effort and simplifies the design (the
   acceptance criteria still hold). The driver decides disputed findings on the

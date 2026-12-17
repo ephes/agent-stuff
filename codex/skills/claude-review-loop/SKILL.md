@@ -27,9 +27,9 @@ Python 3.11+ (`python3.14 -m unittest discover -s tests` from the skill director
 when another round is due, what clean means, a confirmed exit `4`, raising
 effort and simplifying from round 4, scope containment, disputed findings and
 the commit gate. Do not restate it or replace it with a rule of your own. In
-short: another round follows only after a behaviour finding (an accepted
-finding that says the change does something wrong where it is used); never
-park a slice or ask the owner about rounds.
+short: plan for at most two rounds. A third requires an accepted behaviour issue
+from round 2 or a repair that introduces behaviour needing review. Never park
+a slice or ask the owner about rounds.
 
 Tests: your own checks between rounds and before the merge are the static
 checks and the affected tests (agent-stuff `coordination/rules/common.md`,
@@ -41,8 +41,10 @@ caller's job.
 
 1. Put the change in the working tree (staged, unstaged, untracked). An empty
    change is refused rather than reported clean. You do not paste code.
-2. Run in the foreground; do not background it and poll. Independent reviews
-   may run concurrently, each with its own run directory.
+2. Use a foreground shell that can wait for the full review. In Claude Code,
+   start Bash with `run_in_background` and a timeout of at least 3600000 ms,
+   then wait for its completion notification. Independent reviews may run
+   concurrently with separate run directories.
 
    ```bash
    slice_id="${SLICE_ID:-$(basename "$(dirname "$PWD")")-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice
@@ -98,8 +100,8 @@ caller's job.
   passing state, `scoped_clean` only for CLEAN. Record Suggestion
   dispositions. A Suggestion-only round opens no further round.
 - `1` ISSUES: at least one Critical or Warning (`[Severity] path: message`).
-  Adjudicate and fix; a fresh review only after a behaviour finding
-  (`cross-agent-review-cycle`, **Review Until Diminishing Returns**).
+  Adjudicate and fix. Follow `cross-agent-review-cycle`,
+  **Review Until Diminishing Returns**, for another round.
 - `2` failed review (`INVALID`, `CRASHED`, `STALLED`, `STALLED_RETRY`,
   `PROVIDER_ERROR`); never a pass. Read `error`, `stderr.log`, `events.jsonl`.
   Usual causes: a transient provider stall, an unresolved merge (`diff --cc`),

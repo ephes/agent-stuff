@@ -39,7 +39,8 @@ them the same way, and anything outside is denied. Do not use Agent/Task, \
 Skill, web, or MCP tools, and do not start other agents or AI tools from \
 Bash. Do not delegate the review. Return only the structured \
 result required by the supplied JSON schema. Use CLEAN only with an empty \
-findings array; use ISSUES only with one or more findings."""
+findings array; use ISSUES only with one or more findings. \
+{workspace_mod.FINDING_GUIDANCE}"""
 
 REVIEW_SCHEMA = {
     "type": "object",
@@ -410,7 +411,8 @@ DELTA_PROMPT = (
     "findings from that review are actually fixed and that these changes "
     "introduce no regression. Report every Critical you can see; keep lower "
     "severities to this delta, since code outside it was already reviewed and "
-    "is a follow-up rather than a finding for this round.\n\n"
+    "is a follow-up rather than a finding for this round. "
+    f"{workspace_mod.DELTA_GUIDANCE}\n\n"
 )
 
 

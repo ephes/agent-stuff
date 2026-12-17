@@ -251,34 +251,28 @@ The harness enforces the round rule of `coordination/rules/common.md` ("Review
 rounds") for every `--slice-id` run; without `--slice-id` there is no history
 and no gate.
 
-- `5` round gate: the slice already has three recorded rounds (any reviewer;
-  the ledger is shared) and the call gave no `--continue-after`. Nothing ran:
-  no quota check, bundle or Codex; `result.json` is `INVALID` with
-  `failure_kind` `round_gate` and the refused `round`. Never retry it as a
-  harness failure. The loop ends: regression tests for the repairs made after
-  the last round, static checks and affected tests, merge, and report after
-  which round and why the loop ended. Never park, never ask the owner.
-- `--continue-after "#<n>: <one line>"`: run round 4 or later because of a
-  Critical you accepted as real in the previous round or a behaviour finding
-  that survived a repair; nothing else qualifies. Raise the effort and
-  simplify the design first. The harness checks the claim against the ledger
-  (since 2026-12-15): the reason must name a finding of the previous round as
-  `#N` (the printed number; `#N-M` for a range of at most 50) or by its
-  12-character fingerprint (one that two findings share names neither: use
-  `#N`), and at least one named finding must be a Critical, or a
-  Warning on a file an earlier round of the slice already flagged with a
-  Critical or Warning ("survived a repair"; fingerprints rarely match across
-  rounds, the path does), and not recorded as `rejected` (the latest verdict
-  counts; `--verdicts` in the same call are recorded first). A reason that
-  names nothing, a Suggestion, a new Warning or a rejected finding exits `5`
-  like a missing one, with the eligible findings of that round in the
-  message. The commit gate's re-reviews are required whatever the round and
-  need no finding: a reason that starts with `rebase delta` (a delta a rebase
-  changed), `red gate repair` (a repair after a red gate) or `pre-action
-  check` (a changed plan of a B-class live step, whose bar does not rise after
-  round 3; never for a code slice).
-  The reason goes into the round's ledger line as `continue_after`; through
-  the relay it is `agent-run review --continue-after`.
+- Exit `5` means the slice has at least two recorded rounds and the gate
+  refused this attempt before quota checks, bundle creation or Codex. The
+  result is `INVALID` with `failure_kind` `round_gate` and the refused round
+  number. End the loop when no qualifying reason exists, following
+  `coordination/rules/common.md`.
+- Round 3: `--continue-after "#N: <normal-use trigger>"` must name a round-2
+  Critical or Warning recorded as accepted. Record the judgement in the same
+  call with `--verdicts accepted:N` or use the existing verdict record.
+  A repair that introduces behaviour needing review takes
+  `--continue-after "new repair: <new behaviour>"`.
+- Round 4 and later: raise effort and simplify first. Use
+  `--continue-after "#N: <one line>"` to name an accepted Critical or a
+  behaviour finding that survived a repair. The ledger checks for a Critical
+  or a Warning on a file already flagged with a Critical or Warning, excluding
+  findings recorded as rejected. Reasons may use `#N-M` for a range of at most
+  50 or an unambiguous 12-character fingerprint.
+- For a scoped round that missed a Critical repair, use
+  `--continue-after "coverage retry: <gap>"` with the same input baseline.
+  Required re-reviews take `--continue-after "rebase delta"`, `"red gate repair"`
+  or, for a changed B-class plan, `"pre-action check"`. The ledger records the
+  reason as `continue_after`. The Codex relay accepts `--continue-after` and
+  `--verdicts` too.
 - Verdicts: findings print numbered (`- #1 [Warning] ...`). Record your
   judgement of each with the next round, `--verdicts accepted:1,rejected:2`
   (recorded before the gate, so also on a refused round), or after the last

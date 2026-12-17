@@ -134,19 +134,16 @@ Ledger lines (JSONL, one file per `--slice-id`, `<slug>-<sha1 prefix>.jsonl`):
   line first, so the new record stays readable; a short or failed append is
   cut back to the length before it and reported as not written.
 
-Round gate: `codex-review-loop` and `pi-review-loop` refuse a round beyond the
-third of a slice with exit `5` (nothing runs) unless the call passes
-`--continue-after` with a reason the ledger bears out (`ledger.reason_problem`:
-it names a previous-round Critical, or a Warning on a file an earlier round
-flagged, not recorded as rejected; line numbers after a path do not count; or
-starts with `rebase delta`, `red gate repair` or, for a changed B-class plan,
-`pre-action check`); both also take `--verdicts` and a `verdict` subcommand
-that write verdict lines (codex-review-loop SKILL.md, "Round gate and
-verdicts"). `claude-review-loop` records rounds but has no gate: its main
-`--slice-id` caller is the `agent-run review` relay, whose Codex workers
-review through it by default, and Opus rounds rarely reach a fourth (the relay
-passes `--continue-after` only to `codex-review-loop`). Verdicts on its rounds can
-be recorded with either sibling's `verdict` subcommand.
+Round gate: `codex-review-loop` and `pi-review-loop` require
+`--continue-after` from round 3 when `--slice-id` is set. Round 3 needs a
+round-2 Critical or Warning with a recorded `accepted` verdict, or a
+`new repair: <new behaviour>` reason. Round 4 and later check for a
+previous-round Critical or a Warning on a file an earlier round flagged,
+excluding findings recorded as rejected. Required re-reviews still pass.
+Use `coverage retry: <gap>` for a scoped round that missed a Critical repair.
+See codex-review-loop SKILL.md, "Round gate and verdicts". Refusals exit `5`
+before review. In `claude-review-loop`, the caller applies the round rule
+and can record verdicts with either sibling's `verdict` subcommand.
 
 ## 5. Slot pool
 

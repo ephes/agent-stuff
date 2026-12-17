@@ -93,7 +93,8 @@ def check_request(req, ws):
     """The checked request (dict of plain values); Refused on anything off-shape."""
     if not isinstance(req, dict):
         raise Refused("request is not a JSON object")
-    known = {"reviewer", "repo", "base", "head", "baseline_ref", "slice_id", "continue_after"}
+    known = {"reviewer", "repo", "base", "head", "baseline_ref", "slice_id", "continue_after",
+             "verdicts"}
     if set(req) - known:
         raise Refused("request has unknown fields")
     reviewer = req.get("reviewer", DEFAULT_REVIEWER)
@@ -123,8 +124,16 @@ def check_request(req, ws):
                                or not reason.isprintable() or not slice_id):
         raise Refused("continue_after must be one line of 1-300 printable characters, with"
                       " slice_id")
+    verdicts = req.get("verdicts")
+    if verdicts is not None and (
+        reviewer != "codex" or not slice_id or not isinstance(verdicts, str)
+        or not 1 <= len(verdicts) <= 300 or not verdicts.isprintable()
+    ):
+        raise Refused("verdicts must be one line of 1-300 printable characters, with"
+                      " slice_id and reviewer codex")
     return {"reviewer": reviewer, "repo": real, "base": req["base"], "head": req["head"],
-            "baseline_ref": ref, "slice_id": slice_id, "continue_after": reason}
+            "baseline_ref": ref, "slice_id": slice_id, "continue_after": reason,
+            "verdicts": verdicts}
 
 
 def prepare_snapshot(adir, req, baselines=()):
@@ -161,6 +170,8 @@ def harness_argv(req, adir, snap, rid):
     # Only codex-review-loop has the round gate (claude-review-loop takes no such flag).
     if req.get("continue_after") and req["reviewer"] == "codex":
         argv.append(f"--continue-after={req['continue_after']}")
+    if req.get("verdicts"):
+        argv.append(f"--verdicts={req['verdicts']}")
     # Codex keeps the review's transcript, whose working directory is a copy of the snapshot: the
     # worker's clone is recorded in it, so a session archive can apply its folder exclusions (a
     # review of a clone in an excluded workspace stays out). Claude and Pi keep no transcript.
@@ -410,7 +421,7 @@ def _resolve(repo, rev):
 
 
 def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, timeout=4 * 3600,
-            out=None, err=None, sleep=time.sleep, continue_after=None):
+            out=None, err=None, sleep=time.sleep, continue_after=None, verdicts=None):
     """Drop a request for the commits ``base..HEAD`` of ``repo``, wait for the result, print the
     harness output. Returns the exit status (the harness's, 2 when nothing was reviewed)."""
     out, err = out or sys.stdout, err or sys.stderr
@@ -436,6 +447,8 @@ def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, t
         fields["slice_id"] = slice_id
     if continue_after is not None:  # an empty reason is the relay's to refuse
         fields["continue_after"] = continue_after
+    if verdicts is not None:
+        fields["verdicts"] = verdicts
     rid = time.strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:8]
     qdir, res = requests_dir(adir), results_dir(adir) / rid
     start = time.monotonic()

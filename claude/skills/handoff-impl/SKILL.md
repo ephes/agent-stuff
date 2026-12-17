@@ -26,11 +26,10 @@ Their source is [cross-agent-review-cycle](../../../codex/skills/cross-agent-rev
   harnesses instead (self-review stays distinct from independent review).
   Never grant extra implementers or unrelated external actions implicitly.
 - **Loop.** The review runs only until returns diminish
-  (`cross-agent-review-cycle`, **Review Until Diminishing Returns**). Another
-  round follows only after a behaviour finding: an accepted finding that says
-  the change does something wrong where it is used. Wording, missing tests,
-  style and cases the intended use does not produce are minor: the cheap ones
-  are fixed, the rest noted, and the loop ends without another round. A round 4
+  (`cross-agent-review-cycle`, **Review Until Diminishing Returns**). Repair each accepted behaviour finding from normal use. Plan for at most two
+  rounds. A third requires an accepted behaviour issue from round 2 or a repair
+  introducing behaviour needing review. Reject edge cases outside intended
+  use with one line of rationale. A round 4
   or later needs an accepted Critical or a behaviour finding that survived a
   repair, and starts with raised effort and a simpler design instead of a
   patch (the acceptance criteria still hold). No parking, no owner question

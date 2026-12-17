@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The Codex review relay forwards `--verdicts` so workers can record the
+  acceptance needed for a finding-driven third round. Clerk instructions point
+  to the shared round rule and require affected checks before round 1.
+
 - `plan-round`: the studio-only repos are `fitness20`, `podcast` and `djdesk` plus the names or
   globs in `AGENT_RUN_STUDIO_ONLY` (environment, or the private site file
   `~/.config/agent-stuff/site.env`); site repos are no longer named in the code. The planner

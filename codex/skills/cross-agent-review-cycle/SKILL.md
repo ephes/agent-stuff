@@ -161,33 +161,36 @@ before a round is clean.
 **Behaviour finding.** A Critical or Warning the worker accepts as real
 (**Judging findings**) that says the change does something wrong where it is
 used: a wrong result, lost or corrupted data, a security or permission hole, a
-crash or hang, a broken interface or operator workflow. A Critical the worker
-accepts as real always counts as one, whatever it is about. Every other
-accepted finding is **minor**: every Suggestion; a Warning about the wording
-of docs, comments, messages and changelogs, about missing or weak tests,
-naming and style, about a defect that needs an input, state or timing the
-intended use does not produce, or about anything outside the slice.
+crash or hang, a broken interface or operator workflow. Judge the normal-use
+trigger and the impact before accepting the severity. Wording, coverage gaps,
+style and Suggestions are minor.
 
 The loop:
 
 1. After every valid review, adjudicate each finding (**Judging findings**):
    reject a false one with evidence (an executed check, a cited line, a
    reproduction that does not fail; an opinion is not evidence); fix every
-   behaviour finding; fix a minor one when that takes a few lines, else decline
-   it or note it as a follow-up item or a documented limit. Every rejection,
+   behaviour finding. Reject a case outside intended use with one line naming
+   the missing trigger, even if the reviewer called it Critical. Take a small
+   cleanup for such an edge case only when it removes code or takes a few
+   lines without new logic. Fix other minor findings when that takes a few
+   lines, else decline them or note them as follow-ups or documented limits. Every rejection,
    declined finding and deferral gets a one-line rationale in the review
    summary. A Critical the worker accepts as real is fixed in the slice, never
    deferred or shipped.
-2. Another round follows only when the round just adjudicated had a behaviour
-   finding. After round 3 that is not enough: a round 4 or later follows only
-   on a Critical the worker accepts as real or a behaviour finding that
-   already survived a repair. `codex-review-loop` and `pi-review-loop`
-   enforce this for `--slice-id` runs: such a round needs `--continue-after
-   "#<n>: <one line>"` naming that finding (checked against the ledger: a
-   Critical of the previous round, or a Warning on a file an earlier round
-   already flagged, not recorded as rejected; then recorded), and without
-   it they exit `5` before anything runs, which ends the loop (step 3), never
-   a retry. The commit gate's required re-reviews are not such rounds: pass
+2. Plan for at most two rounds: a whole-slice review, then a repair review
+   when round 1 found a behaviour issue. A third round is due only when round
+   2 found a behaviour issue you accept or when the latest repair introduces
+   a migration, operator step or design change that needs its own review. A
+   fourth or later round follows only an accepted Critical or a behaviour
+   finding that survived a repair. With `--slice-id`, Codex and Pi require
+   `--continue-after "#N: <normal-use trigger>"` and a recorded acceptance
+   (`--verdicts accepted:N`) for a third round based on a finding. For a third
+   round based on a new repair, give `--continue-after "new repair: <new behaviour>"`.
+   For round 4 or later, name the finding with `--continue-after "#N: <one line>"`.
+   The gate checks the ledger and exits `5` before running if the reason is
+   absent or ineligible. A gate refusal ends the loop (step 3) when no
+   qualifying reason exists. For required re-reviews, pass
    `--continue-after "rebase delta"` for a delta a rebase changed and
    `--continue-after "red gate repair"` for a repair after a red gate. Record each finding's verdict in the ledger with `--verdicts` or
    the `verdict` subcommand (codex-review-loop SKILL.md). A round that is due: static checks and the
@@ -196,7 +199,8 @@ The loop:
    verifies a repair only when its bundle held it: after a scoped round that
    skipped, truncated or redacted the repair of a Critical, the round for
    that repair is still due. Run it with the baseline of the scoped round
-   again: the baseline that round recorded already contains the repair.
+   again with `--continue-after "coverage retry: <gap>"` when the harness
+   gates rounds: the baseline the scoped round recorded already contains the repair.
 3. Otherwise the loop ends: the round was clean, or returns have diminished.
    Run the static checks and the affected tests of what changed since that
    round (**Tests**). A behaviour finding repaired after the last round is
@@ -409,10 +413,11 @@ are complete. There is no other way through: no owner acceptance, no park.
 Authority: agent-stuff `coordination/rules/common.md`, "Test budget" and "Load
 cap". In short:
 
-- Between rounds and before the merge, run the static checks (lint, types) and
+- Before round 1, between rounds and before the merge, run the static checks (lint, types) and
   the affected tests: the test files of the touched code, of the code that uses
-  it, and the edited test files (they stay affected tests even when they add up
-  to a whole directory). After a failure rerun what failed.
+  it, and the edited test files. Report the commands and results before round
+  1 in the review context when supported, otherwise in the handoff. Include
+  checks the sandbox left open. After a failure rerun what failed.
 - A whole suite, test directory or gate chain containing one runs only when the
   brief names that run (says to run it and names the suite, directory or
   command), or once before the merge when the effect cannot be narrowed (shared

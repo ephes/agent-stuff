@@ -871,6 +871,7 @@ class TestClaudeCmd(unittest.TestCase):
         self.assertIn("Review context:", instruction)
         self.assertIn("CLEAN only with an empty", instruction)
         self.assertIn("ISSUES only with one or more", instruction)
+        self.assertIn("normal-use trigger", instruction)
         self.assertIn("code reviewer", instruction)
         self.assertNotIn("claude-yolo", cmd)
         self.assertNotIn("--max-budget-usd", cmd)
@@ -1400,8 +1401,9 @@ class TestBaselineCli(unittest.TestCase):
         bundle_text = self._read(second_dir, "review-bundle.md")
         self.assertIn("+print('repair')", bundle_text)
         self.assertNotIn("SLICE = 1", bundle_text)
-        self.assertIn("This is a re-review",
-                      self._read(second_dir, "review-prompt.txt"))
+        prompt = self._read(second_dir, "review-prompt.txt")
+        self.assertIn("This is a re-review", prompt)
+        self.assertIn("Skip further variants of a repaired case", prompt)
         self.assertEqual(self._result(second_dir)["baseline_ref"],
                          subprocess.run(["git", "rev-parse", baseline + "^{tree}"],
                                         cwd=self.repo, capture_output=True,

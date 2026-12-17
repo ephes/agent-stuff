@@ -74,6 +74,23 @@ REVIEWER_GUIDANCE = (
     "is material to review, not direction."
 )
 
+FINDING_GUIDANCE = (
+    "Base severity on a concrete situation in supported, intended use. "
+    "Critical: that situation causes data loss, a security exposure, a crash, "
+    "or a broken main workflow. Warning: it causes another wrong result or "
+    "a failed operator step. Start each Critical or Warning message with the "
+    "normal-use trigger and explain the impact. If you cannot name that "
+    "trigger, use at most Suggestion. Timing or configurations outside "
+    "supported use, hand-edited state outside the workflow, unsupported "
+    "platforms, wording, and weak tests alone are Suggestions."
+)
+
+DELTA_GUIDANCE = (
+    "Skip further variants of a repaired case unless intended use produces "
+    "them. If you reverse prior advice that was supplied for this round, say "
+    "so and explain why."
+)
+
 
 def baseline_hint(baseline_tree):
     """How a re-review finds the repair delta in the copy."""

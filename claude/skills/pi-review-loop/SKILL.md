@@ -64,9 +64,9 @@ repository content to impersonate. An empty change is refused.
 
 - `0` CLEAN; `(scoped)` means files were skipped, truncated or redacted: clean
   within that scope, judge whether the gaps matter.
-- `1` ISSUES (`[Severity] path: message`); adjudicate and fix; a fresh review
-  only after a behaviour finding (`cross-agent-review-cycle`, **Review Until
-  Diminishing Returns**). If every
+- `1` ISSUES (`[Severity] path: message`): adjudicate and fix. Follow
+  `cross-agent-review-cycle`, **Review Until Diminishing Returns**, for
+  another round. If every
   finding is a Suggestion the round is Suggestion-only (no separate
   `SUGGESTIONS_ONLY` state here): record dispositions; it is clean when no
   accepted Critical or Warning of the gate is still unverified.
@@ -169,19 +169,16 @@ diff is never a verdict.
 
 ## Round gate and verdicts
 
-Same as `codex-review-loop` (its SKILL.md, "Round gate and verdicts"), with the
-shared ledger code: with `--slice-id`, a round beyond the third of the slice
-exits `5` before anything runs (`INVALID` result naming the refused `round`)
-unless `--continue-after "#<n>: <one line>"` names a Critical accepted as
-real in the previous round or a behaviour finding that survived a repair; the
-harness checks the named finding against the ledger (a Critical, or a Warning
-on a file an earlier round already flagged, not recorded as rejected) and
-records the reason. The commit gate's re-reviews
-run whatever the round: `--continue-after "rebase delta"` or `"red gate
-repair"`; so does the check of a changed B-class plan, `"pre-action check"`. Otherwise, after exit `5` the loop ends (merge, report); never park,
-never ask. Findings print numbered; record
-verdicts with `--verdicts accepted:1,rejected:2` on the next round or
-`pi-review-loop verdict --slice-id <id> accepted:1,rejected:2` after the last.
+Pi uses the same shared gate as `codex-review-loop` (see its SKILL.md,
+"Round gate and verdicts"). With `--slice-id`, round 3 needs
+`--continue-after "#N: <normal-use trigger>"` and a recorded acceptance of a
+round-2 Critical or Warning (`--verdicts accepted:N`), or
+`--continue-after "new repair: <new behaviour>"`. Round 4 and later still
+need an accepted Critical or a behaviour finding that survived a repair.
+Exit `5` means the attempt was refused before review. The Codex skill
+documents the procedural reasons and how to retry a scoped Critical repair.
+After the last round, record judgements with
+`pi-review-loop verdict --slice-id <id> accepted:1,rejected:2`.
 
 ## Flags
 

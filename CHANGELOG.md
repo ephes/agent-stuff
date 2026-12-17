@@ -24,6 +24,12 @@ harnesses with their own changelog record their changes there.
   `multi-agent-coordination` gain the rule that an agent whose requested way fails says at once that it
   switches to another, never silently; `work-session` takes the Happy session id and naming as well.
 
+- Review workflow: all three reviewer prompts reserve Critical and Warning for
+  problems with a concrete trigger in intended use. Workers record a one-line
+  reason for declining edge cases and run affected checks before round 1. Codex
+  and Pi now require a reason and a recorded acceptance for a finding-driven
+  third round. A substantial new repair can also qualify.
+
 - [Journal], the owner's fixed daily session (owner 2026-12-17): new Claude skill `journal`, started with
   `coordinator-start journal` in Claude Desktop (Happy as the fallback) in the private repo `ephes/journal`.
   It writes the Obsidian daily note together with the owner through `journal_note.py` (adds above the

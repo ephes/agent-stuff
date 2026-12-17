@@ -38,10 +38,9 @@ ESCALATE = "escalate"
 REPEAT_ROUND_LIMIT = 3
 # Rounds in a row that fail to reduce the required-finding count.
 STALL_ROUND_LIMIT = 2
-# Rounds a slice may have before another one needs a stated reason
-# (coordination/rules/common.md, "Review rounds": a round 4 or later only after
-# a Critical accepted as real or a behaviour finding that survived a repair).
-ROUND_GATE_LIMIT = 3
+# Round 3 needs a new repair or an accepted behaviour finding from round 2.
+# Round 4 and later keep the stricter continuation rule.
+ROUND_GATE_LIMIT = 2
 
 VERDICTS_KIND = "verdicts"
 VERDICTS = ("accepted", "rejected")
@@ -281,7 +280,7 @@ def record_for(*, result, model, effort, run_dir, baseline_ref=None,
 # The re-reviews the rules require whatever the findings were: after a rebase
 # or a red gate (coordination/rules/common.md, "Review rounds"), and the B-class
 # pre-action check of a changed plan (cross-agent-review-cycle), whose bar does
-# not rise after round 3. A reason that starts with one of these needs no
+# does not rise with the round number. A reason that starts with one of these needs no
 # finding of the previous round.
 PROCEDURAL_REASONS = ("rebase delta", "red gate repair", "pre-action check")
 REQUIRED_SEVERITIES = ("Critical", "Warning")
@@ -311,8 +310,8 @@ def named_findings(reason, findings):
     return sorted(n for n in numbers if 1 <= n <= len(findings))
 
 
-def _rejected(verdict_records, round_no):
-    """Numbers of the round's findings whose latest verdict is `rejected`."""
+def _latest_verdicts(verdict_records, round_no):
+    """The latest recorded judgement for each finding of the round."""
     latest = {}
     for record in verdict_records:
         if (not isinstance(record, dict) or type(record.get("round")) is not int
@@ -325,7 +324,7 @@ def _rejected(verdict_records, round_no):
             finding = entry.get("finding") if isinstance(entry, dict) else None
             if (type(finding) is int and entry.get("verdict") in VERDICTS):
                 latest[entry["finding"]] = entry["verdict"]
-    return {n for n, verdict in latest.items() if verdict == "rejected"}
+    return latest
 
 
 def _file_of(finding):
@@ -344,19 +343,22 @@ def _survived(finding, earlier_rounds):
 
 
 def eligible_findings(rounds, verdict_records=()):
-    """{number: why} for the latest round's findings that allow another
-    round: a Critical not recorded as rejected, or a Warning not recorded as
-    rejected that survived a repair (`_survived`)."""
+    """{number: why} for the latest round's findings that allow another round."""
     if not rounds:
         return {}
     latest = rounds[-1].get("findings") or []
-    rejected = _rejected(verdict_records, len(rounds))
+    verdicts = _latest_verdicts(verdict_records, len(rounds))
+    opening_third = len(rounds) == ROUND_GATE_LIMIT
     eligible = {}
     for number, finding in enumerate(latest, 1):
-        if number in rejected:
-            continue
         severity = finding.get("severity")
-        if severity == "Critical":
+        verdict = verdicts.get(number)
+        if opening_third:
+            if severity in REQUIRED_SEVERITIES and verdict == "accepted":
+                eligible[number] = f"accepted {severity}"
+        elif verdict == "rejected":
+            continue
+        elif severity == "Critical":
             eligible[number] = "Critical"
         elif severity == "Warning" and _survived(finding, rounds[:-1]):
             eligible[number] = "Warning that survived a repair"
@@ -366,15 +368,18 @@ def eligible_findings(rounds, verdict_records=()):
 def reason_problem(rounds, continue_after, verdict_records=()):
     """None when `continue_after` meets the rule, else what is wrong with it.
 
-    The harness cannot judge a finding, but it can check the claim against the
-    ledger: the reason names a finding of the previous round (`#N` or its
-    fingerprint) that is a Critical, or a Warning on a file an earlier round
-    already flagged, and that is not recorded as rejected. The procedural
-    re-reviews (`PROCEDURAL_REASONS`) pass as they are.
+    The ledger verifies severity and the author's judgement. Descriptions of
+    a new repair or a scope gap still depend on the author.
     """
     folded = continue_after.casefold()
     if folded.startswith(PROCEDURAL_REASONS):
         return None
+    reason_kind, _, detail = folded.partition(":")
+    if detail.strip() and rounds:
+        if reason_kind == "new repair" and len(rounds) == ROUND_GATE_LIMIT:
+            return None
+        if reason_kind == "coverage retry" and rounds[-1].get("scoped") is True:
+            return None
     findings = rounds[-1].get("findings") or [] if rounds else []
     named = named_findings(continue_after, findings)
     eligible = eligible_findings(rounds, verdict_records)
@@ -385,6 +390,9 @@ def reason_problem(rounds, continue_after, verdict_records=()):
         problem = ("it names no finding of round "
                    f"{len(rounds)} (write #N as the harness printed it, or the "
                    "finding's fingerprint)")
+    elif len(rounds) == ROUND_GATE_LIMIT:
+        problem = (f"{', '.join(f'#{n}' for n in named)} of round {len(rounds)} "
+                   "is not a Critical or Warning recorded as accepted")
     else:
         problem = (f"{', '.join(f'#{n}' for n in named)} of round "
                    f"{len(rounds)} is not a Critical, or a Warning that "
@@ -408,37 +416,33 @@ def round_gate(rounds, continue_after=None, *, prog, slice_id,
         problem = reason_problem(rounds, continue_after, verdict_records)
         if problem is None:
             return None
-        return (
-            f"slice {slice_id!r}: --continue-after {continue_after!r} does not "
-            f"allow round {len(rounds) + 1}: {problem}. Nothing ran. A round "
-            f"{ROUND_GATE_LIMIT + 1} or later follows only a Critical you "
-            "accepted as real in the previous round or a behaviour finding "
-            "that survived a repair (coordination/rules/common.md, \"Review "
-            "rounds\"). Otherwise the loop ends here: give each repair a "
-            "regression test, run the static checks and the affected tests, "
-            "merge, and report after which round and why the loop ended. The "
-            "re-review of a rebase delta or of a repair after a red gate takes "
-            f"--continue-after \"rebase delta\" or \"red gate repair\", the check "
-            f"of a changed B-class plan \"pre-action check\" ({prog})."
+        refusal = (f"slice {slice_id!r}: --continue-after {continue_after!r} does not "
+                   f"allow round {len(rounds) + 1}: {problem}.")
+    else:
+        refusal = (f"slice {slice_id!r} already has {len(rounds)} recorded review rounds; "
+                   f"round {len(rounds) + 1} is refused.")
+    if len(rounds) == ROUND_GATE_LIMIT:
+        advice = (
+            'Round 3 needs --continue-after "#N: <normal-use trigger>" and '
+            'an accepted Critical or Warning from round 2 (record with '
+            '--verdicts accepted:N), or --continue-after "new repair: <new behaviour>". '
+        )
+    else:
+        advice = (
+            'Round 4 or later needs --continue-after "#N: <one line>" naming '
+            'an accepted Critical or a behaviour finding that survived a '
+            'repair. Raise effort and simplify the design first. '
         )
     return (
-        f"slice {slice_id!r} already has {len(rounds)} recorded review rounds; "
-        f"round {len(rounds) + 1} is refused and nothing ran. A round "
-        f"{ROUND_GATE_LIMIT + 1} or later follows only a Critical you accepted "
-        "as real in the previous round or a behaviour finding that survived a "
-        "repair (coordination/rules/common.md, \"Review rounds\"). Otherwise "
-        "the loop ends here: give each repair made after the last round a "
+        f"{refusal} Nothing ran ({prog}). {advice}"
+        "To retry an unverified Critical repair after a scoped round use "
+        '--continue-after "coverage retry: <gap>". For a required re-review use '
+        '--continue-after "rebase delta" or "red gate repair", or '
+        '"pre-action check" for a changed B-class plan. Otherwise the loop '
+        "ends here: give each behaviour repair made after the last round a "
         "regression test that fails without it, run the static checks and the "
         "affected tests, merge, and report after which round and why the loop "
-        "ended. Do not park the slice and do not ask the owner. If such a "
-        "finding exists, rerun with raised effort and a simpler design, adding "
-        f"--continue-after \"#<finding number>: <one line>\" ({prog}); the "
-        "harness checks that the previous round has that finding as a Critical, "
-        "or as a Warning on a file an earlier round already flagged, not "
-        "recorded as rejected. The required re-review of a rebase delta or of a "
-        "repair after a red gate takes --continue-after \"rebase delta\" or "
-        "\"red gate repair\", the check of a changed B-class plan "
-        "\"pre-action check\"."
+        "ended. Do not park the slice and do not ask the owner."
     )
 
 
@@ -584,11 +588,11 @@ def add_gate_arguments(parser):
     that enforces the gate."""
     parser.add_argument(
         "--continue-after", type=_reason, metavar="REASON",
-        help="with --slice-id: run a round beyond the third of the slice. "
-             "REASON names the Critical accepted as real in the previous "
-             "round, or the Warning that survived a repair, as #N (the number "
-             "the harness printed) or its fingerprint, plus one line; the "
-             "harness checks it against the ledger and records it. "
+        help="with --slice-id: reason for round 3 or later. Round 3 needs "
+             "an accepted Critical or Warning (#N or fingerprint, verdict "
+             "recorded) or \"new repair: <new behaviour>\". Round 4 or later "
+             "needs an accepted Critical or a Warning that survived a repair. "
+             "\"coverage retry: <gap>\" repeats a scoped review of a Critical repair. "
              "\"rebase delta\", \"red gate repair\" and \"pre-action check\" "
              "(a changed B-class plan) need no finding")
     parser.add_argument(

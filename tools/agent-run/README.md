@@ -241,18 +241,20 @@ revokes the owner's Claude login. So the runner reviews for the worker:
 ```sh
 # inside a Codex run (coordination/rules/codex-common.md tells the worker), committed work only:
 $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous baseline_commit>] \
-   [--slice-id <slug> [--continue-after "<reason>"]] [--reviewer claude|codex] [--timeout <s>]
+   [--slice-id <slug> [--continue-after "<reason>"] [--verdicts accepted:1,rejected:2]] \
+   [--reviewer claude|codex] [--timeout <s>]
 ```
 
 - `agent-run review` (in the sandbox) refuses a clone with uncommitted changes, resolves `--base`
   and `HEAD` to commit ids, writes a request to `<attempt>/logs/review-relay/<id>.json` (the
   worker's writable log directory), waits for `<attempt>/relay/<id>/done.json`, prints the
   harness output and exits with the harness's status (0 clean, 1 findings, 2 failure or refused,
-  3 lock busy, 4 not converging, 5 round gate: `codex` refused a fourth or later round of the
-  slice and nothing ran). `--continue-after` carries the reason such a round is due (`#N` of an accepted
-  Critical or of a Warning that survived a repair, which the harness checks against the slice's
-  ledger, or `rebase delta`, `red gate repair`, `pre-action check`) to `codex-review-loop`;
-  `claude-review-loop` has no round gate and does not get it. Without `<attempt>/relay/ready.json` (no relay: an older
+  3 lock busy, 4 not converging, 5 round gate). With `--reviewer codex`, use
+  `--continue-after` from round 3. For a finding-driven third round, supply
+  `--verdicts accepted:N --continue-after "#N: <normal-use trigger>"` if the verdict
+  has not been recorded. For the other reasons see codex-review-loop SKILL.md,
+  "Round gate and verdicts". With `--reviewer claude`, apply the same round rule
+  in the caller. Without `<attempt>/relay/ready.json` (no relay: an older
   runner) it gives up after 15 s with exit 2. On its own timeout it only stops waiting: the
   review of those fixed commits may still run and its result still lands there.
 - A thread of the runner (started for every Codex attempt, stopped when the worker's group ends)
@@ -276,8 +278,9 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   the uncommitted change, and runs the harness on the snapshot. Baselines of earlier rounds live
   in that snapshot, so `--baseline-ref` takes only a previous round's `baseline_commit`.
 - The request is worker data and checked, never passed through: only the known fields
-  (`reviewer`, `repo`, `base`, `head`, `baseline_ref`, `slice_id`, `continue_after`: one line
-  of 1 to 300 printable characters (`str.isprintable`), only with `slice_id`); `repo` a clone inside
+  (`reviewer`, `repo`, `base`, `head`, `baseline_ref`, `slice_id`, `continue_after`,
+  `verdicts`). Each of the last two takes one line of 1 to 300 printable characters,
+  only with `slice_id`. `verdicts` also requires the Codex reviewer. `repo` a clone inside
   `~/workspaces/ws-<name>` with a `.git` directory and a path of plain characters; SHA-1 commit
   ids only (the snapshot is a SHA-1 repository); `baseline_ref` only a baseline an earlier round
   of this attempt recorded for that repo; at most 40 requests per attempt. The relay reads each

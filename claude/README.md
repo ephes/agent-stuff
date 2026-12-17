@@ -20,6 +20,9 @@ Skills and command prompts for Claude Code.
 | `claude-review-loop` (shared dependency) | Supervised Claude gate loaded from `../codex/skills/claude-review-loop` |
 | `tmux-transient-ui-verify` | Compare transient terminal UI states from sampled tmux frames (Codex has its own copy) |
 
+Codex and Pi check the slice ledger from round 3. The review skills document
+which reasons qualify and how to record finding verdicts.
+
 ## Commands
 
 | Command | Purpose |
