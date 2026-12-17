@@ -22,8 +22,9 @@ harnesses with their own changelog record their changes there.
   (the skills read it and `work coord list`); after-reboot, obs-triage `launchd-check` and the
   agent-run planner read their site labels, prefixes and repos from the private
   `~/.config/agent-stuff/site.env`; the client-only nightly pipeline watcher moved into the
-  private dotfiles with its LaunchAgent; the worker rules and the scout template point to the
-  private topic list for off-limits client repositories; logs, examples and tests use neutral
+  private dotfiles with its LaunchAgent; the agent-run planner skips the private client repositories
+  of `AGENT_RUN_SKIP_REPOS` (site file), which the worker rules and the scout template now name
+  instead; logs, examples and tests use neutral
   names. Older commits keep the old wording (no history rewrite).
 
 - The Stamm has no subject topic (owner 2026-12-17): `coordinator-start` without a topic registers

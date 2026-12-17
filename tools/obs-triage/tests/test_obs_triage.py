@@ -790,8 +790,9 @@ class UnitTests(unittest.TestCase):
             )
             errors: list[str] = []
             with (
-                mock.patch.dict(os.environ, {"OBS_TRIAGE_LAUNCHCTL": str(launchctl),
-                                             "AGENT_STUFF_SITE_ENV": str(home / "no-site.env")}),
+                mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "OBS_TRIAGE_LABEL_PREFIXES"}
+                                | {"OBS_TRIAGE_LAUNCHCTL": str(launchctl),
+                                   "AGENT_STUFF_SITE_ENV": str(home / "no-site.env")}, clear=True),
                 mock.patch.object(ot.Path, "home", return_value=home),
                 mock.patch.object(ot, "SYSTEM_DAEMONS", daemons),
             ):

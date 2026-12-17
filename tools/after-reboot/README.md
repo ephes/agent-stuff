@@ -64,7 +64,7 @@ Labels and hosts that belong to one site, not to this public tool, are not in th
 private, chezmoi-managed `~/.config/agent-stuff/site.env` (`AGENT_STUFF_SITE_ENV` names another
 file) holds them as `KEY=VALUE` lines, the environment wins over it. Without the file only the
 neutral defaults apply (tunnel `de.wersdoerfer.staging-socks`, no relay sync job, prefix
-`de.wersdoerfer.`, PAC `http://127.0.0.1:21444/proxy.pac`, no proxy host). Keys:
+`de.wersdoerfer.`, PAC server root `http://127.0.0.1:21444/`, no proxy host). Keys:
 
 | Key | Meaning |
 |---|---|

@@ -420,9 +420,10 @@ retire them as `dropped`.
   (`unexpected non-JSON response from <base> (HTTP <status>)`: proxy, login or
   maintenance page). Check `WORK_API_URL` and the app's health and retry;
   never write items or report "nothing in flight" from a failed command.
-- **No secrets in the ledger**: no credentials, tokens, cookies or raw
-  terminal logs; summarize and link a receipt. Private and client content is
-  allowed (owner 2026-12-16, see life items above).
+- **No secrets in the ledger**: no credentials, tokens or cookies. Prefer a
+  summary and a link to a receipt over a raw terminal log; a log excerpt the
+  work needs may go in once it is checked for secrets. Private and client
+  content is allowed (owner 2026-12-16, see life items above).
 
 ## Worktrees and closeout
 

@@ -52,9 +52,33 @@ def expired(today=None):
     return sorted(p for p, d in campaign_expiry().items() if d is None or d < today)
 
 
+def site_value(name):
+    """``name`` from the environment, else from the private site file ``~/.config/agent-stuff/site.env``
+    (chezmoi, ``KEY=VALUE`` lines; ``AGENT_STUFF_SITE_ENV`` names another file), else empty."""
+    if name in os.environ:
+        return os.environ[name]
+    path = os.environ.get("AGENT_STUFF_SITE_ENV") or os.path.expanduser("~/.config/agent-stuff/site.env")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    for line in lines:
+        key, sep, value = line.strip().partition("=")
+        if sep and key.strip() == name:
+            return value.strip().strip("'\"")
+    return ""
+
+
+def site_list(name):
+    """A comma list from ``site_value``, lower case."""
+    return tuple(part.strip().lower() for part in site_value(name).split(",") if part.strip())
+
+
 def skip_list():
-    """Lower-case repo names that never get automatic implementation runs."""
-    out = set()
+    """Lower-case repo names that never get automatic implementation runs: ``skip.txt`` plus the
+    site's private ones (``AGENT_RUN_SKIP_REPOS``, see ``site_value``)."""
+    out = set(site_list("AGENT_RUN_SKIP_REPOS"))
     for line in read("skip.txt").splitlines():
         name = line.split("#", 1)[0].strip().lower()
         if name:

@@ -1,3 +1,6 @@
+Historical record, already applied to the dotfiles. The hunk's trailing context (the rest of the
+Studio-only block) is left out; insert the three lines after the coord-watchdog entry by hand.
+
 diff --git a/.chezmoiignore b/.chezmoiignore
 index 595998b..01cf492 100644
 --- a/.chezmoiignore

@@ -4,9 +4,7 @@ from __future__ import annotations
 import fcntl
 import fnmatch
 import hashlib
-import os
 import re
-from pathlib import Path
 
 from . import api, rules, store, ticks
 from .runner import log
@@ -19,21 +17,8 @@ STUDIO_ONLY = ("fitness20", "podcast", "djdesk")
 
 def studio_only_patterns():
     """The fixed repos plus ``AGENT_RUN_STUDIO_ONLY`` (comma list of names or globs such as
-    ``client*``) from the environment or the private site file ``~/.config/agent-stuff/site.env``
-    (chezmoi; ``AGENT_STUFF_SITE_ENV`` names another file)."""
-    value = os.environ.get("AGENT_RUN_STUDIO_ONLY")
-    if value is None:
-        value = ""
-        path = Path(os.environ.get("AGENT_STUFF_SITE_ENV") or Path.home() / ".config/agent-stuff/site.env")
-        try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError):
-            lines = []
-        for line in lines:
-            key, sep, rest = line.strip().partition("=")
-            if sep and key.strip() == "AGENT_RUN_STUDIO_ONLY":
-                value = rest.strip().strip("'\"")
-    return STUDIO_ONLY + tuple(part.strip().lower() for part in value.split(",") if part.strip())
+    ``client*``) from the environment or the private site file (``rules.site_value``)."""
+    return STUDIO_ONLY + rules.site_list("AGENT_RUN_STUDIO_ONLY")
 
 
 def studio_only(repo):

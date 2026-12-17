@@ -63,7 +63,7 @@ DEFAULTS = {
     "DEADLINE_MIN": "20",
     "INTERVAL_S": "20",
     "TUNNEL_PORT": "21443",
-    "PAC_URL": "http://127.0.0.1:21444/proxy.pac",
+    "PAC_URL": "http://127.0.0.1:21444/",  # the server answers; the site file names the PAC itself
     # comma lists of launchd labels; the site file names the private ones
     "TUNNELS": "de.wersdoerfer.staging-socks",
     "RELAY_SYNC": "",  # empty: no relay sync job to check

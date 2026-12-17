@@ -57,7 +57,7 @@ class Base(unittest.TestCase):
             AGENT_RUN_HEARTBEAT="0.3", AGENT_RUN_RETRY_DELAY="0.2", AGENT_RUN_START_DEADLINE="2",
             AGENT_RUN_DELIVER_DEADLINE="1", AGENT_RUN_GROUP_GRACE="3",
             AGENT_RUN_GIT_URL=f"file://{self.tmp}/remotes/{{repo}}.git",
-            AGENT_RUN_PROJECTS=str(self.tmp / "projects"))
+            AGENT_RUN_PROJECTS=str(self.tmp / "projects"), AGENT_STUFF_SITE_ENV=os.devnull)
         self.patch_env = mock.patch.dict(os.environ, self.env, clear=True)
         self.patch_env.start()
         self.patch_mod = [mock.patch.object(runner, "RETRY_DELAY_S", 0.2),
@@ -2155,6 +2155,10 @@ class ScheduleTests(Base):
                 self.assertTrue(schedule.studio_only("client"))
                 site.unlink()
                 self.assertFalse(schedule.studio_only("client"))
+        # private skip repos (AGENT_RUN_SKIP_REPOS) join coordination/skip.txt
+        with mock.patch.dict(os.environ, {"AGENT_RUN_SKIP_REPOS": "Client, client-ios"}):
+            self.assertTrue({"client", "client-ios", "matters"} <= rules.skip_list())
+        self.assertNotIn("client", rules.skip_list())
         # a second plan of the same round creates nothing: the repos now have open runs
         again, skipped2 = schedule.plan_round(self.client, "scout250")
         self.assertEqual([], again)

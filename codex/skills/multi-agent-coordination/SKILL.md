@@ -517,7 +517,9 @@ add-on) and:
   2026-12-10): one is finished only when its results are committed and pushed there. Its
   notes folder `~/Library/Application Support/Claude/side-session-notes/` is a
   pass-through, never the place of a result: workspace-gc empties it of files
-  older than 14 days.
+  older than 14 days. Private content (amounts, personal or client details)
+  stays in the work app; the repository entry carries a sanitized summary and
+  the item key (see **What may be written where** below).
 - **Versions**: in repos with version chains, feature branches never bump the
   version or add a version header; entries go under "Unreleased", and the
   merge agent assigns the version above origin's latest.
@@ -570,7 +572,7 @@ add-on) and:
 - Restricted areas stay untouched (e.g. a stopped investigation). Real
   financial or personal data are worked on only in attended sessions with
   explicit owner authorization.
-- What may be written where (owner 2026-12-16: „Alles darf in die Work-App.
+- **What may be written where** (owner 2026-12-16: „Alles darf in die Work-App.
   Ausnahmen nur nach Rückfrage."): the work app takes everything the work
   needs, private and client content included, every client under its normal
   topic (no client exception, owner 2026-12-17); leave something out only

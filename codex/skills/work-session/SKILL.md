@@ -99,10 +99,11 @@ Leave something out of the work app only after asking the owner. Unchanged:
    - `exists <key> (...), unchanged`: read it (`work show <key>`, `work
      notes <key>`) and continue on it; with `merged into <target>` continue
      on the target.
-5. **Name the session** after the item key (owner 2026-12-17) as soon as the
-   key is settled: the title is the key itself, e.g.
-   `buchhaltung-steuer-2026-11` (with `merged into <target>` the target's
-   key).
+5. **Name the session** after the item key (owner 2026-12-17) once the item
+   this session works on is final, i.e. after the claim of section 2 (a
+   `getrennt` answer there means the new item's key, `merged into <target>`
+   the target's key): the title is the key itself, e.g.
+   `buchhaltung-steuer-2026-11`.
    - Claude Desktop: load the tool with ToolSearch
      `select:mcp__ccd_session_mgmt__set_session_title` and call it with the
      key.
