@@ -91,9 +91,10 @@ has the procedure and the topic list.
   under its own key `stamm` (heartbeat `coord-stamm`, no projects), covers
   topics without a lead (`agenten` too, until that topic gets its own
   coordination) and keeps the pipeline-wide duties (clerks, scheduler, usage,
-  watchdog notes, repos-sync) and the owner's daily 0-5 points; topic
-  coordinators nominate candidates in their state and dispatch only for their
-  own topic's items. One handler per run: a run of a topic with a registered
+  watchdog notes, repos-sync); the owner's daily 0-5 points are [Journal]'s
+  (`coordinator-start journal`, owner 2026-12-17), and topic coordinators and
+  the Stamm nominate candidates in their state; topic coordinators dispatch
+  only for their own topic's items. One handler per run: a run of a topic with a registered
   lead is that coordinator's even while its heartbeat is stale; its own
   (`stamm`) runs, clerk runs and runs of topics without a lead are the
   Stamm's.

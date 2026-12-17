@@ -126,7 +126,12 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   `coordination_replaced`: this session was replaced, stop), and the daily
   selection `work daily record FILE` / `work daily show [--day D] [--item S]`.
   The Stamm is registered under its own key `stamm` (`coord-stamm`, no
-  projects), not under a subject topic such as `agenten`.
+  projects), not under a subject topic such as `agenten`. The daily
+  selection is recorded only by [Journal] (`coordinator-start journal`, skill
+  `journal`; owner 2026-12-17), the owner's daily session, which also creates
+  the to-dos from its conversations as life items of the responsible topic;
+  the coordinations, the Stamm included, nominate in their state's `Für
+  Jochen:` lines.
 - Workers inside a project slice do not write to the app; their coordinator
   does, after verifying the report.
 

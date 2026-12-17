@@ -7,6 +7,7 @@ Skills and command prompts for Claude Code.
 | Skill | Purpose |
 |-------|---------|
 | `cross-agent-review-cycle` (shared policy) | Canonical different-family review loop (fix and re-review only until returns diminish; no park, no owner question about rounds), loaded from `../codex/skills/cross-agent-review-cycle`; owns continuation, containment, and commit-gate rules |
+| `journal` | The owner's daily session [Journal] (`coordinator-start journal`): daily note in the Obsidian vault through `journal_note.py` (adds, never overwrites, waits while the note is being edited), tasks as life items for the responsible topic, the daily 0-5 points and `work daily record`; tests: `cd claude/skills/journal && python3 -m unittest discover -s tests` |
 | `goal-handoff` | Generate a compact goal condition for another agent session |
 | `handoff-impl` | Generate an implementation prompt for a second agent |
 | `handoff-review` | Generate a code review prompt for a second agent |
@@ -15,7 +16,7 @@ Skills and command prompts for Claude Code.
 | `work-ledger` (shared) | Read and update the work app via its CLI/API, loaded from `../codex/skills/work-ledger` |
 | `multi-agent-coordination` (shared) | Coordinator playbook for running many workers, loaded from `../codex/skills/multi-agent-coordination` |
 | `work-session` (shared) | Per-session routine for the work app (item under a fixed key, executing session, handover note, close, "done myself"), loaded from `../codex/skills/work-session`; Happy sessions run Claude Code and load the same skills |
-| `coordinator-start` (shared) | `coordinator-start <topic>` for Claude Desktop and Happy: mandate and state from the register of coordinations, `coord-<topic>` heartbeat, handover only with the owner's confirmation, one recurring check, the Stamm's daily selection; loaded from `../codex/skills/coordinator-start` |
+| `coordinator-start` (shared) | `coordinator-start <topic>` for Claude Desktop and Happy: mandate and state from the register of coordinations, `coord-<topic>` heartbeat, handover only with the owner's confirmation, one recurring check, coordinations nominate for [Journal]'s daily selection; loaded from `../codex/skills/coordinator-start` |
 | `claude-review-loop` (shared dependency) | Supervised Claude gate loaded from `../codex/skills/claude-review-loop` |
 | `tmux-transient-ui-verify` | Compare transient terminal UI states from sampled tmux frames (Codex has its own copy) |
 

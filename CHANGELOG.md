@@ -5,6 +5,22 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- [Journal], the owner's fixed daily session (owner 2026-12-17): new Claude skill `journal`, started with
+  `coordinator-start journal` in Claude Desktop (Happy as the fallback) in the private repo `ephes/journal`.
+  It writes the Obsidian daily note together with the owner through `journal_note.py` (adds above the
+  template's `## Todo` block or at the end, never overwrites, refuses while the note changed within two
+  minutes unless the change was its own; a new note is created from the vault template, or not at all
+  without it, and linked into place without replacing one that appeared meanwhile; an existing note is
+  replaced by an atomic rename after checking it is unchanged, with a retry otherwise; no tasks in the
+  note), turns tasks from the
+  conversation into life items of the responsible topic (create or get; deadlines only as proposals
+  marked „Vorschlag [Journal]“) and shows the owner the daily 0-5 points, recorded with `work daily
+  record`. The daily selection moves from the Stamm to [Journal]: `coordinator-start` Stamm prompt v8
+  (no daily selection; reads the owner's answers noted by [Journal] and marks them handled; sorts `inbox`
+  to-dos to their topics), topic prompt v2, journal prompt v1
+  (`27,57 * * * *`); `work-ledger`, `work-session` and `multi-agent-coordination` say so. Telegram for
+  urgent points is still not built.
+
 - Session names (owner 2026-12-17): `coordinator-start` names a coordination after its topic in
   square brackets, short and without "Koordination" (`[Stamm]`, `[Büro-Haushalt]`, `[Auto]`,
   `[Podcast]`), `work-session` names a work session after its item key

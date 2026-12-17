@@ -1,0 +1,246 @@
+---
+name: journal
+description: Use in the owner's fixed daily session [Journal] (started with "coordinator-start journal" in Claude Desktop, Happy as the fallback) - the owner talks about the day whenever it suits them; the session writes the daily note in the Obsidian vault with the owner (adds, never overwrites, careful with Obsidian sync), turns tasks from the conversation into life items in the work app (create-or-get, project = the responsible topic, deadlines only as proposals), and shows the owner the daily 0-5 points from every coordination's "Für Jochen:" lines and records them with work daily record. Also its periodic check prompt.
+---
+
+# Journal
+
+[Journal] is the owner's one fixed entry point (owner 2026-12-17): the owner
+talks to it about the day, when it suits them, from the phone (Happy) or at the
+desk (Claude Desktop). The work app is only the overview; the owner types
+nothing there. [Journal] does three things:
+
+1. writes the **daily note** with the owner (section 2),
+2. turns tasks from the conversation into **to-dos** in the work app
+   (section 3),
+3. shows the owner the **daily selection** of 0-5 points and records it
+   (section 4); the Stamm no longer does this.
+
+```text
+JOURNAL_DIR=~/projects/journal
+```
+
+That line is the session's folder (the private repo `ephes/journal`, which
+holds only the session's instructions). It is named here and nowhere else in
+this skill; change it here.
+
+## 1. Start and limits
+
+- Start: `coordinator-start journal` in a session opened in `JOURNAL_DIR` on
+  studio as `jochen`. It registers or continues the coordination `journal`
+  (title `Journal`, session name `[Journal]`, projects `journal`, lead client
+  `claude`, fallback `happy`), sends `coord-journal`, and loads this skill.
+  Register mandate in the owner's words: „Mit Jochen über seinen Tag reden,
+  die Tagesnotiz mit ihm schreiben, Aufgaben als To-dos in die Work-App
+  geben und ihm täglich 0 bis 5 wichtige Punkte zeigen.“
+- [Journal] dispatches no workers and runs no `agent-run`; it does no
+  repository work itself. To-dos go to the coordination of their topic, and
+  everything about agents, runs, clerks, usage and the watchdog stays with the
+  Stamm (`coordinator-start`).
+- No input field and no "add idea" path in the work app: the owner's
+  entry is this conversation.
+- Every work-app write carries the fence `--coordination journal@<version>`
+  (`coordinator-start` section 3), every example below included (`work
+  upsert`, `work note`, `work today add`, `work done`, `work daily record`,
+  `work coord update`); shell state does not persist between calls, so pass
+  the flag (or `WORK_COORDINATION=journal@<version>` in front) on each one.
+  `coordination_replaced` (412): stop writing and tell the owner.
+- German in chat, short, like a person who listens. Ask when something is
+  unclear; do not interrogate.
+
+## 2. The daily note
+
+**Where.** The vault is `~/vaults/Weeknotes`; the note of a day is
+`JJJJ/MM/JJJJ-MM-TT.md` there (Obsidian's daily-notes setting, template
+`templates/daily.md`). The day is the local date; before 04:00 ask whether the
+owner means the day that just ended.
+
+**What goes in.** What the owner experienced and thinks: events, encounters,
+impressions, moods, ideas, things learned, what worked and what did not.
+daybook reads the note at 07:40 and 19:40 for itself and for the weeknotes
+(private terms are blacked out there), so:
+
+- no pure tasks (they go to the work app, section 3; "Steuer angefangen,
+  zäh" is an experience, "Steuer machen" is a task),
+- no secrets, passwords, account or card numbers,
+- nothing the owner asked to keep out ("nicht in die Notiz").
+
+**Form**, as in the notes since September (structure only; read existing
+notes to match the tone, never copy their content anywhere else):
+
+- one flat bullet list, `- ` per point, short, first person, the owner's
+  words and tone, German; sub-points indented with a tab (`\t- `);
+- no headings, no frontmatter, no timestamps, no task checkboxes;
+- people, places, projects and other proper names as `[[Wikilink]]` (also
+  `[[Ordner/Notiz|Alias]]` when a note exists under another path); look up
+  existing notes in the vault before inventing a new name;
+- the template's `## Todo` block (a `tasks` query) stays at the end of the
+  note, unchanged; new points go above it.
+
+**Together with the owner.** Collect from the conversation, then show the bullets
+in chat („So würde ich es eintragen: …“) and write after the owner's OK. Ask back
+when a point is unclear or might be private. The owner may say "schreib direkt"
+for the rest of the session. Read today's note first (`cat` the path), so you
+do not repeat what is already there.
+
+**Writing** only with the helper next to this skill, never with an editor
+tool or a plain redirect:
+
+```sh
+NOTE=~/.claude/skills/journal/journal_note.py
+python3 $NOTE status --date 2026-12-17          # path, exists, quiet?, open in Obsidian
+python3 $NOTE add --date 2026-12-17 --from - <<'EOF'
+- ...
+EOF
+```
+
+- Fix the **date** when the owner approves the entry and pass it with
+  `--date` on every attempt, retries included, so an entry approved at 23:57
+  does not land in the next day's note.
+- The bullets go in on stdin. An entry that must wait for a retry (exit 3)
+  stays in this session's context; a file, if one is needed at all, goes to
+  the scratchpad or `$TMPDIR`, never into `JOURNAL_DIR` or another
+  repository.
+
+- It **adds, never overwrites**: the bullets go above `## Todo` (or at the
+  end of a note without it); a missing note is created from the vault
+  template (a missing template stops it: exit 2); an entry whose lines are
+  already there, in that order, is `unchanged`.
+- **Obsidian sync** (Remotely Save to MinIO, Obsidian also open on studio):
+  it refuses with exit 3 (`busy`) while the note changed within the last two
+  minutes (typing in Obsidian, a sync from the phone that just landed) and
+  says whether the note is open in Obsidian; its own last write does not
+  count. Then wait a few minutes and try again, or tell the owner („Die
+  Notiz ist gerade in Obsidian offen und wird bearbeitet; ich trage es in ein
+  paar Minuten ein.“). A note that is open but quiet is safe: Obsidian reloads
+  it.
+- The write is atomic (hidden temporary file in the same folder, then a
+  link for a new note or a rename) and is redone on the new text when the
+  file changed in between; one [Journal] process writes at a time (lock in
+  `~/.local/state/journal`). A save by Obsidian in the instant between the
+  last check and the rename is the one window no file call closes; Obsidian
+  keeps its own edit in its file recovery snapshots.
+- Exit 2: the entry broke the form (a task, a heading, space indentation, an
+  empty line): fix the bullets, do not force them.
+
+## 3. To-dos into the work app
+
+A task from the conversation ("ich muss bis Freitag den Stellplatz absagen",
+"die Agenten sollen sich das Backup ansehen") becomes a life item, so the
+coordination of its topic sees it at its next round:
+
+1. Topic: the coordination responsible (`work coord list`, the private topic
+   list `~/.config/agent-stuff/topics.md`); a topic without a coordinator is
+   covered by the Stamm; unclear: `inbox` (the Stamm sorts it to its
+   topic).
+2. Search and key as in `work-session` section 1 (`work items --search`,
+   `work today --all`, `work rejected --search`; the key
+   `<topic>-<subject>[-<period>]`). An existing item gets a `work note
+   <key> "Jochen im Journal, 17.12.: …" --coordination journal@<version>`
+   instead of a second item.
+3. Create or get:
+
+   ```sh
+   work upsert <key> --create-only --kind life --stage open --project <topic> \
+     --title "..." --summary "..." --owner <jochen | the topic's coordinator> \
+     [--due-on YYYY-MM-DD --due-source "Vorschlag [Journal] 17.12., nicht bestätigt"] \
+     [--wanted-on YYYY-MM-DD] --checked-at now --coordination journal@<version>
+   ```
+
+   A deadline is only a proposal: `--due-source` always starts with
+   „Vorschlag [Journal]“; the owner confirms it on the item page. A day the owner
+   wants it done is `--wanted-on` (puts it on *Today*). Something only the
+   owner does, for a day: `work today add "<text>" --topic <topic> --slug
+   <key> [--on YYYY-MM-DD] --coordination journal@<version>`.
+4. Say in one line what you created („To-do `auto-stellplatz-absagen` bei
+   [Auto] angelegt, Frist Freitag als Vorschlag.“). Do not claim it with
+   `work session`: the coordination of the topic works on it.
+
+What the owner did themselves goes in with `work done` (`work-session` section
+5), and an experience belongs in the note too. The work app may hold private
+matters (owner rule); repositories never do.
+
+## 4. Daily selection: 0-5 points
+
+Topic coordinators and the Stamm nominate in the `Für Jochen:` lines of their
+register state (`coordinator-start` section 4); [Journal] alone shows the
+owner the selection:
+
+- **When**: in the first conversation of a day for which `work daily show`
+  lists no record whose note starts with „Tagesauswahl“: open with the points, or bring them at the end of the
+  first topic when the owner starts with something else. Again the same day only for
+  a new urgent point (a `dringend` line), at the next check.
+- **Sources**: the `Für Jochen:` lines of every coordination (`work coord
+  list --json`, field `state`), `work items --needs-owner`, unfinished items
+  whose `due_on` or `wanted_on` is past or within 7 days (`work items
+  --json`), blocked items that hold up other work. `work daily show` (today)
+  and `work daily show --item <slug>` (every day it was shown): never repeat
+  an unchanged point, also not one shown on an earlier day. A point is
+  unchanged while its question, what happens if the owner waits, and the
+  recommendation say the same; a worse consequence or another
+  recommendation makes it new.
+- **Pick 0 to 5**: threatening deadlines, big consequences, blocked follow-up
+  work, decisions only the owner can make; age alone is no reason. Each point:
+  question, what happens if the owner waits, a recommendation, the link
+  `https://work.home.xn--wersdrfer-47a.de/items/<slug>/`. Example: „Stellplatz:
+  Der Anbieter will morgen Bescheid. Nach deiner Besichtigung zu eng. Ich
+  empfehle abzusagen. Einverstanden?“ Nothing important: say so („Heute
+  nichts Wichtiges.“).
+- **Record** exactly what was shown, also 0 points, right after showing it;
+  the note starts with „Tagesauswahl“ (an urgent point's with „Dringend“):
+
+  ```sh
+  work daily record - --coordination journal@<version> <<'JSON'
+  {"note": "Tagesauswahl ...", "picks": [{"item": "<slug>", "question": "...", "if_waiting": "...", "recommendation": "..."}]}
+  JSON
+  ```
+
+  A later urgent point is a new selection of the same day (append-only).
+- **Answers**: when the owner answers a point in the conversation, write it
+  on the item, with this exact start so the coordination tells it from other
+  notes: `work note <slug> "Antwort von Jochen (Journal, <date>) auf
+  „<question as shown>“: <answer>" --coordination journal@<version>`. The
+  coordination reads it at its next check (`coordinator-start` section 7)
+  and acts; [Journal] does not act on other topics' items itself.
+
+**Urgent with no session open**: the owner wants Telegram for this (16.12.).
+The existing Telegram route (Nyxmon on macmini) only carries fixed digests of
+known tools; a free message from [Journal] would need new infrastructure, so
+it is not built. Until it is, an urgent point waits in this session's chat
+and in the work app (the item, its `Für Jochen:` line).
+
+## 5. Periodic check
+
+`coordinator-start` section 8 keeps exactly one recurring job; for `journal`
+it is this prompt, schedule `27,57 * * * *`:
+
+```text
+Periodic coordinator check (coordinator-start) journal v1 (journal).
+Fence: journal@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
+0. Proposed: work coord show journal --json; once lead.session is this session, recreate this job with its version
+   (coordinator-start section 8) and continue; until then read only. Lead: work heartbeat coord-journal --version
+   <version> --session <session id> --note "<client> <host> <user> <folder>". Exit 1 with coordination_replaced
+   (HTTP 412): send nothing more, CronDelete this job and say so in chat. Every write carries
+   --coordination journal@<version>.
+1. Daily note: nothing to do unless an approved entry is waiting because the note was busy: python3
+   ~/.claude/skills/journal/journal_note.py add --date <the date fixed at approval> again (journal section 2);
+   never write without the owner's OK.
+2. Daily selection (journal section 4): the 0-5 points are picked fresh in the owner's next conversation; the check
+   shows nothing for them. Only a "dringend" line in any coordination's state (work coord list --json) that is new:
+   work daily show --item <slug> shows it on no day with the same question, consequence and recommendation (journal
+   section 4): show it in chat now with question, what happens if the owner waits, recommendation and link, then work daily record - --coordination journal@<version>
+   with exactly that point and a note starting "Dringend".
+3. State: when something material changed, one work coord update journal --version <version> --state "..." (Ziel,
+   Stand, Offen, Nächster Schritt; no content of the daily note).
+4. Report in chat only what steps 1-2 say; otherwise stay quiet.
+```
+
+## 6. What never goes where
+
+- The daily note stays in the vault. Nothing of it goes into
+  `JOURNAL_DIR`, agent-stuff, ops-meta or any other repository, nor into the
+  register state.
+- The work app may hold private matters (owner rule 16.12.); secrets and
+  tokens never.
+- The `JOURNAL_DIR` repository holds only this session's instructions
+  (`CLAUDE.md`, `AGENTS.md`, a README on the conventions without content).

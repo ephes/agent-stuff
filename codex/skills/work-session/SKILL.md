@@ -17,6 +17,10 @@ Who does not use it: an `agent-run` worker or scout (its brief rules, its
 coordinator writes the ledger), a review run, and a session that only answers
 a question. A coordinator session uses it for each piece of work it does
 itself; its own topic, heartbeat and register are `coordinator-start`.
+[Journal] (`coordinator-start journal`, the owner's daily session) uses
+sections 1 and 5 for the to-dos and "done myself" entries of its
+conversations, without claiming the to-dos: the coordination of their topic
+works on them (`journal` skill, section 3).
 
 ## 0. When an item exists
 
@@ -169,7 +173,8 @@ Transkript: Bucket agent-sessions, Sitzung <id> (nur bei Lücken lesen)"
 Short plain German, the newest note wins. A question only the owner can
 decide is a decision on the item (`work-ledger`, decisions), not hidden in a
 note; coordinations pick their candidates for the owner's daily list from
-those decisions and deadlines.
+those decisions and deadlines, and [Journal] shows the list to the owner
+(`coordinator-start` section 7).
 
 **Taking over or resuming** an item: read `work show <key>`, `work notes
 <key>` (the newest "Übergabe" first) and its open decisions; `work daily show

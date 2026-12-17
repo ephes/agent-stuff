@@ -9,8 +9,10 @@ description: Use when (re)starting a coordinator session for a topic of the owne
 topic tree in Claude Desktop or Happy; without a topic it starts the **Stamm**
 (register key `stamm`, heartbeat `coord-stamm`, folder `~/projects/matters`).
 The Stamm has no subject topic of its own (owner 2026-12-17): it keeps the
-overview and the daily selection and covers every topic without a
-coordinator, `agenten` included, without being registered as one. The owner steers each
+overview, agents and coordination, and covers every topic without a
+coordinator, `agenten` included, without being registered as one. The owner's
+daily selection is [Journal]'s (`coordinator-start journal`, owner
+2026-12-17). The owner steers each
 coordination by talking into its session (owner decision 2026-11-16); mandate
 and state live in the work app's register of coordinations, the items and
 their notes, never only in a chat, so any coordination can restart in either
@@ -27,7 +29,8 @@ Standing rules from the owner (16.12.):
   standby. Work that runs as `vibe` is shown with its user, the coordinator
   stays `jochen`.
 - **A handover happens only with the owner's confirmation** (section 6).
-- The Stamm alone brings the owner the daily 0-5 points (section 7).
+- [Journal] alone brings the owner the daily 0-5 points (section 7); the
+  Stamm stays in charge of agents and coordination.
 
 The coordination state lives in the work app since the cutover of 2026-12-03
 (`~/.config/coordination/source` says `workapp`). Only after a rollback to the
@@ -64,17 +67,25 @@ coordination (`coordinator-start agenten`) once enough work piles up there
 (owner 2026-12-17); until then the Stamm does that work without being
 registered as `agenten`.
 
+`journal` (title `Journal`, session name `[Journal]`, project `journal`) is
+the owner's fixed daily session (owner 2026-12-17): the owner talks to it about
+the day; it writes the daily note with the owner, turns tasks into to-dos for
+the topics' coordinations and shows the daily selection. It is registered like
+a topic but coordinates no projects' work and dispatches no workers; its
+folder, mandate and check prompt are in the `journal` skill, which it loads.
+
 The **Stamm** is no topic of the tree: it registers under its own key
 `stamm` with the title `Stamm`, without `--projects` (its projects stay with
 their topics) and without `--parent`, and sends `coord-stamm`. Items with
-project `stamm` are its own (overview, daily selection). A fixed-term topic
+project `stamm` are its own (overview). A fixed-term topic
 (e.g. `weihnachten-2026`) gets its own slug and is archived when finished
 (`work coord update <slug> --version N --archive`).
 
 ## 1. Load the rules
 
 Load `multi-agent-coordination`, `work-ledger` and `work-session` (they
-reference `cross-agent-review-cycle` for review gates). The owner's chat
+reference `cross-agent-review-cycle` for review gates); for `journal` also
+`journal`. The owner's chat
 instructions are authoritative and get recorded in the work app
 (`multi-agent-coordination`, **Planning and dispatch order**). The standing
 worker rules are `~/projects/agent-stuff/coordination/rules/common.md` and
@@ -187,7 +198,9 @@ recurring job and tell the owner.
 - **Items**: `work coord show <topic>` (counts), `work items --project
   <topic>` and `--project <each project>` at the open stages, `work items
   --needs-owner`, `work responses`. The Stamm (no projects of its own) reads
-  `--project stamm` and, the same way, every topic without a lead: the
+  `--project stamm`, `--project inbox` (to-dos without a clear topic, e.g.
+  from [Journal]; it moves each to its topic) and, the same way, every topic
+  without a lead: the
   topic list's topics not in `work coord list` (`agenten` included while it has
   none) and the register's active entries without a lead (fixed-term ones
   too), each with its projects. Nothing stays parked because of review
@@ -261,49 +274,45 @@ steps; the Stamm adds quota per pool.
   starts its heartbeat; the old session's next fenced write gets 412 and it
   stops.
 
-## 7. Daily selection: topic coordinators nominate, the Stamm presents
+## 7. Daily selection: coordinations nominate, [Journal] presents
 
-- **Topic coordinators** keep their candidates in the `Für Jochen:` lines of
-  their state: threatening deadlines, big consequences, blocked follow-up
-  work, decisions only the owner can make; age alone is not a reason. A new
-  urgent one is marked `dringend`. They do not send the owner a daily list of
-  their own.
-- **The Stamm** brings the owner **0 to 5 points a day**, once in the morning
-  at its first check from 07:00, again the same day only for a new urgent
-  point. Sources: the `Für Jochen:` lines of every coordination (`work coord
-  list --json`, field `state`), `work items --needs-owner`, unfinished items
-  whose `due_on` or `wanted_on` is past or within 7 days (`work items --json`),
-  blocked items that hold up other work. `work daily show` (today) and
-  `work daily show --item <slug>` say what was already shown: do not repeat
-  an unchanged point.
-- Each point has the same form: question, what happens if the owner waits, a
-  recommendation, the link (`https://work.home.xn--wersdrfer-47a.de/items/<slug>/`).
-  Example: „Stellplatz: Der Anbieter will morgen Bescheid. Nach deiner
-  Besichtigung zu eng. Ich empfehle abzusagen. Einverstanden?“
-- After showing them in chat, record exactly what was shown (also 0 points:
-  "nichts Wichtiges heute"):
-
-  ```sh
-  work daily record today.json   # {"note": "...", "picks": [{"item": "<slug>", "question": "...", "if_waiting": "...", "recommendation": "..."}]}
-  ```
-
-  A later urgent point is a new selection of the same day (append-only).
-- Urgent with no open session reaches the owner by Telegram (owner
-  16.12.); that route is not built yet: until it is, the Stamm shows it at
-  its next check.
+- **Topic coordinators and the Stamm** keep their candidates in the `Für
+  Jochen:` lines of their state: threatening deadlines, big consequences,
+  blocked follow-up work, decisions only the owner can make; age alone is not
+  a reason. A new urgent one is marked `dringend`. None of them sends the
+  owner a daily list of its own (owner 2026-12-17: the Stamm no longer does).
+- **[Journal]** (`journal` skill, section 4) brings the owner **0 to 5 points
+  a day** in the owner's first conversation of the day, again the same day
+  only for a new `dringend` line, and records exactly what it showed with
+  `work daily record` (note „Tagesauswahl …“ or „Dringend …“).
+- The owner's answers given in [Journal] arrive as notes „Antwort von Jochen
+  (Journal, <date>) auf „<question>“: …“ on the item (other notes from
+  [Journal] start „Jochen im Journal“ and answer nothing). At every check each
+  coordination reads the notes of its items that are in its `Für Jochen:`
+  lines or in a daily selection of the last 7 days (`work daily show --day
+  <day>`); an answer is new while no note „Antwort bearbeitet …“ names it by
+  its date and question. It acts on each new answer, writes `work note <slug>
+  "Antwort bearbeitet (<topic>, <date>) zur Antwort vom <answer's date> auf
+  „<question>“: <what was done>"` and removes only the `Für Jochen:` line
+  that answer settles.
+- Urgent with no open session should reach the owner by Telegram (owner
+  16.12.); that route is not built: until it is, the point waits for
+  [Journal]'s next check or conversation.
 
 ## 8. Schedule exactly one recurring check
 
 Claude Code (Claude Desktop or Happy): start with `CronList` on every load,
 including when resuming a session. This skill's jobs are those whose prompt
 starts with `Periodic coordinator check (coordinator-start)`, including the old
-unversioned prompt. The current prompt is the Stamm prompt below for the Stamm
-and the topic prompt for every other topic (after a rollback: the Stamm's
-v1.1 prompt in `file-flow.md`); a job whose first two lines differ from the
+unversioned prompt. The current prompt is the Stamm prompt below for the Stamm,
+the journal prompt in the `journal` skill (section 5) for `journal`, and the
+topic prompt for every other topic (after a rollback: the Stamm's v1.1 prompt
+in `file-flow.md`); a job whose first two lines differ from the
 current prompt's first two lines (version, topic, session, fence) is stale.
 
 - Keep one job whose first two lines match exactly and whose schedule is
-  `7,37 * * * *` (Stamm) or `17,47 * * * *` (topics), recurring.
+  `7,37 * * * *` (Stamm), `27,57 * * * *` (`journal`) or `17,47 * * * *`
+  (other topics), recurring.
 - `CronDelete` by ID every other job with this skill's prefix, old versions,
   other topics and duplicates included. Leave unrelated jobs alone.
 - If no current job remains, wait for the deletions to succeed, then
@@ -321,7 +330,7 @@ handle worker results; scheduled checks fire between turns.
 ## Periodic check prompt (Stamm, work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v7 (work app, Stamm stamm).
+Periodic coordinator check (coordinator-start) v8 (work app, Stamm stamm).
 Fence: stamm@<version> session <session id> (<client> <host> <user> <folder>); "unregistered" before registration.
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
@@ -349,7 +358,14 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    work usage report --provider claude --pool claude --window "<window>" --used N --resets-at <iso> --observed-at now --source "claude-desktop get_usage".
 2. work responses: act on each response that belongs to the Stamm (items of project stamm, items of topics without
    a registered lead, agenten included while it has none, items the mandate names), record the outcome, then
-   work consume <id>. Leave responses that belong to a topic with a registered lead unconsumed.
+   work consume <id>. Leave responses that belong to a topic with a registered lead unconsumed. [Journal]
+   answers: for the Stamm's items in its "Für Jochen:" lines or in a daily selection of the last 7 days (work daily
+   show --day <day>): work notes <slug>; each note "Antwort von Jochen (Journal, <date>) auf „<question>“" that no
+   "Antwort bearbeitet ..." note names by date and question is new: act on it, note "Antwort bearbeitet (stamm,
+   <date>) zur Antwort vom <date> auf „<question>“: ...", drop only the line it settles (coordinator-start
+   section 7). Inbox: work items --project inbox (open stages): for each to-do, work show <slug> --json; still
+   open and still in inbox: work upsert <slug> --project <topic> --expect-updated-at <updated_at> --checked-at
+   now (a 409: read again and decide anew), or keep it with the Stamm when no topic fits.
 3. herdr --machine claascraft workspace list (look only; never type into panes from this check).
 4. Runs: work flag list (dispatch_paused, account_override, scheduler_host, watchdog_primary, cutover_at);
    work run list --active (a heartbeat older than 15 minutes or progress unchanged for 60 is a hung run;
@@ -384,12 +400,7 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 6. Coordinations: work coord list. An open handover waits for the owner: remind the owner once in chat. A coordination
    whose sign of life is stale (or a coord-stale note on coord-watchdog): offer it in chat ("Soll ich sie hier
    übernehmen, oder startest du sie neu?"), never take it over unasked (coordinator-start section 6).
-7. Daily selection (coordinator-start section 7): at the first check from 07:00 without a record for today
-   (work daily show), and for a new "dringend" line in any coordination's state: pick 0-5 points from the
-   "Für Jochen:" lines of all coordinations, work items --needs-owner and items due or wished within 7 days;
-   skip what work daily show --item <slug> shows unchanged; show them in chat (question, what happens if the owner waits,
-   recommendation, link), then work daily record <file> with exactly what was shown.
-8. Report briefly in German in chat only when something changed (finished runs, merges, pauses, failures,
+7. Report briefly in German in chat only when something changed (finished runs, merges, pauses, failures,
    owner questions). Record owner instructions and outcomes in the work app (state, item notes). Read an old
    session transcript only for a concrete gap, only the passages needed (coordinator-start section 4).
 ```
@@ -397,7 +408,7 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 ## Periodic check prompt (topic)
 
 ```text
-Periodic coordinator check (coordinator-start) topic v1 (<topic>).
+Periodic coordinator check (coordinator-start) topic v2 (<topic>).
 Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show <topic> --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only: no write of any step, report in chat only.
@@ -406,7 +417,11 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    owner handed <topic> to another session; send nothing more, CronDelete this job and say so in chat. Every write
    for <topic> carries --coordination <topic>@<version>.
 1. work responses: act on the responses for items of <topic> (project <topic> or one of its projects), record the
-   outcome, then work consume <id>. Leave all others unconsumed.
+   outcome, then work consume <id>. Leave all others unconsumed. [Journal] answers: for <topic>'s items in the
+   state's "Für Jochen:" lines or in a daily selection of the last 7 days (work daily show --day <day>): work notes
+   <slug>; each note "Antwort von Jochen (Journal, <date>) auf „<question>“" that no "Antwort bearbeitet ..." note
+   names by date and question is new: act on it, note "Antwort bearbeitet (<topic>, <date>) zur Antwort vom <date>
+   auf „<question>“: ...", drop only the line it settles (coordinator-start section 7).
 2. Items of <topic>: work items --project <topic> and --project <each project> (open stages): new ideas and to-dos
    handed to the coordinator, items whose session went stale with work left (work-session), deadlines and wished
    dates within 7 days, blocked items. Act within the mandate; questions only the owner can decide become
@@ -416,7 +431,7 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    --coordination <topic>@<version>, then agent-run, only after step 0 succeeded in this check); clerks, the
    scheduler, usage, watchdog and repos-sync stay with the Stamm.
 4. State: when something material changed, one work coord update <topic> --version <version> --state "..." (Ziel,
-   Stand, Offen, Nächster Schritt, "Für Jochen:" lines for the Stamm's daily selection; "dringend" for urgent ones).
+   Stand, Offen, Nächster Schritt, "Für Jochen:" lines for [Journal]'s daily selection; "dringend" for urgent ones).
 5. Report briefly in German in chat only when something changed. Record owner instructions in the state or on the
    items. Read an old session transcript only for a concrete gap, only the passages needed (coordinator-start
    section 4).

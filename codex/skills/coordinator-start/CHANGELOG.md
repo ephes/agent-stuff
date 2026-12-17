@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- [Journal] (owner 2026-12-17): `coordinator-start journal` starts the owner's daily session with the
+  `journal` skill (its own check prompt journal v1, `27,57 * * * *`). The daily 0-5 points move from the
+  Stamm to [Journal]: Stamm prompt v8 drops the daily selection step and, like the new topic prompt v2,
+  reads the owner's answers that [Journal] notes („Antwort von Jochen (Journal, <date>) auf …“) on the
+  items of its `Für Jochen:` lines and of the daily selections of the last 7 days, and marks each handled
+  answer with a note „Antwort bearbeitet …“. The Stamm also sorts
+  `inbox` to-dos to their topics. Replace stored v7 Stamm and v1 topic jobs.
+
 - Session names (owner 2026-12-17): section 2 names the session at the start, the topic's name in
   square brackets without "Koordination" (`[Stamm]`, `[Büro-Haushalt]`, `[Auto]`, `[Podcast]`),
   in Claude Desktop with `mcp__ccd_session_mgmt__set_session_title` (loaded by ToolSearch), in
