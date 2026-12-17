@@ -10,13 +10,15 @@ harnesses with their own changelog record their changes there.
   `References`, else the `In-Reply-To` chain, else the mail's own, with its angle brackets) and makes
   mail items like daybook's mail check will: `--campaign mail`, a first note `Mail-Thread sha256:<64 hex>`,
   12 digits when an existing item's hash note names another hash, an older item without hash note
-  adopted (only `campaign=mail` set, guarded, plus the hash note), `<key>-2` after a dropped one, and
-  `journal` instead of `inbox` when the topic is unclear. `coordinator-start` section 7 gains **Mail
+  adopted (only `campaign=mail` set, guarded, plus the hash note), a `done` one back to `open` on a new
+  request, `<key>-2` after a dropped one, and `journal` instead of `inbox` when the topic is unclear or its
+  coordination has no registered lead (mail goes only to coordinations with a lead). `coordinator-start` section 7 gains **Mail
   to-dos** and topic prompt v4 handles them in step 2: look, nominate only where the owner must answer or
   decide, no draft or mail text unasked, close one the mail check reports „laut Mail-Prüfung erledigt“
-  when nothing else is open, move one of another topic. The `journal` skill gains **Mail unklar**
+  when nothing else is open, move one of another topic, act on the owner's routing answer note whatever
+  its age. The `journal` skill gains **Mail unklar**
   (section 3) and prompt journal v3 a step for it: show each unclear mail to-do once as „Mail unklar:
-  wohin?“ and record it (`work daily record`, note „Mail unklar“), move it on the owner's answer with the
+  wohin?“ and record it (`work daily record`, note „Mail unklar“; deduplicated on that question only), move it on the owner's answer with the
   usual answer note. The draft rule stays in `work-session` section 0 (referenced, not repeated);
   `work-ledger` names the `mail` campaign. Running topic and [Journal] coordinations must recreate their
   check job (topic v3 and journal v2 jobs are stale).
