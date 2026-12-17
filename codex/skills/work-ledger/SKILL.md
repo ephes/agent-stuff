@@ -267,7 +267,9 @@ is execution progress; horizon is the owner's plan.
   appends). `--topics` takes at most five slug-validated free topics (`""`
   clears); reuse slugs `work plan` shows. Topics name themes (`infra`,
   `podcast`), never a campaign, queue or source: those go in `--campaign
-  <slug>` (one slug, `""` clears; `work items --campaign <slug>`). The
+  <slug>` (one slug, `""` clears; `work items --campaign <slug>`). `mail`
+  marks the to-dos of mail threads (`mail-<8 hex>`, `work-session` section 1,
+  **Mail items**; `coordinator-start` section 7, **Mail to-dos**). The
   `codex-burn` campaign (November 2026) is finished history: read it with
   `--campaign codex-burn`, never tag new items with it or use it as a topic.
 - Check the owner's rejections first: `work rejected --search "<key words of

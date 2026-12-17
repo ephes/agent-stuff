@@ -5,6 +5,22 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Mail to-dos, slice 4 of the plan `mail-eingang-modell` (ops-meta `reviews/mail-eingang-plan-20261217.md`,
+  3.4 and 3.6): `work-session` section 1 states the thread key exactly (first `Message-ID` from
+  `References`, else the `In-Reply-To` chain, else the mail's own, with its angle brackets) and makes
+  mail items like daybook's mail check will: `--campaign mail`, a first note `Mail-Thread sha256:<64 hex>`,
+  12 digits when an existing item's hash note names another hash, an older item without hash note
+  adopted (only `campaign=mail` set, guarded, plus the hash note), `<key>-2` after a dropped one, and
+  `journal` instead of `inbox` when the topic is unclear. `coordinator-start` section 7 gains **Mail
+  to-dos** and topic prompt v4 handles them in step 2: look, nominate only where the owner must answer or
+  decide, no draft or mail text unasked, close one the mail check reports „laut Mail-Prüfung erledigt“
+  when nothing else is open, move one of another topic. The `journal` skill gains **Mail unklar**
+  (section 3) and prompt journal v3 a step for it: show each unclear mail to-do once as „Mail unklar:
+  wohin?“ and record it (`work daily record`, note „Mail unklar“), move it on the owner's answer with the
+  usual answer note. The draft rule stays in `work-session` section 0 (referenced, not repeated);
+  `work-ledger` names the `mail` campaign. Running topic and [Journal] coordinations must recreate their
+  check job (topic v3 and journal v2 jobs are stale).
+
 - Mails an agent wrote (owner 2026-12-17): until a mail went out with a text the owner wrote or
   approved, a text or draft an agent wrote for it counts neither as done nor as "Entwurf liegt" (also
   one the owner asked for); the mail stays "unbeantwortet, mit Jochen von vorn durchgehen" (item `open`,

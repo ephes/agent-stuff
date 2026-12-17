@@ -104,7 +104,13 @@ Leave something out of the work app only after asking the owner. Unchanged:
    - a matter carries its subject: `auto-thg-quote`, `auto-stellplatz`;
    - mail: from the thread, never the subject line: `mail-` plus the first 8
      hex digits of the SHA-256 of the thread's first `Message-ID`
-     (`printf %s '<id@host>' | shasum -a 256 | cut -c1-8`);
+     (`printf %s '<id@host>' | shasum -a 256 | cut -c1-8`). The first
+     `Message-ID` is the first entry of the `References` header, else the
+     one reached through the `In-Reply-To` chain, else the mail's own; taken
+     as the header writes it, with its angle brackets. It also applies to a
+     thread the owner began. daybook's mail check (`mail.review.v1` on
+     atlas) computes the same key, so a session and daybook meet at the same
+     item; mail items carry two more marks (step 4, **Mail items**);
    - software: as before, a short slug of the change in its repository's
      terms.
    `work show <key>` answers whether it already exists.
@@ -117,7 +123,8 @@ Leave something out of the work app only after asking the owner. Unchanged:
 
    `--project` is the topic (a coordination slug from the private topic list
    `~/.config/agent-stuff/topics.md`, or `work coord list`; e.g. `podcast`,
-   `buero-haushalt`, `auto`; `inbox` when unclear) for a life item, the
+   `buero-haushalt`, `auto`; `inbox` when unclear, a mail item `journal`)
+   for a life item, the
    repository for a software item. Optional `--due-on YYYY-MM-DD
    --due-source "<where the deadline comes from>"` (a proposal until the
    owner confirms it on the item page) and `--wanted-on YYYY-MM-DD` (the
@@ -128,6 +135,32 @@ Leave something out of the work app only after asking the owner. Unchanged:
    - `exists <key> (...), unchanged`: read it (`work show <key>`, `work
      notes <key>`) and continue on it; with `merged into <target>` continue
      on the target.
+
+   **Mail items** (plan `mail-eingang-modell`, ops-meta
+   `reviews/mail-eingang-plan-20261217.md` 3.4), so that a session and
+   daybook's mail check make the same item:
+   - Create with `--campaign mail` as well. `--project` is the topic's
+     coordination; when it is unclear, `journal` (not `inbox`), with
+     `--owner journal`: [Journal] asks the owner where it belongs (`journal`
+     skill, section 3, **Mail unklar**).
+   - Right after `created`, the first note is the hash note, exactly this
+     line with the full SHA-256 (64 hex digits) of the first `Message-ID`:
+     `work note <key> "Mail-Thread sha256:<64 hex>"`
+     (`printf %s '<id@host>' | shasum -a 256 | cut -d' ' -f1`).
+   - `exists`: read its notes. A hash note naming the same hash: continue on
+     it. A hash note naming **another** hash (the 8 digits collide): the key
+     takes 12 digits (`mail-<12 hex>`), create or return that one. No hash
+     note (made before this rule, or by a session without it): it counts as
+     the same thread; add `--campaign mail` only when it has no campaign
+     (`work upsert <key> --campaign mail --expect-updated-at <updated_at>
+     --checked-at now`, nothing else changed) and add the hash note; project,
+     owner, texts and stage stay as they are (one in `inbox` the Stamm
+     sorts).
+   - `dropped` and the mail asks for something new: only the owner reopens
+     it; the new matter is `<key>-2` (`-3` ...), created the same way, with a
+     note on both naming the other.
+   - Drafts and an agent's mail text: section 0 (only on the owner's
+     explicit request; never done, never „Entwurf liegt“).
 5. **Name the session** after the item key (owner 2026-12-17) once the item
    this session works on is final, i.e. after the claim of section 2 (a
    `getrennt` answer there means the new item's key, `merged into <target>`

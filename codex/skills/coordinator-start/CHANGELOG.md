@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Mail to-dos (plan `mail-eingang-modell`, slice 4): section 7 gains **Mail to-dos** (campaign `mail`:
+  look at them, nominate only where the owner must answer or decide, no draft or mail text until the
+  owner asks, `work-session` section 0; close one daybook reports „laut Mail-Prüfung erledigt“ when no
+  later mail, nothing else open and no agent's text as the only reply; move one of another topic, unclear
+  to `journal`). Topic prompt v4 does this in step 2; the journal prompt (`journal` skill) becomes
+  journal v3 with a step „Mail unklar“. Replace stored v3 topic and v2 journal jobs.
+
 - Happy (owner 2026-12-17): section 2 says a Happy coordination runs as a task (or bot), never as a
   thread („Only a bot, a task, or another subtask can create a subtask“); one started in a thread tells
   the owner at once and proposes the move; the owner creates it with „neuer Task“ and names it then. The

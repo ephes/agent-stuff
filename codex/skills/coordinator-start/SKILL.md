@@ -308,7 +308,8 @@ steps; the Stamm adds quota per pool.
 - **[Journal]** (`journal` skill, section 4) brings the owner **0 to 5 points
   a day** in the owner's first conversation of the day, again the same day
   only for a new `dringend` line, and records exactly what it showed with
-  `work daily record` (note „Tagesauswahl …“ or „Dringend …“).
+  `work daily record` (note „Tagesauswahl …“ or „Dringend …“; an unclear
+  mail to-do it asks about, „Mail unklar …“, `journal` skill section 3).
 - The owner's answers given in [Journal] arrive as notes „Antwort von Jochen
   (Journal, <date>) auf „<question>“: …“ on the item (other notes from
   [Journal] start „Jochen im Journal“ and answer nothing). At every check each
@@ -322,6 +323,40 @@ steps; the Stamm adds quota per pool.
 - Urgent with no open session should reach the owner by Telegram (owner
   16.12.); that route is not built: until it is, the point waits for
   [Journal]'s next check or conversation.
+
+### Mail to-dos (campaign `mail`)
+
+daybook's mail check on atlas (and an interactive session, `work-session`
+section 1, **Mail items**) puts each open mail thread as a to-do `mail-<8
+hex>` with `--campaign mail` into the project of the coordination it belongs
+to, owner the same key; unclear ones go to `journal`, where [Journal] asks the
+owner (plan `mail-eingang-modell`, ops-meta
+`reviews/mail-eingang-plan-20261217.md` 3.6). A topic coordination finds them
+in its periodic check with its other items (`work items --project <topic>
+--campaign mail --stage open,active,blocked`) and:
+
+- **looks at each** new or changed one (`work show`, `work notes`: the
+  summary, the next step, a deadline proposal, the notes of later mails) and
+  nominates a `Für Jochen:` line (section 4) only where an answer, a
+  deadline or a decision of the owner's is due; the rest waits on the item;
+- **writes no draft and no mail text** until the owner asks for one in that
+  matter, and sends nothing (`work-session` section 0: an agent's text is
+  not an answer). A draft or reading the mail itself needs the interactive
+  mail session on atlas, where Mail.app runs; the coordination starts it only
+  on the owner's word;
+- **closes one the mail check reports as done**: its next action, or the
+  newest note from daybook, says „laut Mail-Prüfung erledigt“, no later
+  note reports a new mail or action, nothing else on the item is open, and
+  nothing on it shows that the only reply is an agent's text or draft. Then
+  `work note <slug> "Ergebnis: laut Mail-Prüfung erledigt (<date>)"` and
+  `work upsert <slug> --stage done --expect-updated-at <updated_at>
+  --checked-at now` (fenced, like every write). daybook only reports it and
+  never closes a mail to-do itself;
+- **moves one that belongs elsewhere**: `work upsert <slug> --project <other
+  topic> --owner <other topic> --expect-updated-at <updated_at> --checked-at
+  now` and a note why; unclear: `--project journal --owner journal`. A
+  coordination that gets a new key or is split moves its open mail to-dos to
+  the new key the same way, once.
 
 ## 8. Schedule exactly one recurring check
 
@@ -528,7 +563,7 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 ## Periodic check prompt (topic)
 
 ```text
-Periodic coordinator check (coordinator-start) topic v3 (<topic>).
+Periodic coordinator check (coordinator-start) topic v4 (<topic>).
 Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show <topic> --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only: no write of any step, report in chat only.
@@ -549,7 +584,13 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
 2. Items of <topic>: work items --project <topic> and --project <each project> (open stages): new ideas and to-dos
    handed to the coordinator, items whose session went stale with work left (work-session), deadlines and wished
    dates within 7 days, blocked items. Act within the mandate; questions only the owner can decide become
-   decisions on the item.
+   decisions on the item. Mail to-dos (work items --project <topic> --campaign mail --stage open,active,blocked;
+   coordinator-start section 7, Mail to-dos): look at new or changed ones and nominate a "Für Jochen:" line only
+   where the owner must answer or decide; no draft and no mail text until the owner asks, never send (work-session
+   section 0); one whose next action or newest daybook note says „laut Mail-Prüfung erledigt“, with no later new
+   mail and nothing else open and no agent's text as the only reply: note "Ergebnis: laut Mail-Prüfung erledigt
+   (<date>)", then work upsert <slug> --stage done --expect-updated-at <updated_at> --checked-at now; one of
+   another topic: move it (--project and --owner <that topic>, unclear: journal) with a note.
 3. Runs of <topic>'s items (only those; clerk runs are the Stamm's): work run list --active and --unacknowledged;
    act and ack as multi-agent-coordination says; before every ack bring the run's item to the state you checked
    (read it first with work show <slug> --json and weigh the run's evidence against that snapshot, an owner or clerk
