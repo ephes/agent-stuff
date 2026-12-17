@@ -519,7 +519,8 @@ add-on) and:
   pass-through, never the place of a result: workspace-gc empties it of files
   older than 14 days. Private content (amounts, personal or client details)
   stays in the work app; the repository entry carries a sanitized summary and
-  the item key (see **What may be written where** below).
+  a reference to the item (its key, or a neutral description when the key
+  itself names something private; see **What may be written where** below).
 - **Versions**: in repos with version chains, feature branches never bump the
   version or add a version header; entries go under "Unreleased", and the
   merge agent assigns the version above origin's latest.

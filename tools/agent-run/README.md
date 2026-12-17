@@ -475,7 +475,8 @@ Numbered rounds retain `impl-r250-<repo>`. Named rounds include the scout name, 
 stable digest of both, with room in the 150-character limit for the clerk. Repeating a plan
 skips existing names even after completion. The planner also skips `coordination/skip.txt`, the
 site's private repos in `AGENT_RUN_SKIP_REPOS` (comma list; environment or
-`~/.config/agent-stuff/site.env`) and repos with an open implement run or handoff. Native repos (fitness20, podcast, djdesk, plus
+`~/.config/agent-stuff/site.env`; a site file that exists but cannot be read stops the planner)
+and repos with an open implement run or handoff. Native repos (fitness20, podcast, djdesk, plus
 the names or globs in `AGENT_RUN_STUDIO_ONLY` from the environment or the private site file
 `~/.config/agent-stuff/site.env`) get `host_requirement=studio`.
 

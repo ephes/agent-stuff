@@ -54,20 +54,25 @@ def expired(today=None):
 
 def site_value(name):
     """``name`` from the environment, else from the private site file ``~/.config/agent-stuff/site.env``
-    (chezmoi, ``KEY=VALUE`` lines; ``AGENT_STUFF_SITE_ENV`` names another file), else empty."""
+    (chezmoi, ``KEY=VALUE`` lines, the last assignment wins; ``AGENT_STUFF_SITE_ENV`` names another
+    file), else empty. A missing file means no site values; a file that exists but cannot be read
+    raises ``RuntimeError``, so the planner never drops a private skip or studio-only entry silently."""
     if name in os.environ:
         return os.environ[name]
     path = os.environ.get("AGENT_STUFF_SITE_ENV") or os.path.expanduser("~/.config/agent-stuff/site.env")
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
         return ""
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"site file {path} unreadable: {exc.__class__.__name__}") from None
+    value = ""
     for line in lines:
-        key, sep, value = line.strip().partition("=")
+        key, sep, rest = line.strip().partition("=")
         if sep and key.strip() == name:
-            return value.strip().strip("'\"")
-    return ""
+            value = rest.strip().strip("'\"")
+    return value
 
 
 def site_list(name):

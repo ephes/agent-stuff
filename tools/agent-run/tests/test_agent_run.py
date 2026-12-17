@@ -2153,6 +2153,12 @@ class ScheduleTests(Base):
             env["AGENT_STUFF_SITE_ENV"] = str(site)
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertTrue(schedule.studio_only("client"))
+                site.write_text("AGENT_RUN_STUDIO_ONLY=other\nAGENT_RUN_STUDIO_ONLY=client*\n")
+                self.assertTrue(schedule.studio_only("client"))  # the last assignment wins
+                self.assertFalse(schedule.studio_only("other"))
+                site.write_bytes(b"AGENT_RUN_SKIP_REPOS=\xff\n")
+                with self.assertRaises(RuntimeError):
+                    rules.skip_list()  # unreadable: never an empty skip list
                 site.unlink()
                 self.assertFalse(schedule.studio_only("client"))
         # private skip repos (AGENT_RUN_SKIP_REPOS) join coordination/skip.txt
