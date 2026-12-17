@@ -256,12 +256,18 @@ class TestRoundGate(unittest.TestCase):
         self.assertIsNotNone(self.check(rounds + rounds[:1], reason))
 
     def test_coverage_retry_requires_a_scoped_previous_round(self):
-        rounds = [round_record([])] * 2
+        rounds = [round_record([item("Critical")]), round_record([])]
         reason = "coverage retry: repair was truncated"
         self.assertIsNotNone(self.check(rounds, reason))
         rounds[-1] = dict(rounds[-1], scoped=True)
         self.assertIsNone(self.check(rounds, reason))
         self.assertIsNotNone(self.check(rounds, "coverage retry: "))
+        self.assertIsNotNone(self.check([round_record([item()]), rounds[-1]], reason))
+        rejected = [{"round": 1, "verdicts": [{"finding": 1, "verdict": "rejected"}]}]
+        self.assertIsNotNone(self.check(rounds, reason, rejected))
+        retry = dict(rounds[-1], continue_after=reason)
+        self.assertIsNone(self.check(rounds + [retry], reason))
+        self.assertIsNotNone(self.check(rounds + [dict(retry, scoped=False)], reason))
 
     def test_a_reason_must_name_an_eligible_finding_of_the_previous_round(self):
         earlier = [round_record([item(path="a.py")])] * 2

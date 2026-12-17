@@ -207,6 +207,7 @@ class TestPiCmd(unittest.TestCase):
         self.assertIn("throwaway copy of the repository", instruction)
         self.assertIn("do not start other agents", instruction)
         self.assertIn("normal-use trigger", instruction)
+        self.assertIn("Use only the severities Critical, Warning, or Suggestion", instruction)
 
     def test_high_thinking_only_when_asked_for(self):
         from pi_review_loop import cli

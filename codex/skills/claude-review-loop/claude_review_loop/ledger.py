@@ -365,11 +365,29 @@ def eligible_findings(rounds, verdict_records=()):
     return eligible
 
 
+def _missed_critical_repair(rounds, verdict_records):
+    """Find the Critical behind the latest scoped round or its scoped retries."""
+    scoped_index = len(rounds) - 1
+    if scoped_index < 1 or rounds[scoped_index].get("scoped") is not True:
+        return False
+    while scoped_index > 1:
+        reason = rounds[scoped_index].get("continue_after")
+        previous = rounds[scoped_index - 1]
+        if (not isinstance(reason, str) or not reason.casefold().startswith("coverage retry:")
+                or previous.get("scoped") is not True):
+            break
+        scoped_index -= 1
+    verdicts = _latest_verdicts(verdict_records, scoped_index)
+    findings = rounds[scoped_index - 1].get("findings") or []
+    return any(f.get("severity") == "Critical" and verdicts.get(n) != "rejected"
+               for n, f in enumerate(findings, 1))
+
+
 def reason_problem(rounds, continue_after, verdict_records=()):
     """None when `continue_after` meets the rule, else what is wrong with it.
 
-    The ledger verifies severity and the author's judgement. Descriptions of
-    a new repair or a scope gap still depend on the author.
+    The ledger verifies severity, verdicts and whether a previous round was
+    scoped. The author describes the new repair or actual coverage gap.
     """
     folded = continue_after.casefold()
     if folded.startswith(PROCEDURAL_REASONS):
@@ -378,8 +396,10 @@ def reason_problem(rounds, continue_after, verdict_records=()):
     if detail.strip() and rounds:
         if reason_kind == "new repair" and len(rounds) == ROUND_GATE_LIMIT:
             return None
-        if reason_kind == "coverage retry" and rounds[-1].get("scoped") is True:
-            return None
+        if reason_kind == "coverage retry":
+            if _missed_critical_repair(rounds, verdict_records):
+                return None
+            return "a coverage retry needs a scoped review of a prior Critical repair"
     findings = rounds[-1].get("findings") or [] if rounds else []
     named = named_findings(continue_after, findings)
     eligible = eligible_findings(rounds, verdict_records)

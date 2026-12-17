@@ -47,7 +47,7 @@ Otherwise:
 REVIEW: ISSUES
 1. [Critical] path/to/file: what is wrong and why
 2. [Warning] path/to/file: ...
-The reviewer harness \
+Use only the severities Critical, Warning, or Suggestion. The reviewer harness \
 parses the final line matching '^REVIEW: (CLEAN|ISSUES)$' as the verdict, so it \
 must appear verbatim and last."""
 

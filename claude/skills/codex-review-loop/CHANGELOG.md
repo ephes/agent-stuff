@@ -5,6 +5,8 @@
 - Findings must state a concrete normal-use trigger to qualify as Critical or
   Warning. Round 3 now requires a recorded accepted Critical or Warning from
   round 2, or a reason describing new behaviour introduced by a repair.
+  A coverage retry requires a scoped round with a prior Critical that was
+  not rejected.
 
 - Source record (ops-meta `reviews/tagesreview-20261215.md`, Offen 2): the developer
   instructions end with one line `Review source checkout (session record only; outside your

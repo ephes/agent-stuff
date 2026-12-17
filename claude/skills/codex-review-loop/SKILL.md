@@ -269,6 +269,8 @@ and no gate.
   50 or an unambiguous 12-character fingerprint.
 - For a scoped round that missed a Critical repair, use
   `--continue-after "coverage retry: <gap>"` with the same input baseline.
+  The ledger must show a Critical that was eligible for repair before the
+  scoped review or its retries.
   Required re-reviews take `--continue-after "rebase delta"`, `"red gate repair"`
   or, for a changed B-class plan, `"pre-action check"`. The ledger records the
   reason as `continue_after`. The Codex relay accepts `--continue-after` and

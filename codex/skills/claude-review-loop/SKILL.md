@@ -41,10 +41,11 @@ caller's job.
 
 1. Put the change in the working tree (staged, unstaged, untracked). An empty
    change is refused rather than reported clean. You do not paste code.
-2. Use a foreground shell that can wait for the full review. In Claude Code,
-   start Bash with `run_in_background` and a timeout of at least 3600000 ms,
-   then wait for its completion notification. Independent reviews may run
-   concurrently with separate run directories.
+2. In Claude Code, start Bash with `run_in_background` and a timeout of at
+   least 3600000 ms. The foreground limit is ten minutes. Wait for the
+   completion notification without polling. From a terminal, run the harness
+   in the foreground. Independent reviews may run concurrently with separate
+   run directories.
 
    ```bash
    slice_id="${SLICE_ID:-$(basename "$(dirname "$PWD")")-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"  # stable per slice

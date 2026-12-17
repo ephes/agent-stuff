@@ -29,6 +29,8 @@ harnesses with their own changelog record their changes there.
   reason for declining edge cases and run affected checks before round 1. Codex
   and Pi now require a reason and a recorded acceptance for a finding-driven
   third round. A substantial new repair can also qualify.
+  The Claude review skill now tells Claude Code callers to use background Bash
+  with a completion notification to avoid the ten-minute foreground limit.
 
 - [Journal], the owner's fixed daily session (owner 2026-12-17): new Claude skill `journal`, started with
   `coordinator-start journal` in Claude Desktop (Happy as the fallback) in the private repo `ephes/journal`.
