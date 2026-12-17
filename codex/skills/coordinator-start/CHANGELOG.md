@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Happy (owner 2026-12-17): section 2 says a Happy coordination runs as a task (or bot), never as a
+  thread („Only a bot, a task, or another subtask can create a subtask“); one started in a thread tells
+  the owner at once and proposes the move; the owner creates it with „neuer Task“ and names it then. The
+  session id in Happy is the agent id from `agent_me`; no tool renames a Happy session. Section 8 gains
+  the Happy way of the recurring check (for every prompt, journal included): a chain of
+  `schedule_message` to itself on the same schedule, the pending link recorded as `next <slot> by <agent
+  id>` in the fenced `coord-<topic>` heartbeat note before the message is planned, so a restart or a
+  duplicate chain plans nothing while an own link is pending; a proposed session tracks its link in its
+  conversation (own links: its own coordinator-check calls only); a stale firing does only chain
+  maintenance (no `coordinator` heartbeat, no pacing); a failed heartbeat is retried once, then the chain
+  goes on without it; the limits (no listing, owner-cancelled
+  chains end silently) are stated. A session started in a thread registers nothing and waits for the
+  task. Stamm prompt v9 and topic prompt v3: item to the checked stage, commit and
+  next action before every ack (read first, guarded by that snapshot's `--expect-updated-at`, ack only
+  after it succeeded); `work
+  items --runs-ended` every check (stage the evidence shows, or moving again, or blocked with the
+  verified blocker; note „Abgleich“; one acceptance request for the owner's checks); pool `claude-katharina` disabled by the owner, pacing for
+  it ignored; Happy chain and „plan no next check“ instead of CronDelete. The journal prompt (`journal`
+  skill) becomes journal v2 with the same Happy line. Step 0 of the Stamm prompt
+  pointed at a step 8 that does not exist; it names step 7 now. Replace stored v8 Stamm, v2 topic and
+  v1 journal jobs.
+
 - [Journal] (owner 2026-12-17): `coordinator-start journal` starts the owner's daily session with the
   `journal` skill (its own check prompt journal v1, `27,57 * * * *`). The daily 0-5 points move from the
   Stamm to [Journal]: Stamm prompt v8 drops the daily selection step and, like the new topic prompt v2,

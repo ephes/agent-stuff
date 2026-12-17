@@ -82,7 +82,10 @@ has the procedure and the topic list.
 - **One lead per topic**, in Claude Desktop or Happy as the owner chooses per
   topic, always on studio as `jochen`; the other client is the fallback
   route, not a standby. Its sign of life is the heartbeat `coord-<topic>`
-  with place (client, host, user, folder), checked by `coord-watchdog`.
+  with place (client, host, user, folder), checked by `coord-watchdog`. In
+  Happy a coordination runs as a task (or bot), never as a thread, and its
+  recurring check is a chain of `schedule_message` to itself
+  (`coordinator-start`, sections 2 and 8).
 - **Takeover only with the owner's confirmation**: a session proposes
   (`work coord propose`), the owner confirms on the coordination page, the
   version rises and the old session's fenced writes get 412. A stale lead is
@@ -133,6 +136,17 @@ has the procedure and the topic list.
   items. Scouts never widen the owner's mandate.
 - **Implementation workers never write to the work app**; they report, and the
   coordinator or clerk verifies before recording.
+- **Say it when you switch ways** (owner 2026-12-17): when a requested way
+  fails (a tool, a command, a procedure) and an agent takes another, it tells
+  the owner (a coordinator, an interactive session) or its coordinator (a
+  worker) right away, before or as it switches: what failed and what it does
+  instead. A worker uses a live channel to its coordinator where it has one
+  (chat, herdr pane, SendMessage) and, where it has none during the run, the
+  first lines of its report; `agent-run problem` is additional logging for
+  harness failures (it reaches the coordinator only with the finished
+  report), never the notice itself. Never replace a requested way silently, also not with
+  an equivalent one. A coordinator passes such a switch on to the owner when it
+  changes what the owner asked for.
 - **Spawning**: Claude Code Agent tool (resume with SendMessage), Codex
   collaboration agents or herdr panes (`herdr agent prompt`), Pi herdr panes.
   Spawn workers directly (a lead agent that spawns sub-agents hands back early
@@ -304,7 +318,9 @@ Owner decision 2026-11-16: the owner steers in the coordinator chat.
 
 Pools: Claude main (`claude`), the second Claude account (`claude-katharina`,
 a pool of its own again since 2026-12-09, **Two Claude accounts** below) and
-Codex. Read fresh usage first.
+Codex. Read fresh usage first. The owner disabled `claude-katharina` in the
+work app on 2026-12-17: while it stays disabled, start nothing on it and
+ignore its "pool behind" pacing lines.
 
 1. **Choosing the pool for a worker or review** (owner 2026-11-04). Keep only
    pools allowed for the task (account, model, review rules).

@@ -22,6 +22,14 @@ sections 1 and 5 for the to-dos and "done myself" entries of its
 conversations, without claiming the to-dos: the coordination of their topic
 works on them (`journal` skill, section 3).
 
+**Say it when you switch ways** (owner 2026-12-17). When a way you were asked
+to use fails (a tool, a command, a procedure) and you take another one, tell
+the owner at once, in the same reply: what failed (the error in one line) and
+what you do instead. Never replace a requested way silently, also not with an
+equivalent one. A worker tells its coordinator the same way as soon as it
+can (`multi-agent-coordination`, **Roles**), in its report only where it has
+no channel during the run.
+
 ## 0. When an item exists
 
 The rule (proposal section 4):
@@ -62,7 +70,8 @@ Leave something out of the work app only after asking the owner. Unchanged:
 1. **This session.** Note once and reuse for the whole session:
    - client: `claude` (Claude Desktop and Claude Code), `happy` (a Happy
      session, also when it runs Claude Code inside), `codex`, `pi`;
-   - session id: `$CLAUDE_CODE_SESSION_ID` (Claude Code, also inside Happy),
+   - session id: `$CLAUDE_CODE_SESSION_ID` (Claude Code); in Happy, where it
+     is empty, the Happy agent id (`agt_…`) from `agent_me`;
      `$CODEX_THREAD_ID` (Codex), otherwise make one once
      (`<client>-<host>-$(date +%Y%m%d%H%M)-<4 random hex>`) and keep it;
    - host `hostname -s`, user `id -un` (`jochen` or `vibe`);
@@ -111,9 +120,11 @@ Leave something out of the work app only after asking the owner. Unchanged:
    - Claude Desktop: load the tool with ToolSearch
      `select:mcp__ccd_session_mgmt__set_session_title` and call it with the
      key.
-   - Happy, Codex, Pi: a title or rename tool the client offers (in Claude
-     Code inside Happy: ToolSearch for "session title"); Pi takes a name only
-     at its start (`pi --name <key>`).
+   - Happy: no tool renames a session (owner 2026-12-17); the name is given
+     when a task is created (`create_task`) or the owner sets it by hand, so
+     use the fallback below.
+   - Codex, Pi: a title or rename tool the client offers; Pi takes a name
+     only at its start (`pi --name <key>`).
    - No way to set it (no such tool, or the call fails): the first status
      message starts with the key („buchhaltung-steuer-2026-11: …"), so the
      owner can rename the session by hand.

@@ -95,10 +95,29 @@ references them as binding instead of copying them.
 ## 2. Place of this session
 
 Note once: topic, client (`claude` for Claude Desktop, `happy` for Happy),
-session id (`$CLAUDE_CODE_SESSION_ID`, also inside Happy), host (`hostname
--s`), user (`id -un`), folder (the working directory), and the session's link
-if you know one. Not on studio, or not as `jochen`: say so to the owner and
-do not register, propose or heartbeat until the owner confirms this place.
+session id, host (`hostname -s`), user (`id -un`), folder (the working
+directory), and the session's link if you know one. The session id is
+`$CLAUDE_CODE_SESSION_ID`; where it is empty (Happy, owner 2026-12-17), it is
+the Happy agent id (`agt_…`) that `agent_me` returns. Use that id everywhere
+this skill says `<session id>` (register, proposal, heartbeat, fence line).
+Not on studio, or not as `jochen`: say so to the owner and do not register,
+propose or heartbeat until the owner confirms this place.
+
+**Happy: a task, never a thread** (owner 2026-12-17). A coordination in Happy
+runs as a Happy **task** (or a bot), never as an ordinary thread ("New
+thread"): Happy creates sub-sessions (`create_subtask`) only from tasks,
+bots and subtasks, and in a thread it fails with "Only a bot, a task, or
+another subtask can create a subtask". A coordination started in a thread
+tells the owner so at once, in its first message, and proposes the move:
+„Diese Koordination läuft in einem Thread; Unter-Sitzungen gehen hier nicht.
+Bitte lege sie als neuen Task an (Name gleich beim Anlegen: [<Topic>]) und sag
+dort `coordinator-start <topic>`.“ A session in a thread then stops the
+start there: it does not register, propose, send a heartbeat or plan a chain,
+reports at most a read-only status (`work coord show <topic>`, the open
+items) and waits for the task. How the owner starts one: in Happy „neuer Task“, the name (`[Podcast]`)
+given right when creating it, then `coordinator-start <topic>` as the first
+message. A coordination that opens a task itself (`create_task`) passes the
+name there.
 
 **Name the session** right at the start (owner 2026-12-17): the topic's
 session name in square brackets, short, without "Koordination" in front:
@@ -112,9 +131,12 @@ dash-separated part capitalized and spelled-out umlauts restored
 - Claude Desktop: load the tool with ToolSearch
   `select:mcp__ccd_session_mgmt__set_session_title` and call it with the
   name.
-- Happy, Codex, Pi: a title or rename tool the client offers (in Claude Code
-  inside Happy: ToolSearch for "session title"); Pi takes a name only at its
-  start (`pi --name "[Podcast]"`).
+- Happy: no tool renames a session (owner 2026-12-17). The name is given
+  when the task is created (by the owner, or in `create_task`), or the owner
+  sets it by hand. A session without the right name says so in its first
+  status message, which starts with the name, and asks the owner to set it.
+- Codex, Pi: a title or rename tool the client offers; Pi takes a name only
+  at its start (`pi --name "[Podcast]"`).
 - No way to set it (no such tool, or the call fails): the first status
   message in chat starts with the name („[Podcast] Koordination läuft …"),
   so the owner can rename the session by hand.
@@ -125,6 +147,7 @@ The coordinator keeps this name while it works on single items itself
 ## 3. Register: read, then register, continue or propose
 
 `work coord show <topic> --json` (exit 1 with HTTP 404: not registered).
+`<id>` below is the session id of section 2 (in Happy the agent id).
 
 - **Not registered** and the owner started this session for the topic:
   look at `work heartbeats` first. A fresh `coord-<topic>` heartbeat (under 2
@@ -243,8 +266,9 @@ coord-watchdog reports it):
 work heartbeat coord-<topic> --version N --session <id> --note "<client> <host> <user> <folder>"
 ```
 
-Unversioned (`work heartbeat coord-<topic> --note "<client> <host> <user>
-<folder>"`) only while `work coord show <topic>` answered 404 (not
+In Happy the note ends with the chain's pending check, `next <slot> by
+<agent id>` (section 8, Happy). Unversioned (`work heartbeat coord-<topic> --note
+"<client> <host> <user> <folder>"`) only while `work coord show <topic>` answered 404 (not
 registered); a failed read is no reason to drop the version: keep sending the
 pinned one and treat only an explicit `coordination_replaced` as replaced.
 The Stamm sends `work heartbeat coordinator --note "periodic check"` as
@@ -301,7 +325,9 @@ steps; the Stamm adds quota per pool.
 
 ## 8. Schedule exactly one recurring check
 
-Claude Code (Claude Desktop or Happy): start with `CronList` on every load,
+### Claude Desktop (Claude Code with CronCreate)
+
+Start with `CronList` on every load,
 including when resuming a session. This skill's jobs are those whose prompt
 starts with `Periodic coordinator check (coordinator-start)`, including the old
 unversioned prompt. The current prompt is the Stamm prompt below for the Stamm,
@@ -320,8 +346,83 @@ current prompt's first two lines (version, topic, session, fence) is stale.
   placeholders filled in. This also recreates an expired job, and a job whose
   fence changed (a confirmed handover to this session).
 
-A client without recurring jobs (Codex) runs the check at each owner turn
-and tells the owner that the sign of life goes stale between turns.
+### Happy (a chain of scheduled messages)
+
+Happy has no `CronCreate`/`CronList` (owner 2026-12-17). The recurring check
+is a chain of `schedule_message` calls to this session itself (`agent_id` =
+the agent id of section 2): every check plans the next one, with the same
+prompt verbatim (the current prompt as above, placeholders filled in) and
+`at` the next slot of the same schedule (`7,37 * * * *` for the Stamm, `27,57`
+for `journal`, `17,47` for other topics; the slot after this check's own, at
+least 5 minutes ahead). The slot is known before the call, so it can be
+recorded first. The prompt's first two lines decide what is current, as
+above. Every prompt of this skill (the journal prompt included) names this
+in its step 0, so a firing after a compaction still finds it.
+
+Happy offers no tool to list or cancel pending scheduled messages (only the
+owner can cancel one by hand in the app), so a session cannot see its chain.
+The work app keeps the trace instead: in Happy the `coord-<topic>` heartbeat
+note ends with the chain's pending link, `next <slot> by <agent id>` (slot in
+UTC, ISO 8601). Only a marker naming this session's own agent id counts for
+it; one naming another agent (an earlier lead in another task) is ignored.
+The other trace is this conversation: an **own link** is a successful
+`schedule_message` result visible here whose target is this agent and whose
+message starts with `Periodic coordinator check (coordinator-start)`; other
+scheduled messages (reminders) never count. A link is **pending** when the
+own marker or an own link names a slot more than 2 minutes in the future.
+
+**Lead** (the register names this session; also a topic not registered yet,
+whose heartbeat goes without version, section 5): at the heartbeat step of
+every check, and at every (re)start:
+
+1. Read this coordination's last `coord-<topic>` heartbeat note (`work
+   heartbeats`).
+2. A link is pending (own marker or own link, above): send the fenced
+   heartbeat with that slot as marker and plan nothing. A second chain (a double start, a firing after a restart) dies
+   out this way at its next firing.
+3. Otherwise (nothing pending; the marker's slot is due now or past, i.e.
+   this very firing): compute the next slot, send the fenced heartbeat with `next
+   <slot> by <agent id>`, and only after it succeeded call `schedule_message`
+   with `at` = that slot. A 412 at the heartbeat plans nothing: the chain ends
+   (the prompt's „CronDelete this job“). Any other failure (network, 5xx):
+   retry it once (a 412 on the retry also ends the chain); still failing,
+   plan the next check anyway so the chain does not break, and say in chat
+   that the heartbeat and its marker are missing (the own link in this
+   conversation stands in for the marker; the next firing records it). A
+   handover between the heartbeat and the call leaves one more firing, which
+   gets 412 at its step 0 and ends.
+   The call failed: say so in chat; the marker then points at a slot that
+   never fires (see the owner-turn rule below).
+
+**Proposed** (waiting for the owner's confirmation; no heartbeat allowed):
+no own marker exists, only own links. At the start and at every firing
+(after its read-only check), look first: a pending own link means plan
+nothing; otherwise plan exactly the next one. Once the register names this
+session as lead, plan the chain anew with the new fence (the old proposed
+link, whose second line differs, then fires once and ends as below).
+
+**Stale firing**: a message whose first two lines are not the current
+prompt's does only chain maintenance and ends: the fenced `coord-<topic>`
+heartbeat with this session's pinned version and the planning as above (a
+proposed session: the planning only). Nothing else of step 0: no
+`coordinator` heartbeat, no pacing starts. It never sends its own old
+fence.
+
+Limits, said plainly: a chain the owner cancelled by hand, or one whose
+message was lost, ends silently; the heartbeat then goes stale and
+coord-watchdog reports `coord-stale` after 2 hours. So each owner turn also
+looks at the latest slot of the own marker and the own links: more than 10
+minutes past and nothing pending, run the check and start a new chain. A proposed session whose conversation was
+compacted cannot see its pending link: it plans one and says so in chat; a
+chain doubled that way fires twice per slot until the owner confirms (then
+the lead's marker merges them). Where a prompt says „CronDelete this
+job“, in Happy plan no next check and send no further marker; the chain ends.
+
+### Clients without schedules
+
+A client without recurring jobs or scheduled messages (Codex) runs the check
+at each owner turn and tells the owner that the sign of life goes stale
+between turns.
 
 Increment the version in the first line whenever a prompt changes, so a
 resumed session replaces stale instructions. Run the same check whenever you
@@ -330,21 +431,25 @@ handle worker results; scheduled checks fire between turns.
 ## Periodic check prompt (Stamm, work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v8 (work app, Stamm stamm).
+Periodic coordinator check (coordinator-start) v9 (work app, Stamm stamm).
 Fence: stamm@<version> session <session id> (<client> <host> <user> <folder>); "unregistered" before registration.
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
 0. Fence first. Proposed (waiting for the owner): work coord show stamm --json; once lead.session is this
    session, recreate this job with its version (coordinator-start section 8); until then read only: no heartbeat,
-   no write, no dispatch, and step 8 reports in chat only (nothing recorded in the work app). Lead: work heartbeat coord-stamm --version <version> --session
+   no write, no dispatch, and step 7 reports in chat only (nothing recorded in the work app). Lead: work heartbeat coord-stamm --version <version> --session
    <session id> --note "<client> <host> <user> <folder>" (unregistered, i.e. work coord show stamm said 404:
-   --note only; a failed read keeps the version). Exit 1 with coordination_replaced (HTTP 412): the owner handed
-   the Stamm to another session; send nothing more, CronDelete this job and say so in chat. Only after that
+   --note only; a failed read keeps the version). Happy: no CronCreate; this job is a chain of schedule_message to
+   this session: the note ends with " next <slot> by <agent id>", the heartbeat goes first, the next check is
+   planned only when no own link is pending and only after the heartbeat succeeded (a non-412 failure: retry once,
+   then plan anyway and say so; a 412 on either try ends the chain) (coordinator-start section 8, Happy). Exit 1 with coordination_replaced (HTTP 412): the owner handed
+   the Stamm to another session; send nothing more, CronDelete this job (Happy: plan no next check) and say so in chat. Only after that
    heartbeat succeeded: work heartbeat coordinator --note "periodic check" (coord-watchdog reports it after 45
    minutes without one; never send it without running this check). It also prints "pacing: <pool>: pool behind,
    N slots free" for each pool where too little work runs: start up to N more workers on that pool from the
    mandate's next work this check (work usage pacing for the details; work usage recommend still admits each
-   launch). Every write of this check carries --coordination stamm@<version>; agent-run does not send it, so
+   launch). Pool claude-katharina is disabled by the owner (work app, since 2026-12-17): while it stays disabled,
+   ignore its pacing lines and start nothing on it. Every write of this check carries --coordination stamm@<version>; agent-run does not send it, so
    run agent-run only after this step succeeded.
 1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas. Otherwise read
    ~/.local/state/usage-collect/latest.txt on the host ("stale" = /usage printed no windows, e.g. HTTP 429, and the
@@ -374,8 +479,13 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    it (a worker's result into the ledger; a failed or unknown run: read the report/log tail, then work run restart
    <name>; a clerk blocked by a temporary blocker (unavailable reviewer or tool, a gate it could not fix) is
    restarted once the blocker clears, never left lying; review rounds are never a reason to stop; only a finally
-   unmergeable handoff is released), then work run ack <name> --attempt <attempt_id> (a restart is a new attempt
-   with its own ack). One handler per run, also for step 5 (handoffs, scout rounds): clerk runs (merge-*) are always the
+   unmergeable handoff is released). Before every ack bring the run's item to the state you checked: read it first
+   (work show <slug> --json), weigh the run's evidence against the stage, commit and next action in that snapshot
+   (an owner or clerk entry newer than the run wins unless the evidence disproves it), then work upsert <slug>
+   --stage <what the evidence shows> --commit <sha, when there is one> --next-action "<next step>" [--blocked-reason
+   "<blocker>" for blocked] --expect-updated-at <updated_at of that snapshot> --checked-at now (a 409: read again
+   and decide anew). Ack only after that update succeeded: work run ack <name> --attempt <attempt_id> (a restart is a new
+   attempt with its own ack). One handler per run, also for step 5 (handoffs, scout rounds): clerk runs (merge-*) are always the
    Stamm's, whatever their item; any other run whose item belongs to another topic with a registered lead (project <topic> or one of its projects) is that coordinator's, fresh or stale; leave
    it, and for a stale lead offer the takeover (step 6). Runs of stamm items and of items without a registered
    lead (agenten included while it has none) are the Stamm's. Watchdog: new notes on work item coord-watchdog and ~/.local/state/coord-watchdog/latest.json
@@ -383,6 +493,16 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    work show repos-sync-atlas (hourly repos-autosync on each host; after 6 idle hours it starts its own agent for
    every leftover, matters included); relay open questions on them to the owner in chat with context; dispatch
    nothing for them unless an item stays blocked for a day without an agent.
+   Every check: work items --runs-ended (items still at implementing..pushed although all their runs ended hours
+   ago). It must stay empty for the Stamm's items (those whose runs are the Stamm's by the rule above). Check each
+   such row (work run show of its last runs, the remote: is the commit on the default branch, deployed?) and
+   resolve it: the stage the evidence shows, by the guarded upsert above; a row whose stage is right but which
+   nothing moves (a handoff no clerk takes, a commit only on another branch) gets moving (restart or create its
+   clerk, release a dead handoff) or goes to blocked with the verified blocker (--blocked-reason); never a stage the
+   evidence does not show. Note each: work note <slug> "Abgleich (stamm, <date>): <what was found, evidence>". A
+   row that is blocked with a fresh Abgleich note needs no new note. What only the owner can check goes
+   into one acceptance request per check: work ask <first slug> "<what to check>" --kind acceptance --also <the
+   other slugs>. Rows of another lead's items: leave them to that coordinator.
 5. Merging runs by itself: agent-run schedule (LaunchAgent, acts only on the host of flag scheduler_host, every
    minute) creates a clerk run merge-<job> for every implement run whose handoff is stored and starts queued clerk
    and implement runs; the work app decides limits (6 implement, 4 clerks, one integration per repo) and quota in
@@ -408,13 +528,17 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 ## Periodic check prompt (topic)
 
 ```text
-Periodic coordinator check (coordinator-start) topic v2 (<topic>).
+Periodic coordinator check (coordinator-start) topic v3 (<topic>).
 Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show <topic> --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only: no write of any step, report in chat only.
    Lead: work heartbeat coord-<topic> --version <version> --session <session id> --note "<client> <host> <user> <folder>".
-   A failed read or call is no replacement: keep the version. Exit 1 with coordination_replaced (HTTP 412): the
-   owner handed <topic> to another session; send nothing more, CronDelete this job and say so in chat. Every write
+   Happy: no CronCreate; this job is a chain of schedule_message to this session: the note ends with
+   " next <slot> by <agent id>", the heartbeat goes first, the next check is planned only when no own link is
+   pending and only after the heartbeat succeeded (a non-412 failure: retry once, then plan anyway and say so; a 412
+   on either try ends the chain) (coordinator-start section 8, Happy). A failed read or call is no replacement: keep the version. Exit 1 with coordination_replaced
+   (HTTP 412): the owner handed <topic> to another session; send nothing more, CronDelete this job (Happy: plan no
+   next check) and say so in chat. Every write
    for <topic> carries --coordination <topic>@<version>.
 1. work responses: act on the responses for items of <topic> (project <topic> or one of its projects), record the
    outcome, then work consume <id>. Leave all others unconsumed. [Journal] answers: for <topic>'s items in the
@@ -427,8 +551,21 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    dates within 7 days, blocked items. Act within the mandate; questions only the owner can decide become
    decisions on the item.
 3. Runs of <topic>'s items (only those; clerk runs are the Stamm's): work run list --active and --unacknowledged;
-   act and ack as multi-agent-coordination says. Dispatch only within the mandate (work run create ...
-   --coordination <topic>@<version>, then agent-run, only after step 0 succeeded in this check); clerks, the
+   act and ack as multi-agent-coordination says; before every ack bring the run's item to the state you checked
+   (read it first with work show <slug> --json and weigh the run's evidence against that snapshot, an owner or clerk
+   entry newer than the run winning unless the evidence disproves it; then work upsert <slug> --stage <what the
+   evidence shows> --commit <sha, when there is one> --next-action "<next step>" [--blocked-reason "<blocker>"]
+   --expect-updated-at <updated_at of that snapshot> --checked-at now; a 409: read again and decide anew) and ack
+   only after it succeeded. Every check: work items --runs-ended must stay empty for <topic>'s
+   items: check each such row (its last runs, the remote) and resolve it the same way (the stage the evidence
+   shows; a right stage that nothing moves gets moving or goes to blocked with the verified blocker as
+   --blocked-reason; never a stage
+   the evidence does not show; a blocked row with a fresh Abgleich note needs no new one), note work note <slug>
+   "Abgleich (<topic>, <date>): <what was found, evidence>", and put what only the owner can check into one
+   acceptance request per check (work ask
+   <first slug> "<what to check>" --kind acceptance --also <the other slugs>). Dispatch only within the mandate
+   (work run create ... --coordination <topic>@<version>, then agent-run, only after step 0 succeeded in this
+   check; never on pool claude-katharina while the owner keeps it disabled, since 2026-12-17); clerks, the
    scheduler, usage, watchdog and repos-sync stay with the Stamm.
 4. State: when something material changed, one work coord update <topic> --version <version> --state "..." (Ziel,
    Stand, Offen, Nächster Schritt, "Für Jochen:" lines for [Journal]'s daily selection; "dringend" for urgent ones).

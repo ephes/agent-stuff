@@ -215,12 +215,16 @@ and in the work app (the item, its `Für Jochen:` line).
 it is this prompt, schedule `27,57 * * * *`:
 
 ```text
-Periodic coordinator check (coordinator-start) journal v1 (journal).
+Periodic coordinator check (coordinator-start) journal v2 (journal).
 Fence: journal@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show journal --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only. Lead: work heartbeat coord-journal --version
-   <version> --session <session id> --note "<client> <host> <user> <folder>". Exit 1 with coordination_replaced
-   (HTTP 412): send nothing more, CronDelete this job and say so in chat. Every write carries
+   <version> --session <session id> --note "<client> <host> <user> <folder>". Happy: no CronCreate; this job is a
+   chain of schedule_message to this session: the note ends with " next <slot> by <agent id>", the heartbeat goes
+   first, the next check is planned only when no own link is pending and only after the heartbeat succeeded (a
+   non-412 failure: retry once, then plan anyway and say so; a 412 on either try ends the chain)
+   (coordinator-start section 8, Happy). Exit 1 with coordination_replaced (HTTP 412): send nothing more,
+   CronDelete this job (Happy: plan no next check) and say so in chat. Every write carries
    --coordination journal@<version>.
 1. Daily note: nothing to do unless an approved entry is waiting because the note was busy: python3
    ~/.claude/skills/journal/journal_note.py add --date <the date fixed at approval> again (journal section 2);

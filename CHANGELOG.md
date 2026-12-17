@@ -5,6 +5,25 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Coordinations in Happy (owner 2026-12-17, after [Auto] moved to Happy): `coordinator-start` says a
+  Happy coordination runs as a task (or bot), never as a thread, since `create_subtask` works only from
+  tasks, bots and subtasks; one started in a thread tells the owner at once and proposes the move (the
+  owner creates it with „neuer Task“ and names it then). In Happy the session id is the agent id from
+  `agent_me` (`$CLAUDE_CODE_SESSION_ID` is empty there), no tool renames a session, and the recurring
+  check is a chain of `schedule_message` to itself, each check planning the next on the same schedule;
+  the `coord-<topic>` heartbeat note carries the pending link (`next <slot> by <agent id>`), written by
+  the fenced heartbeat before the next message is planned, so a restart or a second chain plans nothing
+  while one is pending (Happy cannot list or cancel scheduled messages; a chain the owner cancels ends
+  silently and shows as `coord-stale`). A session started in a thread registers nothing and waits for
+  the task. Stamm prompt v9 and topic prompt v3: before
+  every ack the run's item goes to the checked stage, commit and next action; every check runs `work
+  items --runs-ended`, which must stay empty for the coordination's items (each row checked, stage set,
+  note „Abgleich“, owner checks bundled into one acceptance request); pool `claude-katharina` is disabled
+  by the owner (work app, since 2026-12-17), so its pacing lines are ignored; journal prompt v2 (`journal`
+  skill) carries the same Happy line. `work-session` and
+  `multi-agent-coordination` gain the rule that an agent whose requested way fails says at once that it
+  switches to another, never silently; `work-session` takes the Happy session id and naming as well.
+
 - [Journal], the owner's fixed daily session (owner 2026-12-17): new Claude skill `journal`, started with
   `coordinator-start journal` in Claude Desktop (Happy as the fallback) in the private repo `ephes/journal`.
   It writes the Obsidian daily note together with the owner through `journal_note.py` (adds above the
