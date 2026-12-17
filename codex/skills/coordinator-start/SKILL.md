@@ -329,8 +329,9 @@ steps; the Stamm adds quota per pool.
 daybook's mail check on atlas (and an interactive session, `work-session`
 section 1, **Mail items**) puts each open mail thread as a to-do `mail-<8
 hex>` with `--campaign mail` into the project of the coordination it belongs
-to, owner the same key; unclear ones go to `journal`, where [Journal] asks the
-owner (plan `mail-eingang-modell`, ops-meta
+to, owner the same key; only a coordination with a registered lead is a
+target, and unclear ones (also a topic whose coordination has no lead) go to
+`journal`, where [Journal] asks the owner (plan `mail-eingang-modell`, ops-meta
 `reviews/mail-eingang-plan-20261217.md` 3.6). A topic coordination finds them
 in its periodic check with its other items (`work items --project <topic>
 --campaign mail --stage open,active,blocked`) and:
@@ -338,7 +339,11 @@ in its periodic check with its other items (`work items --project <topic>
 - **looks at each** new or changed one (`work show`, `work notes`: the
   summary, the next step, a deadline proposal, the notes of later mails) and
   nominates a `Für Jochen:` line (section 4) only where an answer, a
-  deadline or a decision of the owner's is due; the rest waits on the item;
+  deadline or a decision of the owner's is due; the rest waits on the item.
+  An „Antwort von Jochen (Journal, …)“ note on a mail to-do (the answer that
+  moved it here from `journal`, with what else the owner said) is handled
+  like the answers of section 7, whatever its age: act on it and note
+  „Antwort bearbeitet …“;
 - **writes no draft and no mail text** until the owner asks for one in that
   matter, and sends nothing (`work-session` section 0: an agent's text is
   not an answer). A draft or reading the mail itself needs the interactive
@@ -586,7 +591,8 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    dates within 7 days, blocked items. Act within the mandate; questions only the owner can decide become
    decisions on the item. Mail to-dos (work items --project <topic> --campaign mail --stage open,active,blocked;
    coordinator-start section 7, Mail to-dos): look at new or changed ones and nominate a "Für Jochen:" line only
-   where the owner must answer or decide; no draft and no mail text until the owner asks, never send (work-session
+   where the owner must answer or decide; an "Antwort von Jochen (Journal, ...)" note on one is handled as in step 1,
+   whatever its age; no draft and no mail text until the owner asks, never send (work-session
    section 0); one whose next action or newest daybook note says „laut Mail-Prüfung erledigt“, with no later new
    mail and nothing else open and no agent's text as the only reply: note "Ergebnis: laut Mail-Prüfung erledigt
    (<date>)", then work upsert <slug> --stage done --expect-updated-at <updated_at> --checked-at now; one of

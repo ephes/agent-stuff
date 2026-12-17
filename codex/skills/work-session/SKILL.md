@@ -139,8 +139,9 @@ Leave something out of the work app only after asking the owner. Unchanged:
    **Mail items** (plan `mail-eingang-modell`, ops-meta
    `reviews/mail-eingang-plan-20261217.md` 3.4), so that a session and
    daybook's mail check make the same item:
-   - Create with `--campaign mail` as well. `--project` is the topic's
-     coordination; when it is unclear, `journal` (not `inbox`), with
+   - Create with `--campaign mail` as well. `--project` is the key of a
+     coordination with a registered lead (`work coord list`); when the topic
+     is unclear or its coordination has no lead, `journal` (not `inbox`), with
      `--owner journal`: [Journal] asks the owner where it belongs (`journal`
      skill, section 3, **Mail unklar**).
    - Right after `created`, the first note is the hash note, exactly this
@@ -156,6 +157,9 @@ Leave something out of the work app only after asking the owner. Unchanged:
      --checked-at now`, nothing else changed) and add the hash note; project,
      owner, texts and stage stay as they are (one in `inbox` the Stamm
      sorts).
+   - `done` and a new mail asks for something new: back to `open` (`work
+     upsert <key> --stage open --expect-updated-at <updated_at> --checked-at
+     now`) with a note on what the new mail wants; daybook does the same.
    - `dropped` and the mail asks for something new: only the owner reopens
      it; the new matter is `<key>-2` (`-3` ...), created the same way, with a
      note on both naming the other.

@@ -138,7 +138,13 @@ coordination of its topic sees it at its next round:
    `work today --all`, `work rejected --search`; the key
    `<topic>-<subject>[-<period>]`). An existing item gets a `work note
    <key> "Jochen im Journal, 17.12.: …" --coordination journal@<version>`
-   instead of a second item.
+   instead of a second item. A to-do about a mail: with the thread's first
+   `Message-ID` at hand, the mail key and marks of `work-session` section 1
+   (**Mail items**: `mail-<8 hex>`, `--campaign mail`, the hash note);
+   without it ([Journal] runs on studio, the mail is on atlas), an ordinary
+   to-do whose summary names the mail (date, counterparty), which the
+   coordination merges into daybook's `mail-…` item once that appears (`work
+   merge <slug> --into <mail item>`).
 3. Create or get:
 
    ```sh
@@ -164,8 +170,9 @@ and sessions (`work-session` section 1, **Mail items**), put a mail to-do
 project `journal`, owner `journal`. Unlike other unclear to-dos (`inbox`, the
 Stamm sorts), the owner is asked here:
 
-- The check (section 5, step 3) shows each one not yet shown (`work daily
-  show --item <slug>` lists no day) in chat as „Mail unklar: wohin?“ with the
+- The check (section 5, step 3) shows each one not yet asked about (`work
+  daily show --item <slug>` lists no record with the question „Mail unklar:
+  wohin?“; a pick of the daily selection does not count) in chat as „Mail unklar: wohin?“ with the
   title, what is to be done, a proposed coordination (`work coord list`) and
   the link, and records it with `work daily record` (note starting „Mail
   unklar“; the question „Mail unklar: wohin?“, what happens if the owner
@@ -274,7 +281,7 @@ Fence: journal@<version> session <session id> (<client> <host> <user> <folder>);
    section 4): show it in chat now with question, what happens if the owner waits, recommendation and link, then work daily record - --coordination journal@<version>
    with exactly that point and a note starting "Dringend".
 3. Mail unklar (journal section 3): work items --project journal --campaign mail --stage open,active,blocked. Each
-   one that work daily show --item <slug> shows on no day: show it in chat now as „Mail unklar: wohin?“ (title, what
+   one for which work daily show --item <slug> shows no record with the question „Mail unklar: wohin?“: show it in chat now as „Mail unklar: wohin?“ (title, what
    is to be done, a proposed coordination from work coord list, link), then work daily record - --coordination
    journal@<version> with exactly those points and a note starting "Mail unklar". Move one only on the owner's
    answer (journal section 3); no draft and no mail text unless the owner asks (work-session section 0).
