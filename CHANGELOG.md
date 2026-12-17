@@ -5,6 +5,12 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Subjects (Themen) in the work app: `work-ledger` documents `work subject list|show|add|set|link|unlink`
+  (kind, parent, leading coordination, short state with sources, next step, last check, assigned items),
+  how a coordination lists the subjects it leads (`work subject list --lead <topic>`), and that the agents'
+  filters, running by stage and open mail to-dos moved to the app's agents view (`/agents/`). The item
+  API is unchanged.
+
 - Mail to-dos, slice 4 of the plan `mail-eingang-modell` (ops-meta `reviews/mail-eingang-plan-20261217.md`,
   3.4 and 3.6): `work-session` section 1 states the thread key exactly (first `Message-ID` from
   `References`, else the `In-Reply-To` chain, else the mail's own, with its angle brackets) and makes

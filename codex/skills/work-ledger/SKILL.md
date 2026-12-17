@@ -132,6 +132,30 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   the to-dos from its conversations as life items of the responsible topic;
   the coordinations, the Stamm included, nominate in their state's `Für
   Jochen:` lines.
+- **Subjects** (Themen, since work-ledger 2026-12-17): the binding place for
+  the current state of a project, strategy, process, product or area. A
+  subject has a kind, an optional parent subject, a leading coordination from
+  the register, a short state (`--summary`), a next step, a last check and its
+  sources (links or paths the state was taken from); items are assigned to
+  subjects, one of them primary per item. `work subject list [--lead <coord>]
+  [--kind K] [--status S|--all] [--parent P|-] [--item <slug>] [--search
+  "<words>"] [--featured] [--json]`; a coordination sees the subjects it leads
+  with `work subject list --lead <topic>` (also on its page in the app).
+  `work subject show <slug> [--json]` prints the state with its items and
+  children. `work subject add <slug> --title "..." --kind
+  project|strategy|process|product|area [--parent P] [--lead <coord>]
+  [--summary/--next-step/--goal "..."] [--source [LABEL=]REF ...]` creates or
+  returns the existing one unchanged. `work subject set <slug> --version N
+  [fields] [--checked]` changes it against the version `show` printed (409
+  with the current subject when someone else changed it: read, merge, repeat);
+  `--checked` records that the state was checked now. `work subject link
+  <slug> <item>... [--primary]` and `work subject unlink <slug> <item>...`
+  assign items (`--primary` makes this the items' primary subject).
+  The item API is unchanged by subjects. Subjects are not `--topics` (free
+  theme tags on items) and not campaigns. The owner's Home shows the subjects
+  the coordinations mark `--featured` and the ones the owner pins; the agents'
+  filters (project, owner, campaign, running by stage, open mail to-dos) are
+  on the app's agents view (`/agents/`).
 - Workers inside a project slice do not write to the app; their coordinator
   does, after verifying the report.
 
