@@ -113,8 +113,12 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   `work items --kind life --owner jochen`, `work today [--all]`, `work today
   add "<text>" --topic T [--on D]`, `work today done <slug>`, and `work done
   "<title>" [--on D | --at TS] [--project P] [--note T]` for what the owner
-  did themselves. Nothing private (health, tax figures, client content): every
-  life item is readable by coordinator tokens and exported.
+  did themselves. Everything the work needs may go in, private and client
+  content included (owner 2026-12-16: „Alles darf in die Work-App. Ausnahmen
+  nur nach Rückfrage."; no client exception, owner 2026-12-17); leave
+  something out only after asking the owner. Nothing private in ops-meta or
+  other repositories, never a secret or token anywhere (`work-session`,
+  section 0).
 - **Coordinations** (`coordinator-start`): `work coord list|show|register|
   update|propose|withdraw`, the heartbeat `work heartbeat coord-<topic>
   --version N --session ID --note "<client> <host> <user> <folder>"`, the
@@ -416,8 +420,9 @@ retire them as `dropped`.
   (`unexpected non-JSON response from <base> (HTTP <status>)`: proxy, login or
   maintenance page). Check `WORK_API_URL` and the app's health and retry;
   never write items or report "nothing in flight" from a failed command.
-- **No secrets in the ledger**: no credentials, tokens, cookies, raw financial
-  or résumé data, or raw terminal logs; summarize and link a receipt.
+- **No secrets in the ledger**: no credentials, tokens, cookies or raw
+  terminal logs; summarize and link a receipt. Private and client content is
+  allowed (owner 2026-12-16, see life items above).
 
 ## Worktrees and closeout
 

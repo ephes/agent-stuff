@@ -40,7 +40,7 @@ workflow log, move them there; nothing here is referenced by a skill.
 
 ## 2026-09-07 - Frontend isolation and review evidence must cover execution
 
-- Repo: client, frontend maintainability implementation (still in progress).
+- Repo: client app, frontend maintainability implementation (still in progress).
 - Expected: a domain/application path selection stayed Qt-free; clean unchanged
   source implied the domain coverage floor was already met.
 - Actual: the Qt pytest plugin imported Qt before collection and shared fixtures

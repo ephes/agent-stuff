@@ -773,7 +773,8 @@ class UnitTests(unittest.TestCase):
             daemons = home / "LaunchDaemons"
             daemons.mkdir()
             (daemons / "de.wersdoerfer.daemon-off.plist").write_text("")
-            for label in ("de.wersdoerfer.ok", "de.wersdoerfer.unloaded", "de.wersdoerfer.broken", "com.other.x"):
+            for label in ("de.wersdoerfer.ok", "de.wersdoerfer.unloaded", "de.wersdoerfer.broken", "com.other.x",
+                          "org.example.site-job"):
                 (agents / f"{label}.plist").write_text("")
             launchctl = home / "launchctl"
             calls = home / "calls"
@@ -789,7 +790,8 @@ class UnitTests(unittest.TestCase):
             )
             errors: list[str] = []
             with (
-                mock.patch.dict(os.environ, {"OBS_TRIAGE_LAUNCHCTL": str(launchctl)}),
+                mock.patch.dict(os.environ, {"OBS_TRIAGE_LAUNCHCTL": str(launchctl),
+                                             "AGENT_STUFF_SITE_ENV": str(home / "no-site.env")}),
                 mock.patch.object(ot.Path, "home", return_value=home),
                 mock.patch.object(ot, "SYSTEM_DAEMONS", daemons),
             ):
@@ -803,6 +805,20 @@ class UnitTests(unittest.TestCase):
                 ["system/de.wersdoerfer.daemon-off"]
                 + [f"gui/{uid}/de.wersdoerfer.{name}" for name in ("broken", "ok", "unloaded")],
             )
+            # A site prefix from the private site file makes its jobs our own too.
+            site = home / ".config/agent-stuff/site.env"
+            site.parent.mkdir(parents=True)
+            site.write_text("# private\nOBS_TRIAGE_LABEL_PREFIXES=org.example., net.example.\n")
+            calls.unlink()
+            env = {k: v for k, v in os.environ.items() if k not in ("AGENT_STUFF_SITE_ENV", "OBS_TRIAGE_LABEL_PREFIXES")}
+            env["OBS_TRIAGE_LAUNCHCTL"] = str(launchctl)
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(ot.Path, "home", return_value=home),
+                mock.patch.object(ot, "SYSTEM_DAEMONS", daemons),
+            ):
+                ot.launchd_jobs([])
+            self.assertIn(f"gui/{uid}/org.example.site-job", calls.read_text().split())
 
     def test_launchd_check_reports_to_macmini(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

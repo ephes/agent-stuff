@@ -2,15 +2,42 @@
 from __future__ import annotations
 
 import fcntl
+import fnmatch
 import hashlib
+import os
 import re
+from pathlib import Path
 
 from . import api, rules, store, ticks
 from .runner import log
 
 DEFAULT_SCHEDULER_HOST = "studio"
-# Repos that need the Mac with Xcode/simulators (from coordination/katharina/atlas-run.sh)
-STUDIO_ONLY = re.compile(r"^(fitness20|podcast|client.*|djdesk)$", re.I)
+# Repos that need the Mac with Xcode/simulators (from coordination/katharina/atlas-run.sh);
+# a site adds its own private ones in AGENT_RUN_STUDIO_ONLY (see studio_only_patterns).
+STUDIO_ONLY = ("fitness20", "podcast", "djdesk")
+
+
+def studio_only_patterns():
+    """The fixed repos plus ``AGENT_RUN_STUDIO_ONLY`` (comma list of names or globs such as
+    ``client*``) from the environment or the private site file ``~/.config/agent-stuff/site.env``
+    (chezmoi; ``AGENT_STUFF_SITE_ENV`` names another file)."""
+    value = os.environ.get("AGENT_RUN_STUDIO_ONLY")
+    if value is None:
+        value = ""
+        path = Path(os.environ.get("AGENT_STUFF_SITE_ENV") or Path.home() / ".config/agent-stuff/site.env")
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            lines = []
+        for line in lines:
+            key, sep, rest = line.strip().partition("=")
+            if sep and key.strip() == "AGENT_RUN_STUDIO_ONLY":
+                value = rest.strip().strip("'\"")
+    return STUDIO_ONLY + tuple(part.strip().lower() for part in value.split(",") if part.strip())
+
+
+def studio_only(repo):
+    return any(fnmatch.fnmatchcase(repo.lower(), pattern) for pattern in studio_only_patterns())
 OTHER_HOST = {"studio": "atlas", "atlas": "studio"}
 
 
@@ -217,7 +244,7 @@ def plan_round(client, scout_name, dry_run=False):
         payload = {
             "name": name, "kind": "implement", "repo": f"ephes/{repo}", "integrates": False,
             "campaign": scout.get("campaign"), "item": scout.get("item"),
-            "host_requirement": "studio" if STUDIO_ONLY.match(repo) else "any",
+            "host_requirement": "studio" if studio_only(repo) else "any",
             "brief": rules.render("implement.md", N=name, SCOUT=scout_name, STEM=stem,
                                   R=repo, BL="; ".join(bundles)),
             "rules_ref": rules.rules_ref(),

@@ -70,7 +70,7 @@
   `os.process_cpu_count()`) in the command's environment unless the caller has set them, also to
   an empty value. heavy-slot sets nothing for `--exclusive`, for a command that runs without a
   slot and for a nested call that reuses an admission; what the environment holds already stays.
-  Reason: client-frontend's `-n auto` comes from
+  Reason: a client frontend's `-n auto` comes from
   the repo's `addopts` and gave a slotted run up to eight test processes (six such runs on the
   Studio in the log's first half hour); one of them beside three other runs took the load to 18,
   over the threshold of 16, while a slot was free. An explicit `-n <count>` is untouched.

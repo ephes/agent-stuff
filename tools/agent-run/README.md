@@ -474,8 +474,9 @@ bundle table formats. An empty bundle list, duplicate ranks or competing rank ta
 Numbered rounds retain `impl-r250-<repo>`. Named rounds include the scout name, repo and a
 stable digest of both, with room in the 150-character limit for the clerk. Repeating a plan
 skips existing names even after completion. The planner also skips `coordination/skip.txt`
-and repos with an open implement run or handoff. Native repos (fitness20, podcast, client*,
-djdesk) get `host_requirement=studio`.
+and repos with an open implement run or handoff. Native repos (fitness20, podcast, djdesk, plus
+the names or globs in `AGENT_RUN_STUDIO_ONLY` from the environment or the private site file
+`~/.config/agent-stuff/site.env`) get `host_requirement=studio`.
 
 ## import (cutover, Phase 3)
 

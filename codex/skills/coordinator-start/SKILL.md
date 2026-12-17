@@ -1,6 +1,6 @@
 ---
 name: coordinator-start
-description: Use when (re)starting a coordinator session for a topic of the owner's topic tree - "coordinator-start <topic>" (client, websites, podcast, pipy, daybook, buero-haushalt, auto, betrieb, agenten, spielwiese, or a fixed-term topic), without a topic the Stamm (register key stamm, no subject topic) in ~/projects/matters - after a restart, a crash, a compaction that lost track, a new day, or in the other client (Claude Desktop or Happy) ("Koordinator starten", "coordinator-start podcast", "übernimm die Koordination"). Reads mandate and state from the work app's register of coordinations, registers or proposes this session as lead (a handover only with the owner's confirmation), sends the coord-<topic> heartbeat with place (client, host, user), runs the periodic check once, reports a short German status in chat and keeps exactly one recurring check.
+description: Use when (re)starting a coordinator session for a topic of the owner's topic tree - "coordinator-start <topic>" (a slug of the private topic list ~/.config/agent-stuff/topics.md such as podcast, buero-haushalt or auto, or a fixed-term topic), without a topic the Stamm (register key stamm, no subject topic) in ~/projects/matters - after a restart, a crash, a compaction that lost track, a new day, or in the other client (Claude Desktop or Happy) ("Koordinator starten", "coordinator-start podcast", "übernimm die Koordination"). Reads mandate and state from the work app's register of coordinations, registers or proposes this session as lead (a handover only with the owner's confirmation), sends the coord-<topic> heartbeat with place (client, host, user), runs the periodic check once, reports a short German status in chat and keeps exactly one recurring check.
 ---
 
 # Coordinator Start
@@ -47,23 +47,17 @@ skipped or the work app refused are yours (the Stamm's).
 
 ## Topics
 
-Slugs of the register (the topic tree, round 3; `auto` is a sub-topic of
-`buero-haushalt` with its own coordination). Each software project belongs to
-exactly one topic; the full list is ops-meta `reviews/themen-inventar-20261216.md`
-(3.1) with the corrections of the tree's section 1.
-
-| Topic | Title | Projects (main ones) |
-|---|---|---|
-| `agenten` | Agenten & Steuerung | agent-stuff, work-ledger, happy, dotfiles, ops-meta |
-| `client` | Client | client, client-ios (the client ledger stays separate) |
-| `websites` | Websites & Django | homepage, python-podcast, django-cast, cast-bootstrap5, cast-vue, cast-react, django-indieweb, django-resume, django-chat, kitakunterbunt, ggs-lennestrasse, desktop-django-starter, djdesk, durchreiche |
-| `podcast` | Podcast | podcast, pdcst, voxhelm, podcast-pipeline, podcast-transcript |
-| `pipy` | pipy | pipy, pi-extensions |
-| `daybook` | Daybook/Journal | daybook, writing, fallakte, weeknotes |
-| `buero-haushalt` | Büro & Haushalt | matters, kptncook, shopping, haushalt, opaq |
-| `auto` | Auto (parent `buero-haushalt`) | none |
-| `betrieb` | Betrieb | ops-control, ops-deploy, ops-library, fastdeploy, homelab, nyxmon, graphyard, mailgun-relay, fleet |
-| `spielwiese` | Spielwiese | chess, slopscope, games, fitness20 |
+agent-stuff is public, so the topic list is not in this skill (owner
+2026-12-17: no client names here). Read it from the private, chezmoi-managed
+`~/.config/agent-stuff/topics.md` (dotfiles): one row per topic with slug,
+title, session name and main projects (the topic tree, round 3; `auto` is a
+sub-topic of `buero-haushalt` with its own coordination; each software
+project belongs to exactly one topic). The registered coordinations, with
+title, parent and projects, are `work coord list` / `work coord show
+<topic>`; the register wins where it differs from the file. Neither has the
+topic (file missing or no row, not registered): ask the owner for title and
+projects before registering, and take the session name from the slug
+(section 2).
 
 A topic without a coordinator is covered by the Stamm. `agenten` gets its own
 coordination (`coordinator-start agenten`) once enough work piles up there
@@ -95,6 +89,28 @@ session id (`$CLAUDE_CODE_SESSION_ID`, also inside Happy), host (`hostname
 if you know one. Not on studio, or not as `jochen`: say so to the owner and
 do not register, propose or heartbeat until the owner confirms this place.
 
+**Name the session** right at the start (owner 2026-12-17): the topic's
+session name in square brackets, short, without "Koordination" in front:
+`[Stamm]`, `[Büro-Haushalt]`, `[Auto]`, `[Podcast]`. The name is the
+"Session name" column of `~/.config/agent-stuff/topics.md`; a topic without
+one there (a fixed-term topic, or no file) takes its slug with each
+dash-separated part capitalized and spelled-out umlauts restored
+(`buero-haushalt` → `[Büro-Haushalt]`, `weihnachten-2026` →
+`[Weihnachten-2026]`). How, by client:
+
+- Claude Desktop: load the tool with ToolSearch
+  `select:mcp__ccd_session_mgmt__set_session_title` and call it with the
+  name.
+- Happy, Codex, Pi: a title or rename tool the client offers (in Claude Code
+  inside Happy: ToolSearch for "session title"); Pi takes a name only at its
+  start (`pi --name "[Podcast]"`).
+- No way to set it (no such tool, or the call fails): the first status
+  message in chat starts with the name („[Podcast] Koordination läuft …"),
+  so the owner can rename the session by hand.
+
+The coordinator keeps this name while it works on single items itself
+(`work-session` names only sessions without a coordination).
+
 ## 3. Register: read, then register, continue or propose
 
 `work coord show <topic> --json` (exit 1 with HTTP 404: not registered).
@@ -114,7 +130,7 @@ do not register, propose or heartbeat until the owner confirms this place.
 
   ```sh
   work coord register <topic> --title "<title>" [--parent buero-haushalt] \
-    --projects <comma list from the table> --lead-client <client> --lead-host <host> \
+    --projects <comma list from the topic list> --lead-client <client> --lead-host <host> \
     --lead-user <user> --lead-session <id> --lead-folder <folder> [--lead-link URL] \
     --fallback-client <the other client> \
     --mandate "<the owner's mandate in the owner's words>" --state "<state, section 4>"
@@ -172,7 +188,7 @@ recurring job and tell the owner.
   <topic>` and `--project <each project>` at the open stages, `work items
   --needs-owner`, `work responses`. The Stamm (no projects of its own) reads
   `--project stamm` and, the same way, every topic without a lead: the
-  table's topics not in `work coord list` (`agenten` included while it has
+  topic list's topics not in `work coord list` (`agenten` included while it has
   none) and the register's active entries without a lead (fixed-term ones
   too), each with its projects. Nothing stays parked because of review
   rounds (owner 2026-12-09): a slice parked under the old round rule is

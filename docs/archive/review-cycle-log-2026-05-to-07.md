@@ -2522,7 +2522,7 @@ When records expose both an exact ISO timestamp and a lossy family-specific time
 - Repo: ops-control Client Windows publisher planning.
 - Expected: the mandatory Pi/GPT-5.6 preflight would read Pi's own OAuth store
   and list the approved `openai-codex/gpt-5.6-sol` model.
-- Actual: the parent session exported `PI_CODING_AGENT_DIR` for the Client
+- Actual: the parent session exported `PI_CODING_AGENT_DIR` for the client app
   application, whose unrelated `auth.json` schema contains nullable fields;
   Pi treated that file as its credential store and crashed during discovery.
 - Impact: the review correctly failed closed before implementation began.

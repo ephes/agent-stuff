@@ -5,6 +5,27 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Session names (owner 2026-12-17): `coordinator-start` names a coordination after its topic in
+  square brackets, short and without "Koordination" (`[Stamm]`, `[Büro-Haushalt]`, `[Auto]`,
+  `[Podcast]`), `work-session` names a work session after its item key
+  (`buchhaltung-steuer-2026-11`). Claude Desktop with `mcp__ccd_session_mgmt__set_session_title`
+  (ToolSearch), Happy, Codex and Pi with a title tool where the client has one (Pi `--name`),
+  otherwise the first status message starts with the name.
+- Work-app boundary aligned with the owner's decision of 2026-12-16 („Alles darf in die Work-App.
+  Ausnahmen nur nach Rückfrage.", ops-meta `reviews/system-szenarien-20261216.md`): `work-session`,
+  `work-ledger` and `multi-agent-coordination` no longer keep amounts, account data, health
+  details, private counterparties or client content out of the work app, and no client gets an
+  exception (owner 2026-12-17). Unchanged: nothing private in ops-meta or other repositories,
+  never a secret or token anywhere.
+- No client names in this public repository (owner 2026-12-17): the topic table of
+  `coordinator-start` moved into the private, chezmoi-managed `~/.config/agent-stuff/topics.md`
+  (the skills read it and `work coord list`); after-reboot, obs-triage `launchd-check` and the
+  agent-run planner read their site labels, prefixes and repos from the private
+  `~/.config/agent-stuff/site.env`; the client-only nightly pipeline watcher moved into the
+  private dotfiles with its LaunchAgent; the worker rules and the scout template point to the
+  private topic list for off-limits client repositories; logs, examples and tests use neutral
+  names. Older commits keep the old wording (no history rewrite).
+
 - The Stamm has no subject topic (owner 2026-12-17): `coordinator-start` without a topic registers
   it under its own key `stamm` (`coord-stamm`, no projects; Stamm prompt v7), no longer as `agenten`;
   `agenten` becomes a topic coordination of its own once enough work piles up and is covered by the
@@ -24,7 +45,7 @@ harnesses with their own changelog record their changes there.
 
 - After a reboot everything comes back by itself (ops-meta `reviews/reboot-resilienz-20261216.md`,
   owner 2026-12-16: no manual `after-reboot` command): new `tools/after-reboot` (chezmoi
-  LaunchAgent at the login: checks and repairs ssh-agent keys, tunnel, client-relay-sync, PAC
+  LaunchAgent at the login: checks and repairs ssh-agent keys, tunnel, relay sync, PAC
   server, and restarts the agent-run runs the reboot killed), `agent-run after-boot`, and the
   coord-watchdog finding `host-rebooted` that asks for `coordinator-start`. `work-ledger` and
   `coordinator-start` mention the one automatic restart. Details in the tools' changelogs.

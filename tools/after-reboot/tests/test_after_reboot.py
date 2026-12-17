@@ -17,6 +17,11 @@ sys.path.insert(0, str(TOOL))
 import after_reboot as ar  # noqa: E402
 
 BOOT = 1_800_000_000.0
+# Neutral site values; the real labels live in the private site file.
+TUNNEL = "org.example.client-tunnel"
+RELAY = "de.wersdoerfer.example-relay-sync"
+SITE = {"AR_TUNNELS": f"{TUNNEL},de.wersdoerfer.staging-socks", "AR_RELAY_SYNC": RELAY,
+        "AR_LABEL_PREFIXES": "org.example.", "AGENT_STUFF_SITE_ENV": "/nonexistent/site.env"}
 ME = getpass.getuser()
 
 
@@ -25,9 +30,9 @@ class FakeHost:
         self.t = now
         self.login = login
         self.jobs_ = {ar.SSH_ADD: {"pid": None, "last_exit": 1},
-                      ar.RELAY_SYNC: {"pid": None, "last_exit": 1},
+                      RELAY: {"pid": None, "last_exit": 1},
                       ar.PACSERVER: {"pid": 900, "last_exit": None},
-                      ar.TUNNELS[0]: {"pid": 901, "last_exit": None},
+                      TUNNEL: {"pid": 901, "last_exit": None},
                       ar.AGENT_RUN: {"pid": None, "last_exit": 0}}
         self.keys = 2
         self.tunnel_after = 0  # passes until the tunnel is up
@@ -55,7 +60,7 @@ class FakeHost:
         self.kicked.append(label)
         if label == ar.SSH_ADD:
             self.jobs_[label]["last_exit"], self.keys = 0, 3
-        if label == ar.RELAY_SYNC:
+        if label == RELAY:
             self.jobs_[label]["last_exit"] = 0
         return 0
 
@@ -89,9 +94,10 @@ class AfterRebootTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="after-reboot-test-"))
         env = {k: v for k, v in os.environ.items() if not k.startswith("AR_")}
-        env.update(AR_STATE_DIR=str(self.tmp), AR_INTERVAL_S="20", AR_DEADLINE_MIN="20", AR_WINDOW_MIN="60")
+        env.update(SITE, AR_STATE_DIR=str(self.tmp), AR_INTERVAL_S="20", AR_DEADLINE_MIN="20", AR_WINDOW_MIN="60")
         self.env = mock.patch.dict(os.environ, env, clear=True)
         self.env.start()
+        ar._SITE = None
         self.out = contextlib.redirect_stdout(io.StringIO())
         self.out.__enter__()
 
@@ -113,8 +119,8 @@ class AfterRebootTests(unittest.TestCase):
         host = FakeHost()
         host.tunnel_after = 2
         self.assertEqual(0, ar.main([], host))
-        # ssh-add-keychain at once; client-relay-sync only once the tunnel was up
-        self.assertEqual([ar.SSH_ADD, ar.RELAY_SYNC], host.kicked)
+        # ssh-add-keychain at once; the relay sync job only once the tunnel was up
+        self.assertEqual([ar.SSH_ADD, RELAY], host.kicked)
         self.assertEqual("ok", self.state()["boots"][str(int(BOOT))]["status"])
         self.assertEqual(3, self.state()["expected_keys"])
         notes = self.notes(host)
@@ -144,7 +150,7 @@ class AfterRebootTests(unittest.TestCase):
         (self.tmp / "state.json").write_text(json.dumps({"expected_keys": 3}))
         host = FakeHost()
         host.jobs_[ar.SSH_ADD]["last_exit"] = 0  # exit 0, but a key is missing
-        host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.jobs_[RELAY]["last_exit"] = 0
         self.assertEqual(0, ar.main([], host))
         self.assertEqual([ar.SSH_ADD], host.kicked)
 
@@ -202,7 +208,7 @@ class AfterRebootTests(unittest.TestCase):
 
     def test_a_failed_note_is_sent_by_a_later_interval(self):
         host = FakeHost()
-        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[RELAY]["last_exit"] = 0
         host.keys = 3
         real = host.run
         host.run = lambda cmd, timeout=600: (1, "", "down") if cmd[:2] == ["work", "note"] else real(cmd, timeout)
@@ -242,7 +248,7 @@ class AfterRebootTests(unittest.TestCase):
         (self.tmp / "state.json").write_text(json.dumps({"boots": {str(int(BOOT)): {
             "status": "running", "first_run": BOOT + 300}}}))
         host = FakeHost(now=BOOT + 300 + 25 * 60)
-        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[RELAY]["last_exit"] = 0
         host.keys = 3
         self.assertEqual(1, ar.main([], host))
         self.assertFalse(any("after-boot" in c for c in host.cmds))
@@ -274,14 +280,14 @@ class AfterRebootTests(unittest.TestCase):
     def test_exit_1_with_all_learned_keys_is_ok(self):
         (self.tmp / "state.json").write_text(json.dumps({"expected_keys": 3}))
         host = FakeHost()
-        host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.jobs_[RELAY]["last_exit"] = 0
         host.keys = 3  # ssh-add-keychain exit 1 although every key is loaded
         self.assertEqual(0, ar.main([], host))
         self.assertEqual([], host.kicked)
 
     def test_exit_1_without_a_learned_count_ends_as_a_hint(self):
         host = FakeHost()
-        host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.jobs_[RELAY]["last_exit"] = 0
         host.keys = 3
         host.kickstart = lambda label: host.kicked.append(label) or 0  # stays exit 1
         self.assertEqual(0, ar.main([], host))
@@ -325,7 +331,7 @@ class AfterRebootTests(unittest.TestCase):
         nxt = FakeHost()
         nxt.boot_time = lambda: BOOT + 86400
         nxt.t, nxt.procs[0] = BOOT + 86400 + 300, (700, ME, BOOT + 86400 + 60, nxt.procs[0][3])
-        nxt.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        nxt.jobs_[RELAY]["last_exit"] = 0
         nxt.keys = 3
         self.assertEqual(0, ar.main([], nxt))  # next boot: the count decides, exit 1 is fine
         self.assertEqual([], nxt.kicked)
@@ -340,18 +346,18 @@ class AfterRebootTests(unittest.TestCase):
 
     def test_force_checks_a_handled_boot_again(self):
         host = FakeHost()
-        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[RELAY]["last_exit"] = 0
         host.keys = 3
         ar.main([], host)
         later = FakeHost(now=BOOT + 5 * 3600)
-        later.jobs_[ar.SSH_ADD]["last_exit"] = later.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        later.jobs_[ar.SSH_ADD]["last_exit"] = later.jobs_[RELAY]["last_exit"] = 0
         later.keys = 3
         self.assertEqual(0, ar.main(["--force"], later))
         self.assertEqual(1, len(self.notes(later)))
 
     def test_browser_started_before_the_pac_server_gets_a_hint(self):
         host = FakeHost()
-        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[ar.RELAY_SYNC]["last_exit"] = 0
+        host.jobs_[ar.SSH_ADD]["last_exit"] = host.jobs_[RELAY]["last_exit"] = 0
         host.keys = 3
         host.procs.append((800, ME, BOOT + 80, "/Applications/Helium.app/Contents/MacOS/Helium --restore"))
         host.procs.append((801, ME, BOOT + 80, "/Applications/Microsoft Teams.app/Contents/MacOS/MSTeams"))
@@ -360,6 +366,7 @@ class AfterRebootTests(unittest.TestCase):
         self.assertEqual(0, ar.main([], host))
         text = (self.tmp / "latest.txt").read_text()
         self.assertIn("Helium lief vor dem PAC-Server", text)
+        self.assertIn("bei 503 hinter dem Proxy", text)
         self.assertNotIn("Teams", text)
         self.assertIn("smb-mount-keeper (2)", text)
         self.assertNotIn("coord-watchdog", text)
@@ -378,6 +385,53 @@ class AfterRebootTests(unittest.TestCase):
     def test_lstart_is_parsed(self):
         self.assertIsNotNone(ar.parse_lstart("Wed Dec 16 10:26:14 2026"))
         self.assertIsNone(ar.parse_lstart("garbage"))
+
+
+class SiteFileTests(unittest.TestCase):
+    """Site-specific labels come from the private site file; the environment wins over it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="after-reboot-site-"))
+        site = self.tmp / "site.env"
+        site.write_text("# private values\n"
+                        "AR_TUNNELS=org.example.a-tunnel, de.wersdoerfer.staging-socks\n"
+                        "AR_RELAY_SYNC='de.wersdoerfer.example-relay-sync'\n"
+                        "AR_LABEL_PREFIXES=org.example.\n"
+                        "AR_PAC_URL=http://127.0.0.1:21444/example.pac\n"
+                        "OTHER_TOOL_KEY=ignored\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AR_")}
+        env["AGENT_STUFF_SITE_ENV"] = str(site)
+        self.env = mock.patch.dict(os.environ, env, clear=True)
+        self.env.start()
+        ar._SITE = None
+
+    def tearDown(self):
+        self.env.stop()
+        ar._SITE = None
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_values_from_the_site_file(self):
+        self.assertEqual(("org.example.a-tunnel", "de.wersdoerfer.staging-socks"), ar.tunnels())
+        self.assertEqual("de.wersdoerfer.example-relay-sync", ar.relay_sync())
+        self.assertEqual(("de.wersdoerfer.", "org.example."), ar.prefixes())
+        self.assertEqual("http://127.0.0.1:21444/example.pac", ar.cfg("PAC_URL"))
+        self.assertEqual("example-relay-sync", ar.short(ar.relay_sync()))
+
+    def test_environment_wins_and_empty_disables(self):
+        with mock.patch.dict(os.environ, {"AR_RELAY_SYNC": "", "AR_TUNNELS": "org.example.b"}):
+            self.assertEqual("", ar.relay_sync())
+            self.assertEqual(("org.example.b",), ar.tunnels())
+
+    def test_without_a_site_file_only_neutral_defaults(self):
+        with mock.patch.dict(os.environ, {"AGENT_STUFF_SITE_ENV": str(self.tmp / "missing.env")}):
+            ar._SITE = None
+            self.assertEqual(("de.wersdoerfer.staging-socks",), ar.tunnels())
+            self.assertEqual("", ar.relay_sync())
+            self.assertEqual(("de.wersdoerfer.",), ar.prefixes())
+            p = ar.Pass()
+            ar.check_relay(object(), {}, False, True, p)
+            self.assertEqual([("relay", "skip", "kein Relay-Sync eingerichtet")],
+                             [(c.key, c.status, c.text) for c in p.checks])
 
 
 if __name__ == "__main__":

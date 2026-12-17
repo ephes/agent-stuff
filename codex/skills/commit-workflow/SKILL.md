@@ -26,7 +26,7 @@ these changes".
 4. **Validate within the test budget** (agent-stuff
    `coordination/rules/common.md`, "Test budget"; owner 2026-12-09). The
    project's `AGENTS.md` names the commands; a project rule that is narrower
-   still, such as the client frontend's, wins.
+   still, such as a client frontend's, wins.
    - Run the static checks (lint, types) and the affected tests: the test
      files of the touched code, of the code that uses it, and test files you
      edited.

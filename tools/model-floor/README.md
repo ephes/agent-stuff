@@ -8,7 +8,7 @@ tooling, except the Daybreak model (see **What counts**). Python 3 stdlib only.
 
 ```sh
 tools/model-floor/bin/model-floor-check .                     # this repository
-tools/model-floor/bin/model-floor-check ~/.local/share/chezmoi --allow 'private_dot_config/client/coordination/reports/*'
+tools/model-floor/bin/model-floor-check ~/.local/share/chezmoi --allow 'private_dot_config/<app>/coordination/reports/*'
 tools/model-floor/bin/model-floor-check path/to/run.sh path/to/COMMON.md   # single files
 ```
 

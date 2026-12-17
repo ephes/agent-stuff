@@ -4,12 +4,12 @@ Run by the LaunchAgent ``de.wersdoerfer.after-reboot`` (chezmoi; RunAtLoad, so i
 GUI login, and every 10 minutes after that, which returns at once once the boot is handled). For
 each boot it works once, for up to ``AR_DEADLINE_MIN`` minutes, every ``AR_INTERVAL_S`` seconds
 until every check passes (network, ssh-agent keys from the keychain, the SOCKS tunnel, the
-PAC server, client-relay-sync, agent-run's killed runs):
+PAC server, the relay sync job, agent-run's killed runs):
 
 - ``ssh-add-keychain`` failed or loaded fewer keys than this host had before: kickstart it again
   (up to 5 times, 30 s apart);
-- ``client-relay-sync`` failed: kickstart it once the tunnel on 127.0.0.1:21443 is up (up to 2
-  times);
+- the relay sync job (``AR_RELAY_SYNC``) failed: kickstart it once the tunnel on 127.0.0.1:21443 is
+  up (up to 2 times);
 - runs this reboot killed: ``agent-run after-boot`` (restart with the coordinator token as
   ``work run restart`` does, then start them here);
 - a Chromium browser restored at the login before the PAC server ran: a hint with the remedy.
@@ -20,6 +20,11 @@ The result goes to ``~/.local/state/after-reboot/`` (``latest.txt`` German check
 A boot first seen more than ``AR_WINDOW_MIN`` minutes after the login (e.g. the agent was just
 installed) is only recorded as ``missed``: nothing is kickstarted or restarted then.
 ``--force`` runs the checks again for the current boot, ``--dry-run`` only reads and prints.
+
+Site-specific values (tunnel and relay job labels, extra label prefixes, the PAC URL, the host a
+browser hint names) come from the environment (``AR_*``) or from the private site file
+``~/.config/agent-stuff/site.env`` (chezmoi; ``AGENT_STUFF_SITE_ENV`` names another file), never
+from this code.
 """
 from __future__ import annotations
 
@@ -40,14 +45,12 @@ TOOL_DIR = Path(__file__).resolve().parent
 HOME = Path.home()
 
 SSH_ADD = "de.wersdoerfer.ssh-add-keychain"
-RELAY_SYNC = "de.wersdoerfer.client-relay-sync"
 PACSERVER = "de.wersdoerfer.pacserver"
-TUNNELS = ("eu.example.client.interactive-tunnel", "de.wersdoerfer.staging-socks")
 AGENT_RUN = "de.wersdoerfer.agent-run-deliver"
 WATCHDOG = "de.wersdoerfer.coord-watchdog"
 SELF = "de.wersdoerfer.after-reboot"
-PREFIXES = ("de.wersdoerfer.", "eu.example.")
-# Chromium browsers read the PAC once at their start (see the chezmoi README, "client proxy").
+OWN_PREFIX = "de.wersdoerfer."
+# Chromium browsers read the PAC once at their start (see the proxy section of the chezmoi README).
 BROWSERS = ("Helium", "Google Chrome", "Chromium", "Brave Browser", "Arc", "Vivaldi", "Microsoft Edge")
 
 SSH_KICKS, SSH_KICK_GAP_S = 5, 30
@@ -60,7 +63,12 @@ DEFAULTS = {
     "DEADLINE_MIN": "20",
     "INTERVAL_S": "20",
     "TUNNEL_PORT": "21443",
-    "PAC_URL": "http://127.0.0.1:21444/client.pac",
+    "PAC_URL": "http://127.0.0.1:21444/proxy.pac",
+    # comma lists of launchd labels; the site file names the private ones
+    "TUNNELS": "de.wersdoerfer.staging-socks",
+    "RELAY_SYNC": "",  # empty: no relay sync job to check
+    "LABEL_PREFIXES": "",  # besides de.wersdoerfer.
+    "PROXY_HOST": "",  # the host a browser hint names
     "NET_HOST": "github.com",
     "WORK_ITEM": "reboot-resilience",
     "WORK_BIN": "work",
@@ -70,11 +78,54 @@ DEFAULTS = {
 }
 
 
+_SITE = None
+
+
+def site_values():
+    """``KEY=VALUE`` lines of the private site file; missing or unreadable: none."""
+    global _SITE
+    if _SITE is None:
+        _SITE = {}
+        path = Path(os.environ.get("AGENT_STUFF_SITE_ENV") or HOME / ".config/agent-stuff/site.env")
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            lines = []
+        for line in lines:
+            key, sep, value = line.strip().partition("=")
+            if sep and key and not key.startswith("#"):
+                _SITE[key.strip()] = value.strip().strip("'\"")
+    return _SITE
+
+
 def cfg(name):
+    """``AR_<name>`` from the environment, else from the site file, else the default."""
     value = os.environ.get("AR_" + name)
-    if name == "WORK_ITEM" and value is not None:
-        return value  # empty: no work note
+    if value is None:
+        value = site_values().get("AR_" + name)
+    if name in ("WORK_ITEM", "RELAY_SYNC", "LABEL_PREFIXES", "PROXY_HOST") and value is not None:
+        return value  # empty: no work note, no relay job, no extra prefixes, no host
     return value or DEFAULTS[name]
+
+
+def cfg_list(name):
+    return tuple(part.strip() for part in cfg(name).split(",") if part.strip())
+
+
+def tunnels():
+    return cfg_list("TUNNELS")
+
+
+def relay_sync():
+    return cfg("RELAY_SYNC").strip()
+
+
+def prefixes():
+    return (OWN_PREFIX, *cfg_list("LABEL_PREFIXES"))
+
+
+def short(label):
+    return label.rsplit(".", 1)[-1] if label.startswith(OWN_PREFIX) else label
 
 
 def hhmm(ts):
@@ -146,7 +197,7 @@ class Host:
         rows = []
         for line in out.splitlines()[1:]:
             parts = line.split("\t")
-            if len(parts) == 3 and parts[2].startswith(PREFIXES):
+            if len(parts) == 3 and parts[2].startswith(prefixes()):
                 try:
                     rows.append((parts[2], None if parts[0] == "-" else int(parts[0]), int(parts[1])))
                 except ValueError:
@@ -254,7 +305,7 @@ def check_ssh(host, mem, dry, p):
 
 
 def check_tunnel(host, p):
-    loaded = [label for label in TUNNELS if host.job(label) is not None]
+    loaded = [label for label in tunnels() if host.job(label) is not None]
     if not loaded:
         p.add("tunnel", "skip", "kein Tunnel-Agent geladen")
         return None
@@ -267,24 +318,26 @@ def check_tunnel(host, p):
 
 
 def check_relay(host, mem, dry, tunnel_up, p):
-    job = host.job(RELAY_SYNC)
+    label = relay_sync()
+    job = host.job(label) if label else None
     if job is None:
-        return p.add("relay", "skip", "client-relay-sync nicht geladen")
+        return p.add("relay", "skip", f"{short(label)} nicht geladen" if label else "kein Relay-Sync eingerichtet")
+    name = short(label)
     if job["pid"] is not None:
-        return p.add("relay", "wait", "client-relay-sync läuft gerade")
+        return p.add("relay", "wait", f"{name} läuft gerade")
     if job["last_exit"] == 0:
-        return p.add("relay", "ok", "client-relay-sync Exit 0")
+        return p.add("relay", "ok", f"{name} Exit 0")
     if not tunnel_up:
-        return p.add("relay", "wait", f"client-relay-sync Exit {job['last_exit']}, wartet auf den Tunnel")
+        return p.add("relay", "wait", f"{name} Exit {job['last_exit']}, wartet auf den Tunnel")
     kicks = mem.get("relay_kicks", 0)
     if kicks >= RELAY_KICKS:
-        return p.add("relay", "fail", f"client-relay-sync Exit {job['last_exit']} nach {kicks} Anstößen:"
-                     " ~/Library/Logs/client-relay-sync.log lesen")
+        return p.add("relay", "fail", f"{name} Exit {job['last_exit']} nach {kicks} Anstößen:"
+                     f" ~/Library/Logs/{name}.log lesen")
     if dry:
-        return p.add("relay", "wait", f"client-relay-sync Exit {job['last_exit']} (würde neu anstoßen)")
-    host.kickstart(RELAY_SYNC)
+        return p.add("relay", "wait", f"{name} Exit {job['last_exit']} (würde neu anstoßen)")
+    host.kickstart(label)
     mem["relay_kicks"] = kicks + 1
-    return p.add("relay", "wait", f"client-relay-sync Exit {job['last_exit']}, nach dem Tunnel neu angestoßen")
+    return p.add("relay", "wait", f"{name} Exit {job['last_exit']}, nach dem Tunnel neu angestoßen")
 
 
 def check_pac(host, p):
@@ -312,8 +365,9 @@ def browser_hint(host, pac_job, p):
                     if user == me and start and start < pac_start
                     and cmd.split(" --", 1)[0].endswith(f"/{name}.app/Contents/MacOS/{name}")})
     if early:
-        p.add("browser", "hint", f"{', '.join(early)} lief vor dem PAC-Server ({hhmm(pac_start)}): bei 503 von"
-              " git.example.invalid den Browser neu starten oder chrome://net-internals/#proxy → Re-apply settings")
+        origin = f" von {cfg('PROXY_HOST')}" if cfg("PROXY_HOST") else " hinter dem Proxy"
+        p.add("browser", "hint", f"{', '.join(early)} lief vor dem PAC-Server ({hhmm(pac_start)}): bei 503{origin}"
+              " den Browser neu starten oder chrome://net-internals/#proxy → Re-apply settings")
 
 
 def check_agent_run(host, mem, dry, ready, p, deadline):
@@ -360,7 +414,7 @@ def check_agent_run(host, mem, dry, ready, p, deadline):
 
 
 def job_hints(host, p):
-    handled = {SSH_ADD, RELAY_SYNC, PACSERVER, AGENT_RUN, SELF, *TUNNELS}
+    handled = {SSH_ADD, relay_sync(), PACSERVER, AGENT_RUN, SELF, *tunnels()}
     bad = [f"{label} ({status})" for label, pid, status in host.jobs()
            if pid is None and status != 0 and label not in handled
            and not (label == WATCHDOG and status == 1)]  # coord-watchdog exit 1 = findings

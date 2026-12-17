@@ -39,11 +39,19 @@ Kind: `software` when the result is a change in a repository (the stage ladder
 decisions, paperwork (stages `open`, `active`, `done`, plus `blocked`,
 `parked`, `dropped`). The ladders never mix.
 
-Privacy: life items are readable by every coordinator token and part of the
-export until private to-dos exist. Title and notes may name the matter
-("Buchhaltung Dezember 2026"), never amounts, account data, health details,
-names of private counterparties or client content; those stay where
-they are and the note says where ("Belege in Paperless").
+What goes into the work app (owner 2026-12-16: „Alles darf in die
+Work-App. Ausnahmen nur nach Rückfrage.", ops-meta
+`reviews/system-szenarien-20261216.md`): titles, notes, decisions and
+evidence may hold what the work needs, amounts, account data, health details,
+private counterparties and client content included; every client's work goes
+under its normal topic like any other (owner 2026-12-17, no client exception).
+Leave something out of the work app only after asking the owner. Unchanged:
+
+- nothing private goes into ops-meta or any other repository; there a note
+  says where it is ("Details im Item buchhaltung-2026-12");
+- secrets and tokens (passwords, API keys, access tokens, PINs, cookies) are
+  never written anywhere, the work app included; name where they live
+  instead ("Zugang im Passwortmanager").
 
 ## 1. Start: search, key, create or return
 
@@ -78,9 +86,9 @@ they are and the note says where ("Belege in Paperless").
      --title "..." --summary "..." --owner <who acts next> --checked-at now
    ```
 
-   `--project` is the topic (coordination slug: `client`, `websites`,
-   `podcast`, `pipy`, `daybook`, `buero-haushalt`, `auto`, `betrieb`,
-   `agenten`, `spielwiese`; `inbox` when unclear) for a life item, the
+   `--project` is the topic (a coordination slug from the private topic list
+   `~/.config/agent-stuff/topics.md`, or `work coord list`; e.g. `podcast`,
+   `buero-haushalt`, `auto`; `inbox` when unclear) for a life item, the
    repository for a software item. Optional `--due-on YYYY-MM-DD
    --due-source "<where the deadline comes from>"` (a proposal until the
    owner confirms it on the item page) and `--wanted-on YYYY-MM-DD` (the
@@ -91,6 +99,23 @@ they are and the note says where ("Belege in Paperless").
    - `exists <key> (...), unchanged`: read it (`work show <key>`, `work
      notes <key>`) and continue on it; with `merged into <target>` continue
      on the target.
+5. **Name the session** after the item key (owner 2026-12-17) as soon as the
+   key is settled: the title is the key itself, e.g.
+   `buchhaltung-steuer-2026-11` (with `merged into <target>` the target's
+   key).
+   - Claude Desktop: load the tool with ToolSearch
+     `select:mcp__ccd_session_mgmt__set_session_title` and call it with the
+     key.
+   - Happy, Codex, Pi: a title or rename tool the client offers (in Claude
+     Code inside Happy: ToolSearch for "session title"); Pi takes a name only
+     at its start (`pi --name <key>`).
+   - No way to set it (no such tool, or the call fails): the first status
+     message starts with the key („buchhaltung-steuer-2026-11: …"), so the
+     owner can rename the session by hand.
+
+   A coordinator session keeps its `[Topic]` name (`coordinator-start`,
+   section 2) and does not rename itself per item. A session that moves on to
+   another item renames itself to that key.
 
 ## 2. Claim it for this session
 

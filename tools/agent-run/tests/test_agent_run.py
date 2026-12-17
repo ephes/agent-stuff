@@ -2140,6 +2140,21 @@ class ScheduleTests(Base):
                           run["host_requirement"]))
         self.assertIn("B01 (Fix: a -> b)", run["brief"])
         self.assertEqual("studio", self.st.runs["impl-r250-podcast"]["host_requirement"])
+        # site repos (private site file or AGENT_RUN_STUDIO_ONLY) join the fixed studio-only list
+        with mock.patch.dict(os.environ, {"AGENT_RUN_STUDIO_ONLY": "client*, other"}):
+            self.assertTrue(schedule.studio_only("Client-ios"))
+            self.assertTrue(schedule.studio_only("other"))
+            self.assertTrue(schedule.studio_only("djdesk"))
+            self.assertFalse(schedule.studio_only("demo"))
+        with tempfile.TemporaryDirectory() as tmp:
+            site = Path(tmp) / "site.env"
+            site.write_text("# private\nAGENT_RUN_STUDIO_ONLY=client*\n")
+            env = {k: v for k, v in os.environ.items() if k != "AGENT_RUN_STUDIO_ONLY"}
+            env["AGENT_STUFF_SITE_ENV"] = str(site)
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertTrue(schedule.studio_only("client"))
+                site.unlink()
+                self.assertFalse(schedule.studio_only("client"))
         # a second plan of the same round creates nothing: the repos now have open runs
         again, skipped2 = schedule.plan_round(self.client, "scout250")
         self.assertEqual([], again)

@@ -66,9 +66,6 @@ jobs:
           - name: model-floor
             dir: tools/model-floor
             args: discover -s tests -t .
-          - name: client-daily-watch
-            dir: tools/client-daily-watch
-            args: discover -s tests -t .
           - name: lock-audit
             dir: tools/lock-audit
             args: discover -s tests -t .

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Session names (owner 2026-12-17): section 2 names the session at the start, the topic's name in
+  square brackets without "Koordination" (`[Stamm]`, `[Büro-Haushalt]`, `[Auto]`, `[Podcast]`),
+  in Claude Desktop with `mcp__ccd_session_mgmt__set_session_title` (loaded by ToolSearch), in
+  Happy, Codex and Pi with a title tool where the client has one (Pi: `--name` at the start),
+  otherwise at the start of the first status message. A topic without a name in the list takes
+  its slug, capitalized, with umlauts restored.
+- The topic table left the public skill (owner 2026-12-17: no client names in agent-stuff): the
+  skill reads slug, title, session name and projects from the private, chezmoi-managed
+  `~/.config/agent-stuff/topics.md` and from `work coord list`. Prompts unchanged.
+
 - The Stamm has no subject topic (owner 2026-12-17): without a topic `coordinator-start` registers
   it under its own key `stamm` (title `Stamm`, no projects, heartbeat `coord-stamm`), no longer as
   `agenten`. `agenten` (Agenten & Steuerung) becomes a topic coordination of its own once enough

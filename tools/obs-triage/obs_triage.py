@@ -162,11 +162,36 @@ def mask_secrets(text: str) -> str:
 
 
 PROJECT = re.compile(r"[a-z0-9][a-z0-9_.-]{0,40}")  # used with fullmatch
-OWN_LABELS = re.compile(r"^(de\.wersdoerfer\.|local\.|eu\.example\.|org\.ops-library\.|com\.ollama\.)")
+OWN_LABEL_PREFIXES = ("de.wersdoerfer.", "local.", "org.ops-library.", "com.ollama.")
 
 
 def env(name: str, default: str) -> str:
     return os.environ.get(name) or default
+
+
+def site_value(name: str) -> str:
+    """``name`` from the environment, else from the private site file (chezmoi
+    ``~/.config/agent-stuff/site.env``, ``AGENT_STUFF_SITE_ENV`` names another), else empty."""
+
+    if name in os.environ:
+        return os.environ[name]
+    path = Path(os.environ.get("AGENT_STUFF_SITE_ENV") or Path.home() / ".config/agent-stuff/site.env")
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ""
+    for line in lines:
+        key, sep, value = line.strip().partition("=")
+        if sep and key.strip() == name:
+            return value.strip().strip("'\"")
+    return ""
+
+
+def own_label_prefixes() -> tuple[str, ...]:
+    """The fixed prefixes plus the site's own (``OBS_TRIAGE_LABEL_PREFIXES``, comma list)."""
+
+    extra = (part.strip() for part in site_value("OBS_TRIAGE_LABEL_PREFIXES").split(","))
+    return OWN_LABEL_PREFIXES + tuple(part for part in extra if part)
 
 
 def state_dir() -> Path:
@@ -278,13 +303,14 @@ def launchd_jobs(errors: list[str] | None = None) -> list[dict[str, Any]]:
 
     jobs = []
     domains = [("system", SYSTEM_DAEMONS), (f"gui/{os.getuid()}", Path.home() / "Library/LaunchAgents")]
+    prefixes = own_label_prefixes()
     for domain, directory in domains:
         try:
             names = sorted(p.stem for p in directory.glob("*.plist"))
         except OSError:
             continue
         for label in names:
-            if not OWN_LABELS.match(label):
+            if not label.startswith(prefixes):
                 continue
             try:
                 done = subprocess.run(

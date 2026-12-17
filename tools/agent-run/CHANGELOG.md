@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `plan-round`: the studio-only repos are `fitness20`, `podcast` and `djdesk` plus the names or
+  globs in `AGENT_RUN_STUDIO_ONLY` (environment, or the private site file
+  `~/.config/agent-stuff/site.env`); site repos are no longer named in the code.
+
 - After a reboot (ops-meta `reviews/reboot-resilienz-20261216.md`, proposal 3): `deliver` settles
   an attempt created before the host's last boot at once (no process outlives a reboot), without
   the process-group, relay and starting-grace checks, so a pgid reused after the boot no longer

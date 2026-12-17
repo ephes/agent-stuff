@@ -151,7 +151,7 @@ has the procedure and the topic list.
 A campaign brief may override these values; every worker brief repeats the
 campaign's values, because workers see nothing else.
 
-| Setting | Default | Example: client frontend deep cleanup (owner, 2026-11-11) |
+| Setting | Default | Example: a client frontend deep cleanup (owner, 2026-11-11) |
 |---------|---------|-----------------------------------------------------------|
 | Codex worker | `gpt-6.2-sol` at `medium` | effort `high` |
 | Codex model for hard problems | `gpt-6.3-astra` at `high`, opt-in per job, recorded | same |
@@ -568,5 +568,13 @@ add-on) and:
   request that cleanup. Classes B and C stay for the owner
   (`~/.local/state/workspace-gc/latest.txt`).
 - Restricted areas stay untouched (e.g. a stopped investigation). Real
-  financial or personal data only in attended sessions with explicit owner
-  authorization. Never print or commit tokens.
+  financial or personal data are worked on only in attended sessions with
+  explicit owner authorization.
+- What may be written where (owner 2026-12-16: „Alles darf in die Work-App.
+  Ausnahmen nur nach Rückfrage."): the work app takes everything the work
+  needs, private and client content included, every client under its normal
+  topic (no client exception, owner 2026-12-17); leave something out only
+  after asking the owner. Nothing private goes into ops-meta or any other
+  repository, public ones above all (agent-stuff names no client). Secrets
+  and tokens are never written anywhere, the work app included, and never
+  printed or committed.

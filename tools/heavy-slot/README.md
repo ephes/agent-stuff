@@ -267,7 +267,7 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
 A slot stands for four CPUs. The coordination rules allow a test run at most four parallel workers
 (`coordination/rules/common.md`: "not -n auto"), but nothing held a command to that when the count
 came from the repo's own configuration. Owner 2026-12-09, after the first look at the admission
-log: client-frontend's `addopts` say `-n auto`, its conftest answers that with up to eight workers,
+log: a client frontend's `addopts` say `-n auto`, its conftest answers that with up to eight workers,
 and one such run beside three others took the Studio's load to 18, over the threshold of 16, while
 a slot was free.
 
@@ -275,7 +275,7 @@ a slot was free.
   holds one slot) has `PYTEST_XDIST_AUTO_NUM_WORKERS=4` and
   `PYTHON_CPU_COUNT=4` in its environment. pytest-xdist takes the first for `-n auto` and
   `-n logical`. Python 3.13 and later answers `os.cpu_count()` and `os.process_cpu_count()` with
-  the second: that reaches a repo that works out its worker count itself (client-frontend's
+  the second: that reaches a repo that works out its worker count itself (a client frontend's
   `pytest_xdist_auto_num_workers` hook) and the default size of Python's process and thread pools.
 - **What stays as it is.** A count on the command line (`pytest -n 8`), and everything that asks
   neither pytest-xdist nor Python: `xcodebuild`, `cargo`, native thread pools.

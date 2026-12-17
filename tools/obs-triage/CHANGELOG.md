@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `launchd-check`: label prefixes that belong to one site are no longer in the code; besides
+  `de.wersdoerfer.`, `local.`, `org.ops-library.` and `com.ollama.` it reads
+  `OBS_TRIAGE_LABEL_PREFIXES` (comma list) from the environment or from the private site file
+  `~/.config/agent-stuff/site.env` (chezmoi). Without it such jobs are no longer checked.
+
 - A round killed after its 25 minutes now logs the last line Claude wrote to stderr
   (`claude killed after <s> s: ...`, token redacted, `(no output on stderr)` when there was
   none). On 16.12.2026 the first round hung without a trace: the Claude CLI on Studio
@@ -80,7 +85,7 @@
 - `launchd-check` skips a plist launchd has not loaded (`launchctl print`
   exit 113, "Could not find service") instead of counting it in `errors`:
   on the Studio five jobs kept unloaded on purpose (opsgate API and runner,
-  Daybook photos-offload and voice-memo-attention, the client windows
+  Daybook photos-offload and voice-memo-attention, a client's windows
   publisher) held Nyxmon's "Studio launchd crash loops" check in a
   permanent warning. Other failures and timeouts still count.
 

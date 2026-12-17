@@ -15,19 +15,19 @@ until every check passes:
 |---|---|---|
 | network | DNS answers for `AR_NET_HOST` (github.com) | waits |
 | ssh-agent | `ssh-add -l` shows at least as many keys as this host had before (learned in `state.json`, also by a `missed` run); the exit code of `de.wersdoerfer.ssh-add-keychain` counts only while no count is learned, because `ssh-add --apple-load-keychain` also exits 1 without a word when every key is loaded (studio and atlas, 2026-12-16) | kickstarts the job again, up to 5 times, 30 s apart; keys there but no count learned and still exit 1: a hint, and the count is learned for the next boot |
-| tunnel | 127.0.0.1:`AR_TUNNEL_PORT` (21443) accepts (`eu.example.client.interactive-tunnel` on studio, `de.wersdoerfer.staging-socks` on atlas) | waits (both are KeepAlive jobs) |
-| client-relay-sync | its last exit is 0 | kickstarts it once the tunnel is open, up to 2 times |
+| tunnel | 127.0.0.1:`AR_TUNNEL_PORT` (21443) accepts, checked when one of the `AR_TUNNELS` jobs is loaded (default `de.wersdoerfer.staging-socks`; the site file adds studio's tunnel job) | waits (KeepAlive jobs) |
+| relay sync | the `AR_RELAY_SYNC` job's last exit is 0 (no job configured: skipped) | kickstarts it once the tunnel is open, up to 2 times |
 | PAC server | `AR_PAC_URL` answers 200 | waits (KeepAlive job) |
 | agent-run | `agent-run after-boot --json` exits 0 and nothing is pending | runs it once network and ssh keys are there (a restarted clerk fetches and pushes at once): attempts the reboot killed are settled, their runs restarted as `work run restart` would (coordinator token from `~/.config/work/env`) and started here; see the agent-run README. Runs it skipped (e.g. run as `vibe`) or the work app refused become a hint for the owner |
 
 A check whose LaunchAgent is not loaded on the host is skipped. Hints, which do not block:
 
 - a Chromium browser (Helium, Chrome, Brave, Arc, ...) that started before the PAC server took the
-  direct route; git.example.invalid answers that with 503. Remedy: restart the browser or
-  `chrome://net-internals/#proxy` → "Re-apply settings" (chezmoi README, "client proxy after a
-  reboot");
-- other `de.wersdoerfer.*`/`eu.example.*` LaunchAgents with a last exit ≠ 0 (coord-watchdog's exit 1
-  means findings and is left out).
+  direct route; the host behind the proxy (`AR_PROXY_HOST`) answers that with 503. Remedy: restart
+  the browser or `chrome://net-internals/#proxy` → "Re-apply settings" (the proxy section of the
+  chezmoi README);
+- other LaunchAgents with a last exit ≠ 0 whose label starts with `de.wersdoerfer.` or one of the
+  `AR_LABEL_PREFIXES` (coord-watchdog's exit 1 means findings and is left out).
 
 A boot first seen more than `AR_WINDOW_MIN` (60) minutes after the login (loginwindow's start), for
 example right after the agent was installed, is only recorded as `missed`: nothing is kickstarted,
@@ -55,7 +55,24 @@ coord-watchdog reports separately when the Studio booted after the coordinator's
 
 `--once` makes one pass without waiting. Settings are `AR_*` environment variables (`STATE_DIR`,
 `WINDOW_MIN`, `DEADLINE_MIN`, `INTERVAL_S`, `TUNNEL_PORT`, `PAC_URL`, `NET_HOST`, `WORK_ITEM`,
-`WORK_BIN`, `AGENT_RUN_BIN`, `PYTHON_BIN`, `NOTIFY`).
+`WORK_BIN`, `AGENT_RUN_BIN`, `PYTHON_BIN`, `NOTIFY`, `TUNNELS`, `RELAY_SYNC`, `LABEL_PREFIXES`,
+`PROXY_HOST`).
+
+## Site file
+
+Labels and hosts that belong to one site, not to this public tool, are not in the code: the
+private, chezmoi-managed `~/.config/agent-stuff/site.env` (`AGENT_STUFF_SITE_ENV` names another
+file) holds them as `KEY=VALUE` lines, the environment wins over it. Without the file only the
+neutral defaults apply (tunnel `de.wersdoerfer.staging-socks`, no relay sync job, prefix
+`de.wersdoerfer.`, PAC `http://127.0.0.1:21444/proxy.pac`, no proxy host). Keys:
+
+| Key | Meaning |
+|---|---|
+| `AR_TUNNELS` | comma list of tunnel job labels |
+| `AR_RELAY_SYNC` | label of the relay sync job (empty: none) |
+| `AR_LABEL_PREFIXES` | comma list of label prefixes besides `de.wersdoerfer.` for the exit hints |
+| `AR_PAC_URL` | the PAC URL the PAC server serves |
+| `AR_PROXY_HOST` | the host the browser hint names |
 
 ## Not done here
 
