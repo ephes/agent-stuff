@@ -186,6 +186,16 @@ owner the selection:
   Der Anbieter will morgen Bescheid. Nach deiner Besichtigung zu eng. Ich
   empfehle abzusagen. Einverstanden?“ Nothing important: say so („Heute
   nichts Wichtiges.“).
+- **Mails stay open** (`work-session`, section 0): a mail whose only
+  progress is an agent's text or draft is unanswered until it went out with a
+  text the owner wrote or approved, or the owner decided none is needed. Show
+  it as „unbeantwortet, mit dir von vorn durchgehen“, never as done or as
+  „Entwurf liegt, nur noch senden“; a text the owner wrote stays their own
+  next step. An item closed on an agent's text alone is the one item
+  [Journal] corrects itself: `work upsert <slug> --stage open --owner jochen
+  --next-action "mit Jochen von vorn durchgehen" --expect-updated-at
+  <updated_at> --checked-at now --coordination journal@<version>` and a `work
+  note` saying why. [Journal] writes no mail text unless the owner asks.
 - **Record** exactly what was shown, also 0 points, right after showing it;
   the note starts with „Tagesauswahl“ (an urgent point's with „Dringend“):
 
@@ -201,7 +211,8 @@ owner the selection:
   notes: `work note <slug> "Antwort von Jochen (Journal, <date>) auf
   „<question as shown>“: <answer>" --coordination journal@<version>`. The
   coordination reads it at its next check (`coordinator-start` section 7)
-  and acts; [Journal] does not act on other topics' items itself.
+  and acts; [Journal] does not act on other topics' items itself (one
+  exception: reopening a mail item closed on an agent's text, above).
 
 **Urgent with no session open**: the owner wants Telegram for this (16.12.).
 The existing Telegram route (Nyxmon on macmini) only carries fixed digests of

@@ -411,6 +411,14 @@ retire them as `dropped`.
   owner-controlled import), ask again (`400`, `details.stage` says so).
   Re-sending `accepted` for an accepted item is allowed; token stage changes do
   not void the answer.
+- **A mail an agent wrote is not done** (owner 2026-12-17; `work-session`,
+  section 0): until a mail went out with a text the owner wrote or approved
+  (or the owner decided that none is needed), an agent's text or draft for it is material only, also next to a text the
+  owner began and also when the owner asked for it. Its item is never `done`
+  and never waits on sending on such a text: it stays or goes back to `open`
+  (a `dropped` one stays dropped, below), owner `jochen`, next action „mit
+  Jochen von vorn durchgehen“; its summary, notes and next action never say
+  „Entwurf liegt“ or „Text fertig, du sendest“.
 - **Only the owner reopens `dropped`**: a token gets 400 moving out of it, and
   an approve answer does not reopen it. Raise it in the weekly chat check (as a
   C-class ask only if it is one). Tokens may still drop items and edit other

@@ -229,6 +229,13 @@ campaign's values, because workers see nothing else.
   never tell workers to ask for acceptance. Acceptance asks are rare, for
   things only the owner can check (`work-ledger`, Rules); when in doubt, do not
   ask.
+- **Mails** (owner 2026-12-17; the rule is `work-session`, section 0): a
+  mail text or draft a worker or coordinator wrote is not a result. The
+  coordination's state, its `Für Jochen:` lines and its reports never say
+  „Text fertig, du sendest“ or „Entwurf liegt“; until the mail went out with a
+  text the owner wrote or approved, or the owner decided none is needed, it is „unbeantwortet, mit Jochen von vorn
+  durchgehen“. Briefs order a mail draft only when the
+  owner explicitly asked for one, and never the sending.
 - Stacked branches (e.g. security fixes on the same files) base each on the
   previous unmerged branch; the brief states the merge order.
 

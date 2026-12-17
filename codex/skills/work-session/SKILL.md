@@ -46,6 +46,22 @@ The rule (proposal section 4):
 | "Heute Stellplatz besichtigt, zu eng" | no new item: a result note on the existing item (`auto-stellplatz`) |
 | "Gestern beide Autos Probe gefahren" | yes, already done: `work done` with yesterday's date (section 6) |
 
+**Mails: an agent's text is not an answer** (owner 2026-12-17, said several
+times). Until a mail went out with a text the owner wrote or approved, or the
+owner decided that none is needed, a text or draft an agent wrote for it counts neither as done nor as "draft ready",
+also next to a text the owner began and left, and also when the owner asked
+for that draft: the owner never approved it, usually started the matter and
+left it, and such texts are often unusable. The state of that mail is
+„unbeantwortet, mit Jochen von vorn durchgehen“: its item stays or goes back
+to `open` (never `done`, never waiting to be sent; a `dropped` one only the
+owner reopens), owner `jochen`, next action „mit Jochen von vorn
+durchgehen“; a note may mention the agent's text as material, never as the
+result. A text the owner wrote or approved stays the owner's next step. Agents
+write a draft (in the mail program or as text) only when the owner explicitly
+asks for one in that matter, and never send a mail. No session, worker or
+coordination reports „Text fertig, du sendest“ or „Entwurf liegt“ as the
+state of a mail.
+
 Kind: `software` when the result is a change in a repository (the stage ladder
 `idea` ... `installed`); `life` for everything else, errands, research,
 decisions, paperwork (stages `open`, `active`, `done`, plus `blocked`,
@@ -217,7 +233,10 @@ the item or the owner confirms it; never replay a whole conversation.
   http(s) only; a result without a link is described in the note
   ("Bestätigung per Mail vom 16.12."), and then the upsert sends no
   `--evidence` at all. `accepted` stays the owner's,
-  and only for software.
+  and only for software. A mail item is done once the mail went out with a
+  text the owner wrote or approved, or the owner decided that none is
+  needed; an agent's text or draft never closes it, also one the owner asked
+  for (section 0).
 - **Software item**: the strongest verified stage of the ladder (`merged`,
   `installed`), as in `work-ledger`; release the session too.
 - Stopping without finishing: a handover note with the next step, then

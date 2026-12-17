@@ -5,6 +5,16 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Mails an agent wrote (owner 2026-12-17): until a mail went out with a text the owner wrote or
+  approved, a text or draft an agent wrote for it counts neither as done nor as "Entwurf liegt" (also
+  one the owner asked for); the mail stays "unbeantwortet, mit Jochen von vorn durchgehen" (item `open`,
+  owner `jochen`, that next action), and agents write a draft only when the owner explicitly asks and
+  never send. The rule is in `work-session` section 0 (with the closeout line in section 4: done once
+  sent with the owner's text or once the owner decided no mail is needed);
+  `work-ledger` (Rules) keeps such items off `done` and "waiting to be sent", `journal` shows them as
+  open in the daily selection and reopens an item closed on an agent's text alone, `multi-agent-coordination` keeps "Text fertig, du sendest" and
+  "Entwurf liegt" out of states, `Für Jochen:` lines, reports and briefs.
+
 - Coordinations in Happy (owner 2026-12-17, after [Auto] moved to Happy): `coordinator-start` says a
   Happy coordination runs as a task (or bot), never as a thread, since `create_subtask` works only from
   tasks, bots and subtasks; one started in a thread tells the owner at once and proposes the move (the
