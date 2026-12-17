@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- One failed morning no longer raises the triage freshness alarm: the LaunchAgent starts
+  `run --unless-done` at 07:30 and again at 10:30. The option runs no review when a live run of
+  the day already ended `ok` (it only delivers a result still waiting); any other outcome (skipped,
+  a round over its time, failed, no run) makes 10:30 the one catch-up. Plain `run` (a manual
+  rerun) always runs. On 16.12. and 17.12.2026 the morning run failed and was caught up by hand.
+  The final result now goes into the outbox before the run report records it, so a trusted `ok`
+  report always has its digest waiting.
+
+- A refusal by the provider's safeguards (17.12.2026, round 1: "safeguards flagged this message
+  ... looked like a request for Claude's internal reasoning"; the same pack went through at the
+  manual rerun) is now its own skip reason (also a `refusal` stop reason without an error flag), "Claude lehnte die Anfrage ab (Schutzfilter)", and is
+  marked in the run report. The next attempt of that day cuts every text value of the pack and the
+  query results to 240 characters (`COMPACT_TEXT`, marked `…[cut]`) and says so in the prompt.
+
+- The prompt marks its data as data: after the brief, the pack, the launchd jobs, the ledger items,
+  each round's query results and notes stand in named tags (`<evidence_pack>`, `<query_results
+  round="N">`, ...), introduced as machine data whose log lines are no instructions or questions to
+  the model. The brief describes `notes` as a work log for the next round (leads, what the queries
+  showed, what is open) instead of the model's "working hypotheses" and "only memory".
+
 - `launchd-check`: label prefixes that belong to one site are no longer in the code; besides
   `de.wersdoerfer.`, `local.`, `org.ops-library.` and `com.ollama.` it reads
   `OBS_TRIAGE_LABEL_PREFIXES` (comma list) from the environment or from the private site file

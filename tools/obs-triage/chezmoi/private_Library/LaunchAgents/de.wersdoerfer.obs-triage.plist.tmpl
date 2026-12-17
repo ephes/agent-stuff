@@ -4,7 +4,10 @@
 <dict>
     <!-- Managed by chezmoi; edit the source template, not this file.
 
-         Daily at 07:30: the observability review. Fetches macmini's evidence
+         Daily at 07:30, and at 10:30 once more as the catch-up (the
+         unless-done option: a day whose run already ended ok is not run
+         again; after a refusal the catch-up cuts the log text short): the
+         observability review. Fetches macmini's evidence
          pack (built at 06:30) over root SSH, lets Claude without tools
          (claude-opus-5-5, medium, claude-katharina account; no fallback
          model) review the day with
@@ -20,6 +23,7 @@
         <string>{{ .brew_prefix }}/opt/python@3/libexec/bin/python</string>
         <string>{{ .chezmoi.homeDir }}/projects/agent-stuff/tools/obs-triage/bin/obs-triage</string>
         <string>run</string>
+        <string>--unless-done</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>
@@ -29,12 +33,20 @@
         <string>obs-triage</string>
     </dict>
     <key>StartCalendarInterval</key>
-    <dict>
-        <key>Hour</key>
-        <integer>7</integer>
-        <key>Minute</key>
-        <integer>30</integer>
-    </dict>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>7</integer>
+            <key>Minute</key>
+            <integer>30</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>10</integer>
+            <key>Minute</key>
+            <integer>30</integer>
+        </dict>
+    </array>
     <key>ProcessType</key>
     <string>Background</string>
     <key>StandardOutPath</key>

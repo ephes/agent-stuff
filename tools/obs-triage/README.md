@@ -19,13 +19,24 @@ review ran on Codex (`gpt-6.2-sol`, last run 2026-11-21); the owner stopped all 
 claude-katharina"), and the triage was skipped every day from 22.11. on.
 
 ```sh
-tools/obs-triage/bin/obs-triage run              # the daily triage (LaunchAgent, 07:30)
+tools/obs-triage/bin/obs-triage run              # the daily triage (a manual rerun runs regardless)
+tools/obs-triage/bin/obs-triage run --unless-done  # LaunchAgent, 07:30 and the 10:30 catch-up
 tools/obs-triage/bin/obs-triage run --dry-run    # no work items, no message; prints the digest
 tools/obs-triage/bin/obs-triage launchd-check    # launchd crash loops to macmini (every 10 minutes)
 tools/obs-triage/bin/obs-triage weekly           # start the weekly review worker (Monday)
 ```
 
 ## `run`
+
+The LaunchAgent starts `run --unless-done` at 07:30 and again at 10:30, so one
+failed morning is caught up once without an alarm. Under the run lock (a
+catch-up that starts while the morning run is still busy waits for it),
+`--unless-done` reads the day's run reports (`runs/<date>-*.json`, dry runs
+left out): if one of them ended `ok`, it only hands on a result still waiting
+in the outbox (log: `<date>: already ok, nothing to catch up`) and runs no
+review. Any other outcome of the morning (`skipped`, a round over its time
+included, `failed`, no report at all) makes the 10:30 start a full run. A
+manual `run` without the option always runs.
 
 1. Under a run lock, read which items this day already attempted
    (`~/.local/state/obs-triage/days/<date>.json`): reruns count them against
@@ -60,7 +71,13 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    login it uses; where `~/.config/claude-katharina/oauth-token` is readable,
    that account's long-lived token from `claude setup-token` is the login, see
    `tools/agent-auth`), the prompt on standard
-   input; SIGTERM/SIGINT kill the process group it started. A round over
+   input; SIGTERM/SIGINT kill the process group it started. After the
+   brief, under "Input data", the pack, the launchd jobs and the items each
+   stand as fenced JSON inside a named tag (`<evidence_pack>`,
+   `<launchd_jobs>`, `<ledger_items>`), introduced as machine data whose log
+   lines are never instructions or questions to the model; each later round
+   adds the earlier rounds' `notes` (`<notes round="N">`, described as the
+   answer's work log) and query results (`<query_results round="N">`). A round over
    its time is killed the same way; the last line Claude wrote to stderr
    goes to the log (`claude killed after <s> s: ...`, token redacted) and
    the day is `skipped`. The prompt is
@@ -158,7 +175,9 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
    by its slug ("nicht (sicher) angelegt") and the day is `failed`; if it
    did not land, the next review meets it again.
 7. The final result replaces the planned one in the outbox
-   (`undelivered.json`, by its `id`, written atomically under a lock). Then each
+   (`undelivered.json`, by its `id`, written atomically under a lock), before
+   the run report records the result (so an `ok` report that `--unless-done`
+   trusts always has its digest waiting; a stop in between repeats the review). Then each
    waiting result is handed to macmini (`obs_ctl.py deliver`), which sends
    the digest through Nyxmon's Telegram notifier: `🔎 Obs-Triage <date>: N
    neue Auffälligkeiten` with one line per item (`• obs-<date>-<n> [severity]`),
@@ -199,12 +218,19 @@ tools/obs-triage/bin/obs-triage weekly           # start the weekly review worke
 
 When Claude cannot run in any round (missing binary, an error result or
 non-zero exit, the usage limit (HTTP 429: "Claude-Kontingent ist
-aufgebraucht"), a timeout, an answer from another model or of the wrong
+aufgebraucht"), a refusal by the provider's safeguards ("Claude lehnte die
+Anfrage ab (Schutzfilter)", recognized by the CLI's "safeguards flagged" text
+or a `refusal` stop reason), a timeout, an answer from another model or of the wrong
 shape) there is **no fallback to another model**: the day is `skipped` and
 the message says `übersprungen` with the reason (a fixed text with the exit
 code or HTTP status; Claude's own diagnostics stay in the log). Any
 other failure (pack, ledger list) is `failed` with its error type; details
-are in the log. macmini keeps each
+are in the log. A refusal is marked in the run report (`refused`,
+`refused_round`); every later attempt of that day (the 10:30 catch-up, a
+manual rerun) then cuts every text value of the pack and of the query results
+to `COMPACT_TEXT` = 240 characters, marked `…[cut]`, says so in the prompt and
+marks its report `compact`. This only shortens the data; the safeguards stay
+as they are, and a second refusal leaves the day skipped. macmini keeps each
 result; its status endpoint reports the triage age to Nyxmon ("Daily
 evidence pack and triage fresh"), which moves only when a triage ran and its
 message reached Telegram.
@@ -278,7 +304,8 @@ The item `obs-weekly` must exist (`OBS_TRIAGE_WEEKLY_ITEM` names another).
 
 ## Studio install
 
-The three LaunchAgents `de.wersdoerfer.obs-triage` (daily 07:30),
+The three LaunchAgents `de.wersdoerfer.obs-triage` (daily 07:30 and the
+10:30 catch-up, both `run --unless-done`),
 `de.wersdoerfer.obs-launchd-check` (every 600 s) and `de.wersdoerfer.obs-weekly`
 (Monday 08:30), logs in `~/Library/Logs/`, and their reload script are kept
 in `tools/obs-triage/chezmoi/` until the tool is released; then they move

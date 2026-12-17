@@ -455,7 +455,7 @@ class RunTests(unittest.TestCase):
         second = (self.root / "prompt-2.txt").read_text()
         self.assertIn("rustfs looks odd", second)
         self.assertIn("web/app info hello", second)
-        self.assertTrue(second.startswith((self.root / "prompt-1.txt").read_text().split("## Your investigation")[0]))
+        self.assertTrue(second.startswith((self.root / "prompt-1.txt").read_text().split("## Investigation so far")[0]))
         self.assertEqual([i["slug"] for i in stubs.delivered()["new_items"]], [f"obs-{TODAY}-1"])
         report = json.loads(next((self.root / "state/runs").glob("*.json")).read_text())
         self.assertEqual([r["queries"] for r in report["rounds"]], [1, 0])
@@ -500,6 +500,126 @@ class RunTests(unittest.TestCase):
         first = {"notes": "n\udc80", "queries": [self.query("{x=\"\udc80\"}")], "findings": [], "known": [], "note": ""}
         (self.root / "answer-1.json").write_text(json.dumps(first))
         self.assertEqual(self.run_with(stubs), 0)
+        self.assertEqual((self.root / "rounds").read_text().strip(), "2")
+
+    def test_data_sits_in_named_tags_after_the_brief(self) -> None:
+        stubs = Stubs(self.root)
+        first = {"notes": "lead one", "queries": [self.query("{}")], "findings": [], "known": [], "note": ""}
+        (self.root / "answer-1.json").write_text(json.dumps(first))
+        self.assertEqual(self.run_with(stubs), 0)
+        second = (self.root / "prompt-2.txt").read_text()
+        brief, data = second.split("\n## Input data\n", 1)
+        self.assertTrue(brief.startswith("# Daily observability review"))
+        for tag in ("evidence_pack", "launchd_jobs", "ledger_items"):
+            self.assertEqual((data.count(f"<{tag}>"), data.count(f"</{tag}>")), (1, 1), tag)
+        self.assertIn('<notes round="1">\nlead one\n</notes>', data)
+        self.assertIn('<query_results round="1">', data)
+        self.assertNotIn("cut to", data)
+
+    def refusing_claude(self) -> None:
+        script(self.root / "claude", f"cat >/dev/null; echo x >> {self.root}/rounds\n"
+               "echo '{\"type\":\"result\",\"is_error\":true,\"api_error_status\":null,\"result\":"
+               "\"API Error: Opus 5.5\\u0027s safeguards flagged this message "
+               "(https://www.anthropic.com/legal/aup).\"}'; exit 1\n")
+
+    def test_a_refusal_is_its_own_skip_and_the_next_attempt_cuts_the_data(self) -> None:
+        stubs = Stubs(self.root)
+        (self.root / "pack.json").write_text(json.dumps({"date": TODAY, "logs": {"lines": ["a" * 1000]}}))
+        (self.root / "query-out.json").write_text(json.dumps({"results": [{"id": 1, "lines": ["q" * 1000]}]}))
+        self.refusing_claude()
+
+        self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
+
+        result = stubs.delivered()
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["detail"], "Claude lehnte die Anfrage ab (Schutzfilter)")
+        self.assertEqual(ot.digest_safe({**result, "format": 2})["message"], result["message"])
+        (report,) = ot.day_attempts(self.root / "state/runs", TODAY)
+        self.assertEqual((report["refused"], report["refused_round"]), (True, 1))
+
+        # The catch-up: the same day again, with every text value of the data cut short.
+        stubs = Stubs(self.root)
+        (self.root / "pack.json").write_text(json.dumps({"date": TODAY, "logs": {"lines": ["a" * 1000]}}))
+        (self.root / "query-out.json").write_text(json.dumps({"results": [{"id": 1, "lines": ["q" * 1000]}]}))
+        (self.root / "rounds").unlink()
+        (self.root / "answer-1.json").write_text(json.dumps(
+            {"notes": "n", "queries": [self.query("{" + "z" * 1000 + "}")], "findings": [], "known": [],
+             "note": ""}))  # fmt: skip
+        self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
+
+        first, second = ((self.root / f"prompt-{n}.txt").read_text() for n in (1, 2))
+        self.assertIn(f"cut to {ot.COMPACT_TEXT} characters", first)
+        self.assertIn("a" * ot.COMPACT_TEXT + ot.CUT, first)
+        self.assertNotIn("a" * (ot.COMPACT_TEXT + 1), first)
+        self.assertIn("q" * ot.COMPACT_TEXT + ot.CUT, second)
+        self.assertNotIn("q" * (ot.COMPACT_TEXT + 1), second)
+        self.assertNotIn("z" * ot.COMPACT_TEXT, second)  # the carried query text is cut too
+        self.assertIn("z" * 1000, (self.root / "query-in.json").read_text())  # but runs in full
+        self.assertEqual(stubs.delivered()["status"], "ok")
+        # (Within one second the tests' single process reuses the report name: the newest is the catch-up.)
+        newest = max((self.root / "state/runs").glob(f"{TODAY}-*.json"), key=lambda p: p.stat().st_mtime_ns)
+        self.assertTrue(json.loads(newest.read_text())["compact"])
+
+    def test_a_refusal_without_an_error_flag_is_still_a_refusal(self) -> None:
+        stubs = Stubs(self.root)
+        script(self.root / "claude", "cat >/dev/null\n"
+               f"echo '{{\"type\":\"result\",\"is_error\":false,\"stop_reason\":\"refusal\","
+               f"\"modelUsage\":{{\"{ot.MODEL}\":{{}}}},\"result\":\"\"}}'\n")
+        self.assertEqual(self.run_with(stubs), 0)
+        self.assertEqual(stubs.delivered()["detail"], "Claude lehnte die Anfrage ab (Schutzfilter)")
+        (report,) = ot.day_attempts(self.root / "state/runs", TODAY)
+        self.assertTrue(report["refused"])
+
+    def test_the_result_is_in_the_outbox_before_the_report_says_ok(self) -> None:
+        stubs = Stubs(self.root)
+        seen: list[bool] = []
+        real = ot.write_atomic
+
+        def spy(path: Path, text: str) -> None:
+            if path.parent.name == "runs" and '"result"' in text:
+                seen.append((self.root / "state/undelivered.json").exists())
+            real(path, text)
+
+        with mock.patch.object(ot, "write_atomic", spy):
+            self.assertEqual(self.run_with(stubs), 0)
+        self.assertEqual(seen, [True])
+
+    def test_unless_done_runs_again_only_until_the_day_is_ok(self) -> None:
+        stubs = Stubs(self.root)
+        script(self.root / "claude", "cat >/dev/null; exit 4\n")
+        self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
+        self.assertEqual(stubs.delivered()["status"], "skipped")
+
+        stubs = Stubs(self.root)  # Claude works again: the catch-up runs the day
+        self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
+        self.assertEqual(stubs.delivered()["status"], "ok")
+        self.assertEqual((self.root / "rounds").read_text().strip(), "1")
+        self.assertNotIn("cut to", (self.root / "prompt-1.txt").read_text())  # no refusal: the data stays whole
+
+        (self.root / "delivered.json").unlink()
+        logged: list[str] = []
+        with mock.patch.object(ot, "log", logged.append):
+            self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
+        self.assertEqual((self.root / "rounds").read_text().strip(), "1")  # no further model call
+        self.assertIn(f"{TODAY}: already ok, nothing to catch up", logged)
+        self.assertFalse((self.root / "delivered.json").exists())  # nothing waited
+
+        # Without the option a run happens anyway (the manual rerun).
+        self.assertEqual(self.run_with(stubs), 0)
+        self.assertEqual((self.root / "rounds").read_text().strip(), "2")
+
+    def test_unless_done_still_delivers_a_waiting_ok_result(self) -> None:
+        stubs = Stubs(self.root)
+        self.assertEqual(self.run_with(stubs, "--unless-done", deliver_exit=1), 1)
+        self.assertTrue((self.root / "state/undelivered.json").exists())
+        self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
+        self.assertEqual((self.root / "rounds").read_text().strip(), "1")
+        self.assertFalse((self.root / "state/undelivered.json").exists())
+
+    def test_dry_runs_do_not_count_as_done(self) -> None:
+        stubs = Stubs(self.root)
+        self.assertEqual(self.run_with(stubs, "--dry-run"), 0)
+        self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
         self.assertEqual((self.root / "rounds").read_text().strip(), "2")
 
     def test_old_results_give_way_when_they_grow_too_large(self) -> None:
@@ -1021,6 +1141,7 @@ class DigestTests(unittest.TestCase):
                         "⚠️ Obs-Triage 23.11.2026 übersprungen: Claude antwortete nicht mit dem verlangten Modell",
                         "⚠️ Obs-Triage 23.11.2026 übersprungen: Claude brauchte für eine Runde länger als 25 Minuten",
                         "⚠️ Obs-Triage 23.11.2026 übersprungen: Claude startete nicht (FileNotFoundError)",
+                        "⚠️ Obs-Triage 17.12.2026 übersprungen: Claude lehnte die Anfrage ab (Schutzfilter)",
                         "⚠️ Obs-Triage 19.11.2026 fehlgeschlagen (RuntimeError, siehe Log)",
                         "⚠️ Obs-Triage 19.11.2026 übersprungen: codex-quota-guard lief nicht (exit -15)"):  # fmt: skip
             self.assertEqual(ot.digest_safe({"date": "d", "format": 2, "message": message})["message"], message)
