@@ -1077,13 +1077,14 @@ class WorkAppMode(unittest.TestCase):
     def test_topic_coordination_without_sign_of_life(self):
         self.coords([self.coord("podcast", seen_min=130), self.coord("pipy", seen_min=20),
                      self.coord("websites", seen_min=None, client=""),  # no lead: the Stamm covers it
-                     self.coord("agenten", seen_min=500),  # the Stamm: the coordinator heartbeat speaks for it
+                     self.coord("stamm", seen_min=500),  # the Stamm: the coordinator heartbeat speaks for it
+                     self.coord("agenten", seen_min=200),  # a subject topic of its own, not the Stamm
                      self.coord("auto", seen_min=None, changed_min=30),  # handed over just now
                      self.coord("betrieb", seen_min=None, changed_min=300)])
         self.beats({"coordinator": 1, "watchdog-studio": 1, "coord-podcast": 130, "coord-pipy": 20})
         rc, out = self.run_check(args=("check", "-v"))
-        self.assertEqual((rc, sorted(self.keys(out))), (1, ["coord:betrieb", "coord:podcast"]))
-        self.assertIn("coordinations registered 6, stale 2", out)
+        self.assertEqual((rc, sorted(self.keys(out))), (1, ["coord:agenten", "coord:betrieb", "coord:podcast"]))
+        self.assertIn("coordinations registered 7, stale 3", out)
         calls = self.calls.read_text()
         # an owner step each: told at once, no diagnosis run
         self.assertIn("work note coord-watchdog Koordinations-Watchdog: Koordination ohne Lebenszeichen: coord:podcast:"
@@ -1099,7 +1100,7 @@ class WorkAppMode(unittest.TestCase):
     def test_unregistered_and_archived_topic_heartbeats(self):
         self.coords([self.coord("weihnachten-2026", seen_min=600, archived=True)], archived=True)
         self.beats({"coordinator": 1, "watchdog-studio": 1, "coord-mail": 180, "coord-fotos": 30,
-                    "coord-alt": 8 * 24 * 60, "coord-weihnachten-2026": 600, "coord-agenten": 300})
+                    "coord-alt": 8 * 24 * 60, "coord-weihnachten-2026": 600, "coord-stamm": 300})
         rc, out = self.run_check()
         self.assertEqual((rc, self.keys(out)), (1, ["coord:mail"]))
         self.assertIn("nicht registriert", self.calls.read_text())

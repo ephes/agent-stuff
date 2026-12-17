@@ -121,6 +121,8 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   fence `--coordination <topic>@<version>` on writes (412
   `coordination_replaced`: this session was replaced, stop), and the daily
   selection `work daily record FILE` / `work daily show [--day D] [--item S]`.
+  The Stamm is registered under its own key `stamm` (`coord-stamm`, no
+  projects), not under a subject topic such as `agenten`.
 - Workers inside a project slice do not write to the app; their coordinator
   does, after verifying the report.
 

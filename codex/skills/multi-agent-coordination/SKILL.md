@@ -87,13 +87,16 @@ has the procedure and the topic list.
   (`work coord propose`), the owner confirms on the coordination page, the
   version rises and the old session's fenced writes get 412. A stale lead is
   offered to the owner, never taken over unasked.
-- **The Stamm** (topic `agenten`) covers topics without a lead and keeps the
-  pipeline-wide duties (clerks, scheduler, usage, watchdog notes,
-  repos-sync) and the owner's daily 0-5 points; topic coordinators nominate
-  candidates in their state and dispatch only for their own topic's items.
-  One handler per run: a run of a topic with a registered lead is that
-  coordinator's even while its heartbeat is stale; its own (`agenten`) runs, clerk
-  runs and runs of topics without a lead are the Stamm's.
+- **The Stamm** has no subject topic (owner 2026-12-17): it is registered
+  under its own key `stamm` (heartbeat `coord-stamm`, no projects), covers
+  topics without a lead (`agenten` too, until that topic gets its own
+  coordination) and keeps the pipeline-wide duties (clerks, scheduler, usage,
+  watchdog notes, repos-sync) and the owner's daily 0-5 points; topic
+  coordinators nominate candidates in their state and dispatch only for their
+  own topic's items. One handler per run: a run of a topic with a registered
+  lead is that coordinator's even while its heartbeat is stale; its own
+  (`stamm`) runs, clerk runs and runs of topics without a lead are the
+  Stamm's.
 - **Mandate and state** live in the register and on the items, so any
   coordination restarts in either client; owner instructions given in a
   topic's chat are recorded there.

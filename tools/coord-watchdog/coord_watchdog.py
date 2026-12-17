@@ -55,8 +55,9 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     # topic's heartbeat is forgotten COORD_FORGET_DAYS after its last beat (a session that ended for good).
     "COORD_STALE_MIN": ("120", "float"),
     "COORD_FORGET_DAYS": ("7", "float"),
-    # The Stamm's topic: its life is the `coordinator` heartbeat (`heartbeat` finding), not reported twice.
-    "STAMM_TOPIC": ("agenten", "str"),
+    # The Stamm's register key (no subject topic, owner 2026-12-17): its life is the `coordinator` heartbeat
+    # (`heartbeat` finding), not reported twice.
+    "STAMM_TOPIC": ("stamm", "str"),
     "HUNG_HEARTBEAT_MIN": ("15", "float"),
     "HUNG_PROGRESS_MIN": ("60", "float"),
     "PRIMARY_STALE_MIN": ("30", "float"),

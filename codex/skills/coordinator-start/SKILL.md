@@ -1,13 +1,16 @@
 ---
 name: coordinator-start
-description: Use when (re)starting a coordinator session for a topic of the owner's topic tree - "coordinator-start <topic>" (client, websites, podcast, pipy, daybook, buero-haushalt, auto, betrieb, agenten, spielwiese, or a fixed-term topic), without a topic the Stamm in ~/projects/matters - after a restart, a crash, a compaction that lost track, a new day, or in the other client (Claude Desktop or Happy) ("Koordinator starten", "coordinator-start podcast", "übernimm die Koordination"). Reads mandate and state from the work app's register of coordinations, registers or proposes this session as lead (a handover only with the owner's confirmation), sends the coord-<topic> heartbeat with place (client, host, user), runs the periodic check once, reports a short German status in chat and keeps exactly one recurring check.
+description: Use when (re)starting a coordinator session for a topic of the owner's topic tree - "coordinator-start <topic>" (client, websites, podcast, pipy, daybook, buero-haushalt, auto, betrieb, agenten, spielwiese, or a fixed-term topic), without a topic the Stamm (register key stamm, no subject topic) in ~/projects/matters - after a restart, a crash, a compaction that lost track, a new day, or in the other client (Claude Desktop or Happy) ("Koordinator starten", "coordinator-start podcast", "übernimm die Koordination"). Reads mandate and state from the work app's register of coordinations, registers or proposes this session as lead (a handover only with the owner's confirmation), sends the coord-<topic> heartbeat with place (client, host, user), runs the periodic check once, reports a short German status in chat and keeps exactly one recurring check.
 ---
 
 # Coordinator Start
 
 `coordinator-start <topic>` (re)starts the coordinator of one topic of the
 topic tree in Claude Desktop or Happy; without a topic it starts the **Stamm**
-(topic `agenten`, folder `~/projects/matters`). The owner steers each
+(register key `stamm`, heartbeat `coord-stamm`, folder `~/projects/matters`).
+The Stamm has no subject topic of its own (owner 2026-12-17): it keeps the
+overview and the daily selection and covers every topic without a
+coordinator, `agenten` included, without being registered as one. The owner steers each
 coordination by talking into its session (owner decision 2026-11-16); mandate
 and state live in the work app's register of coordinations, the items and
 their notes, never only in a chat, so any coordination can restart in either
@@ -51,7 +54,7 @@ exactly one topic; the full list is ops-meta `reviews/themen-inventar-20261216.m
 
 | Topic | Title | Projects (main ones) |
 |---|---|---|
-| `agenten` | Agenten & Steuerung (Stamm) | agent-stuff, work-ledger, happy, dotfiles, ops-meta |
+| `agenten` | Agenten & Steuerung | agent-stuff, work-ledger, happy, dotfiles, ops-meta |
 | `client` | Client | client, client-ios (the client ledger stays separate) |
 | `websites` | Websites & Django | homepage, python-podcast, django-cast, cast-bootstrap5, cast-vue, cast-react, django-indieweb, django-resume, django-chat, kitakunterbunt, ggs-lennestrasse, desktop-django-starter, djdesk, durchreiche |
 | `podcast` | Podcast | podcast, pdcst, voxhelm, podcast-pipeline, podcast-transcript |
@@ -62,7 +65,15 @@ exactly one topic; the full list is ops-meta `reviews/themen-inventar-20261216.m
 | `betrieb` | Betrieb | ops-control, ops-deploy, ops-library, fastdeploy, homelab, nyxmon, graphyard, mailgun-relay, fleet |
 | `spielwiese` | Spielwiese | chess, slopscope, games, fitness20 |
 
-A topic without a coordinator is covered by the Stamm. A fixed-term topic
+A topic without a coordinator is covered by the Stamm. `agenten` gets its own
+coordination (`coordinator-start agenten`) once enough work piles up there
+(owner 2026-12-17); until then the Stamm does that work without being
+registered as `agenten`.
+
+The **Stamm** is no topic of the tree: it registers under its own key
+`stamm` with the title `Stamm`, without `--projects` (its projects stay with
+their topics) and without `--parent`, and sends `coord-stamm`. Items with
+project `stamm` are its own (overview, daily selection). A fixed-term topic
 (e.g. `weihnachten-2026`) gets its own slug and is archived when finished
 (`work coord update <slug> --version N --archive`).
 
@@ -94,7 +105,9 @@ do not register, propose or heartbeat until the owner confirms this place.
   coordinates it: ask the owner before going on. For the Stamm the same holds
   for the old unfenced `coordinator` heartbeat (under 45 minutes) when this
   session did not send it: a session still running the v5 prompt coordinates
-  without a fence. Ask the owner to end it there first (or to run
+  without a fence; and for a fresh `coord-agenten` heartbeat while `agenten`
+  is not registered: a session still running the v6 prompt is the Stamm
+  under the old key. Ask the owner to end it there first (or to run
   `coordinator-start` in that very session, which then registers itself);
   register only after the owner confirms it is gone. Otherwise register this
   session as lead:
@@ -106,6 +119,10 @@ do not register, propose or heartbeat until the owner confirms this place.
     --fallback-client <the other client> \
     --mandate "<the owner's mandate in the owner's words>" --state "<state, section 4>"
   ```
+
+  The Stamm: `work coord register stamm --title "Stamm" --lead-client ...`
+  (no `--projects`, no `--parent`), mandate from `coordinator-mandate`
+  (section 4).
 
   Registering is the cutover of this topic's heartbeat to versioned
   heartbeats. "exists, unchanged" means someone was faster: continue with the
@@ -153,7 +170,11 @@ recurring job and tell the owner.
   coordinator-mandate` (project `matters`), as before.
 - **Items**: `work coord show <topic>` (counts), `work items --project
   <topic>` and `--project <each project>` at the open stages, `work items
-  --needs-owner`, `work responses`. Nothing stays parked because of review
+  --needs-owner`, `work responses`. The Stamm (no projects of its own) reads
+  `--project stamm` and, the same way, every topic without a lead: the
+  table's topics not in `work coord list` (`agenten` included while it has
+  none) and the register's active entries without a lead (fixed-term ones
+  too), each with its projects. Nothing stays parked because of review
   rounds (owner 2026-12-09): a slice parked under the old round rule is
   re-dispatched within the mandate with the current review rule
   (`cross-agent-review-cycle`, **Review Until Diminishing Returns**).
@@ -198,7 +219,7 @@ Unversioned (`work heartbeat coord-<topic> --note "<client> <host> <user>
 registered); a failed read is no reason to drop the version: keep sending the
 pinned one and treat only an explicit `coordination_replaced` as replaced.
 The Stamm sends `work heartbeat coordinator --note "periodic check"` as
-well, **after** its fenced `coord-agenten` heartbeat succeeded (never while
+well, **after** its fenced `coord-stamm` heartbeat succeeded (never while
 only proposed): coord-watchdog's 45-minute check and the pacing hint come
 from that one.
 
@@ -284,21 +305,21 @@ handle worker results; scheduled checks fire between turns.
 ## Periodic check prompt (Stamm, work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v6 (work app, Stamm agenten).
-Fence: agenten@<version> session <session id> (<client> <host> <user> <folder>); "unregistered" before registration.
+Periodic coordinator check (coordinator-start) v7 (work app, Stamm stamm).
+Fence: stamm@<version> session <session id> (<client> <host> <user> <folder>); "unregistered" before registration.
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
-0. Fence first. Proposed (waiting for the owner): work coord show agenten --json; once lead.session is this
+0. Fence first. Proposed (waiting for the owner): work coord show stamm --json; once lead.session is this
    session, recreate this job with its version (coordinator-start section 8); until then read only: no heartbeat,
-   no write, no dispatch, and step 8 reports in chat only (nothing recorded in the work app). Lead: work heartbeat coord-agenten --version <version> --session
-   <session id> --note "<client> <host> <user> <folder>" (unregistered, i.e. work coord show agenten said 404:
+   no write, no dispatch, and step 8 reports in chat only (nothing recorded in the work app). Lead: work heartbeat coord-stamm --version <version> --session
+   <session id> --note "<client> <host> <user> <folder>" (unregistered, i.e. work coord show stamm said 404:
    --note only; a failed read keeps the version). Exit 1 with coordination_replaced (HTTP 412): the owner handed
    the Stamm to another session; send nothing more, CronDelete this job and say so in chat. Only after that
    heartbeat succeeded: work heartbeat coordinator --note "periodic check" (coord-watchdog reports it after 45
    minutes without one; never send it without running this check). It also prints "pacing: <pool>: pool behind,
    N slots free" for each pool where too little work runs: start up to N more workers on that pool from the
    mandate's next work this check (work usage pacing for the details; work usage recommend still admits each
-   launch). Every write of this check carries --coordination agenten@<version>; agent-run does not send it, so
+   launch). Every write of this check carries --coordination stamm@<version>; agent-run does not send it, so
    run agent-run only after this step succeeded.
 1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas. Otherwise read
    ~/.local/state/usage-collect/latest.txt on the host ("stale" = /usage printed no windows, e.g. HTTP 429, and the
@@ -310,9 +331,9 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    Do not re-run the reader in a loop: the CLI does not ask again for up to ~50 minutes. Only if it cannot read the
    main account: read get_usage and report each weekly window it shows with
    work usage report --provider claude --pool claude --window "<window>" --used N --resets-at <iso> --observed-at now --source "claude-desktop get_usage".
-2. work responses: act on each response that belongs to the Stamm (items of topic agenten, items of topics without
-   a registered lead, items the mandate names), record the outcome, then work consume <id>. Leave responses that
-   belong to a topic with a registered lead unconsumed.
+2. work responses: act on each response that belongs to the Stamm (items of project stamm, items of topics without
+   a registered lead, agenten included while it has none, items the mandate names), record the outcome, then
+   work consume <id>. Leave responses that belong to a topic with a registered lead unconsumed.
 3. herdr --machine claascraft workspace list (look only; never type into panes from this check).
 4. Runs: work flag list (dispatch_paused, account_override, scheduler_host, watchdog_primary, cutover_at);
    work run list --active (a heartbeat older than 15 minutes or progress unchanged for 60 is a hung run;
@@ -324,8 +345,8 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    unmergeable handoff is released), then work run ack <name> --attempt <attempt_id> (a restart is a new attempt
    with its own ack). One handler per run, also for step 5 (handoffs, scout rounds): clerk runs (merge-*) are always the
    Stamm's, whatever their item; any other run whose item belongs to another topic with a registered lead (project <topic> or one of its projects) is that coordinator's, fresh or stale; leave
-   it, and for a stale lead offer the takeover (step 6). Runs of agenten items and of items without a registered
-   lead are the Stamm's. Watchdog: new notes on work item coord-watchdog and ~/.local/state/coord-watchdog/latest.json
+   it, and for a stale lead offer the takeover (step 6). Runs of stamm items and of items without a registered
+   lead (agenten included while it has none) are the Stamm's. Watchdog: new notes on work item coord-watchdog and ~/.local/state/coord-watchdog/latest.json
    on the primary host (flag watchdog_primary, default studio). Repos: work show repos-sync-studio and
    work show repos-sync-atlas (hourly repos-autosync on each host; after 6 idle hours it starts its own agent for
    every leftover, matters included); relay open questions on them to the owner in chat with context; dispatch

@@ -159,8 +159,9 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   its current version) is older than `COORD_STALE_MIN`, or missing while the coordination last
   changed (registration, handover) longer ago than that, is `coord-stale` (key `coord:<topic>`); so
   is an unregistered `coord-<topic>` heartbeat between `COORD_STALE_MIN` and `COORD_FORGET_DAYS`
-  old. A coordination without a lead (the Stamm covers it), an archived one and the Stamm's topic
-  (`STAMM_TOPIC`, judged by the `coordinator` heartbeat) are left out. `coord-stale` is an owner
+  old. A coordination without a lead (the Stamm covers it), an archived one and the Stamm's register key
+  (`STAMM_TOPIC`, `stamm`, judged by the `coordinator` heartbeat) are left out; `agenten` is an ordinary
+  topic. `coord-stale` is an owner
   step like `host-rebooted`: one notification "Koordination ohne Lebenszeichen" per finding at
   once, no diagnosis run (no diagnosis can restart a Claude Desktop or Happy session; the Stamm
   offers the takeover, the owner confirms it). A register that cannot be read (a transient failure, or
@@ -255,7 +256,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `HOST` | short hostname | name in the `watchdog-<host>` heartbeat and the primary rule |
 | `COORD_STALE_MIN` | 120 | minutes after which a `coord-<topic>` sign of life is `coord-stale` (the work app's own limit is 2 h); 0 disables the check |
 | `COORD_FORGET_DAYS` | 7 | an unregistered topic's heartbeat older than this is no longer reported |
-| `STAMM_TOPIC` | `agenten` | the Stamm's topic, left to the `coordinator` heartbeat check |
+| `STAMM_TOPIC` | `stamm` | the Stamm's register key (no subject topic, owner 2026-12-17), left to the `coordinator` heartbeat check |
 | `AUTH_CHECK_MIN` | 60 | minutes between two `agent-auth check` readings; 0 disables the check |
 | `AGENT_AUTH_BIN` | `../agent-auth/bin/agent-auth` | run with `PYTHON_BIN` |
 | `HEAVY_SLOT_BIN` | `../heavy-slot/bin/heavy-slot` | read with `PYTHON_BIN` for the capacity in the work-app heartbeat |

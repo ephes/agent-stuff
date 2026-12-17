@@ -5,6 +5,12 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- The Stamm has no subject topic (owner 2026-12-17): `coordinator-start` without a topic registers
+  it under its own key `stamm` (`coord-stamm`, no projects; Stamm prompt v7), no longer as `agenten`;
+  `agenten` becomes a topic coordination of its own once enough work piles up and is covered by the
+  Stamm until then. `multi-agent-coordination` and `work-ledger` say so; coord-watchdog's
+  `STAMM_TOPIC` defaults to `stamm`.
+
 - Items and coordinations for every session (ops-meta `reviews/koordinationen-vorschlag-20261216.md`,
   sections 3-8, 10, 11; work-ledger `98a18ca`): new shared skill `work-session` (when an item exists,
   search, fixed key, create or return, executing session with the owner's choice "dort weiter / hier

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The Stamm has no subject topic (owner 2026-12-17): without a topic `coordinator-start` registers
+  it under its own key `stamm` (title `Stamm`, no projects, heartbeat `coord-stamm`), no longer as
+  `agenten`. `agenten` (Agenten & Steuerung) becomes a topic coordination of its own once enough
+  work piles up; until then the Stamm covers it like every topic without a lead. Stamm prompt v7
+  (`stamm@<version>`, `coord-stamm`; replace a stored v6 job). A fresh `coord-agenten` heartbeat of
+  a session still on v6 counts as another Stamm before registering.
+
 - `coordinator-start <topic>` (ops-meta `reviews/koordinationen-vorschlag-20261216.md`, section 10
   first; work-ledger `98a18ca`): every topic of the topic tree, in Claude Desktop or Happy on studio;
   without a topic the Stamm (`agenten`, `~/projects/matters`). Mandate and state come from the work
