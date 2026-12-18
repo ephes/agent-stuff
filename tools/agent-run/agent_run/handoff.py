@@ -8,13 +8,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+from itertools import chain
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import secretscan
 
 MAX_BUNDLE = 50 * 1024 * 1024
-HUNK_HEADER = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@[^\n]*\n", re.MULTILINE)
+HUNK_HEADER = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
 class HandoffError(Exception):
@@ -129,37 +130,34 @@ def pick_base(clone, branch, preferred=None):
 
 
 def _scan_diff(clone, base, commit):
-    """Scan destination paths and added lines in a zero-context Git diff."""
-    data = git("diff", "--raw", "-z", "--patch", "--text", "--unified=0", "--inter-hunk-context=0",
-               "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
-               "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--submodule=short",
-               base, commit, "--", cwd=clone, text=False).stdout
+    """Scan changed paths and check the new side of each hunk for secret values."""
+    data = git("diff", "--raw", "-z", "--no-abbrev", "--find-renames", "--no-relative",
+               "--ignore-submodules=none", base, commit, "--", cwd=clone, text=False).stdout
     findings = []
-    if not data:
-        return findings
-    # Git emits NUL-terminated raw path records, then another NUL before the patch.
-    raw, _, patch = data.partition(b"\0\0")
-    fields = iter(raw.rstrip(b"\0").split(b"\0"))
+    fields = iter(data.split(b"\0")[:-1])
     for metadata in fields:
-        status = metadata.rsplit(b" ", 1)[-1][:1]
+        old_mode, new_mode, old, new, status = metadata.split()
         path = next(fields)
-        if status in (b"C", b"R"):
+        if status.startswith((b"C", b"R")):
             path = next(fields)
-        path = path.decode("utf-8", "backslashreplace")
-        if status in (b"A", b"C", b"R") and secretscan.is_secret_path(path):
-            findings.append(secretscan.Finding(path, 0, "secret-file-name"))
-
-    for file_patch in patch.split(b"\ndiff --git "):
-        header, *hunks = HUNK_HEADER.split(file_patch)
-        if not hunks:
+        if new_mode in (b"000000", b"160000"):  # deletion or submodule pointer
             continue
-        path = header.rpartition(b"\n+++ ")[2].rstrip(b"\n\t").decode("utf-8", "replace")
-        path = path.removeprefix("b/")
+        path = path.decode("utf-8", "backslashreplace")
+        if (old != new or status.startswith((b"C", b"R"))) and secretscan.is_secret_path(path):
+            findings.append(secretscan.Finding(path, 0, "secret-file-name"))
+        if old == new:
+            continue
+        line_numbers = None
+        if old_mode not in (b":000000", b":160000"):
+            patch = git("diff", "--text", "--unified=0", "--inter-hunk-context=0", "--no-color",
+                        "--no-ext-diff", "--no-textconv", old.decode(), new.decode(), "--",
+                        cwd=clone, text=False).stdout
+            ranges = (range(int(start), int(start) + int(count or 1))
+                      for start, count in HUNK_HEADER.findall(patch))
+            line_numbers = chain.from_iterable(ranges)
+        body = git("cat-file", "blob", new.decode(), cwd=clone, text=False).stdout
         where = f"commit {commit[:12]} ({path})"
-        for start, hunk in zip(hunks[::2], hunks[1::2]):
-            added = b"\n".join(line[1:] for line in hunk.split(b"\n") if line.startswith(b"+"))
-            findings.extend(secretscan.Finding(f.where, int(start) + f.line - 1, f.kind)
-                            for f in secretscan.scan_bytes(added, where))
+        findings.extend(secretscan.scan_bytes(body, where, line_numbers=line_numbers))
     return findings
 
 

@@ -1697,6 +1697,24 @@ class HandoffTests(Base):
         self.assertIn("settings.txt):2: token", ho["reason"])
         self.assertNotIn("demo:fixture", json.dumps(self.st.finish_bodies[-1]))
 
+    def test_changed_private_key_body_blocks_handoff(self):
+        self.remote(files={"fixture.txt": "-----BEGIN PRIVATE KEY-----\nold fixture\n"
+                           "-----END PRIVATE KEY-----\n"})
+        r = self.impl_run("rotated-key", "sed 's/old fixture/new fixture/' fixture.txt > tmp && "
+                          "mv tmp fixture.txt && git commit -qam 'Replace fixture body'")
+        self.assertEqual(0, r.returncode, r.stderr)
+        ho = self.st.finish_bodies[-1]["handoff"]
+        self.assertEqual("blocked", ho["kind"])
+        self.assertIn("fixture.txt):2: private-key", ho["reason"])
+
+    def test_changed_secret_file_blocks_handoff(self):
+        self.remote(files={".env": "MODE=old\n"})
+        r = self.impl_run("changed-env", "echo MODE=new > .env && git commit -qam 'Change mode'")
+        self.assertEqual(0, r.returncode, r.stderr)
+        ho = self.st.finish_bodies[-1]["handoff"]
+        self.assertEqual("blocked", ho["kind"])
+        self.assertIn(".env:0: secret-file-name", ho["reason"])
+
     def test_secret_in_intermediate_commit_blocks(self):
         self.remote()
         r = self.impl_run("i2", "echo 'ghp_abcdefghijklmnopqrstuvwxyz0123' > s.txt && git add s.txt"

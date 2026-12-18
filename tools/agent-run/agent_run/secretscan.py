@@ -36,19 +36,29 @@ class Finding:
         return f"{self.where}:{self.line}: {self.kind}"
 
 
-def scan_text(text, where="<text>"):
-    """Return the findings in ``text`` (one per line and kind)."""
+def scan_text(text, where="<text>", *, line_numbers=None):
+    """Report one finding per line and kind, restricted to ascending line_numbers if given."""
     found = []
     in_key = False
+    selected = iter(line_numbers) if line_numbers is not None else None
+    next_line = next(selected, None) if selected is not None else None
     for no, line in enumerate(text.split("\n"), 1):
+        if selected is not None and next_line is None:
+            break
+        check = selected is None or no == next_line
+        if check and selected is not None:
+            next_line = next(selected, None)
         # overlapping pieces, so a value on a piece boundary is still seen whole
         pieces = [line[i:i + MAX_LINE + 512] for i in range(0, len(line), MAX_LINE)] or [""]
         kinds = []
         for piece in pieces:
+            # Unchanged lines supply private-key context for the selected lines.
+            _, changed, in_key = _harness._redact_key_line(piece, in_key)
+            if not check:
+                continue
             for kind, pattern in EXTRA_PATTERNS:
                 if kind not in kinds and pattern.search(piece):
                     kinds.append(kind)
-            _, changed, in_key = _harness._redact_key_line(piece, in_key)
             if changed and "private-key" not in kinds:
                 kinds.append("private-key")
             if not kinds and _harness._redact_values(piece)[1]:
@@ -57,9 +67,9 @@ def scan_text(text, where="<text>"):
     return found
 
 
-def scan_bytes(data, where="<blob>"):
+def scan_bytes(data, where="<blob>", *, line_numbers=None):
     """Scan raw bytes (text or binary): ASCII secrets inside binary data are found too."""
-    return scan_text(data.decode("utf-8", errors="replace"), where)
+    return scan_text(data.decode("utf-8", errors="replace"), where, line_numbers=line_numbers)
 
 
 def is_secret_path(path):
