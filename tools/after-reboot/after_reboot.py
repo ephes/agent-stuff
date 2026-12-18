@@ -537,6 +537,7 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
 
     results = []
     sent = mem.setdefault("coords_sent", {})
+    tried = mem.setdefault("coords_tried", {})  # posted, but Happy's answer was lost
     for row in rows:
         slug = text_field(row, "slug")
         lead = row.get("lead") if isinstance(row, dict) and isinstance(row.get("lead"), dict) else {}
@@ -567,6 +568,10 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
                 status, reason = wake_happy(host, slug, session, boot, deadline)
                 if status == "ok":
                     sent[slug] = session
+                elif reason == "Anstoß von Happy noch nicht bestätigt":
+                    tried[slug] = session
+            if status != "ok" and tried.get(slug) == session:
+                reason = "Anstoß evtl. schon übergeben, erst in der Sitzung nachsehen"
             if status == "ok":
                 action = f"`coordinator-start {slug}` gesendet"
         suffix = f" ({reason})" if reason else ""
@@ -729,7 +734,8 @@ def main(argv=None, host=None):
         report(host, state_dir, {"boot": boot, "login": login, "status": "missed"}, text, a.dry_run)
         return 0
     if a.force:  # confirmed Happy sends of this boot stay sent
-        mem = {"expected_keys": mem.get("expected_keys"), "coords_sent": mem.get("coords_sent") or {}}
+        mem = {"expected_keys": mem.get("expected_keys"), "coords_sent": mem.get("coords_sent") or {},
+               "coords_tried": mem.get("coords_tried") or {}}
     mem.setdefault("first_run", now)
     # a count learned from this boot's hint is for the next boot only
     learned = state.get("expected_keys") if state.get("expected_keys_from") != int(boot) else None

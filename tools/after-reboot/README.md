@@ -67,7 +67,10 @@ heartbeat it checks separately) whose heartbeat is older than its age threshold.
   command queued behind it, never mixed into it. A confirmed send means Happy accepted the
   message; the heartbeat confirms the coordination resumed. A boot-specific message ID
   deduplicates repeated sends, and `--force` keeps this boot's confirmed sends. An unavailable,
-  busy or unexpected session keeps its manual instruction. Happy's
+  busy or unexpected session keeps its manual instruction; after a send whose answer was lost it
+  says to look in the session first. The register read runs after the agent-run step with its
+  own 15-second timeout, so it can still add manual lines after `AR_DEADLINE_MIN`; no Happy send
+  starts after the deadline. Happy's
   `happy://` and share links navigate to a conversation. [CLI source](https://github.com/slopus/happy-agent/blob/v2026.12.1/packages/happy-agent/sources/cli.ts)
   · [REST API recipe](https://github.com/slopus/happy-agent/blob/v2026.12.1/docs/recipe/happy-rest-api.md#message-an-agent-and-read-the-reply)
   · [Happy Desktop link handling](https://github.com/slopus/happy-desktop/blob/v2026.12.4/packages/happy-desktop-electron/sources/main/main.ts)

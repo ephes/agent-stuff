@@ -414,6 +414,25 @@ class AfterRebootTests(unittest.TestCase):
         self.assertIn("`coordinator-start library` senden (Frist abgelaufen, nicht gesendet)", text)
         self.assertEqual([], host.happy_calls)
 
+    def test_a_send_with_a_lost_answer_is_never_reported_as_unsent(self):
+        host = FakeHost()
+        host.coords = [coordination("library", "happy", "agent123")]
+        real = host.happy_request
+
+        def lost_answer(path, timeout, body=None):
+            if path.endswith("/send"):
+                host.happy_calls.append((path, body))
+                return 0, {}
+            return real(path, timeout, body)
+
+        host.happy_request = lost_answer
+        ar.main([], host)
+        text = (self.tmp / "latest.txt").read_text()
+        self.assertIn("`coordinator-start library` senden (Anstoß evtl. schon übergeben, erst in der Sitzung nachsehen)",
+                      text)
+        sends = {body["id"] for path, body in host.happy_calls if path.endswith("/send")}
+        self.assertEqual(1, len(sends))  # every retry reused the boot's message id
+
     def test_force_keeps_a_confirmed_send_of_this_boot(self):
         host = FakeHost()
         host.coords = [coordination("library", "happy", "agent123")]
