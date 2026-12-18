@@ -7,7 +7,9 @@ harnesses with their own changelog record their changes there.
 
 - `after-reboot` adds the Work App's coordination register to the post-login checklist and
   `reboot-resilience` note. It queues `coordinator-start <topic>` in eligible existing local Happy
-  sessions and shows the remaining steps for Claude Desktop and Happy sessions that need attention.
+  sessions (idle, no open question or scheduled wait, empty composer; one send per boot, also
+  across `--force`) and shows the remaining steps for Claude Desktop and Happy sessions that need
+  attention. The coordination step runs after the agent-run restart and never stops the other checks.
 
 - Subjects (Themen) in the work app: `work-ledger` documents `work subject list|show|add|set|link|unlink`
   (kind, parent, leading coordination, short state with sources, next step, last check, assigned items),

@@ -19,7 +19,7 @@ until every check passes:
 | relay sync | the `AR_RELAY_SYNC` job's last exit is 0 (no job configured: skipped) | kickstarts it once the tunnel is open, up to 2 times |
 | PAC server | `AR_PAC_URL` answers 200 | waits (KeepAlive job) |
 | agent-run | `agent-run after-boot --json` exits 0 and nothing is pending | runs it once network and ssh keys are there (a restarted clerk fetches and pushes at once): attempts the reboot killed are settled, their runs restarted as `work run restart` would (coordinator token from `~/.config/work/env`) and started here; see the agent-run README. Runs it skipped (e.g. run as `vibe`) or the work app refused become a hint for the owner |
-| coordinations | active register read and any local Happy sends have an outcome | reads `work coord list --json` and sends `coordinator-start <topic>` to eligible existing Happy sessions. Shows the outcome and any manual steps in the checklist |
+| coordinations | active register read and any local Happy sends have an outcome | after the agent-run step: reads `work coord list --json` and sends `coordinator-start <topic>` to eligible existing Happy sessions. Shows the outcome and any manual steps in the checklist; malformed register rows are skipped, and an error in this step leaves the other checks alone |
 
 A check whose LaunchAgent is not loaded on the host is skipped. Hints, which do not block:
 
@@ -54,14 +54,20 @@ action to take. For a manual start, open the
 registered link if available or find the existing session in its app using the topic and folder.
 Send the line's `coordinator-start <topic>` in that session. The skill restores its recurring
 check and heartbeat. A heartbeat from the current lead after boot marks that coordination active.
-The watchdog continues to report `host-rebooted` for leads whose last heartbeat predates the boot.
+coord-watchdog reports separately: `host-rebooted` when the Studio booted after the configured
+coordinator's last heartbeat, `coord-stale` for every registered lead whose heartbeat is older than
+its age threshold.
 
 - **Happy Desktop.** The installed `happy-agent` 2026.12.1 CLI offers daemon lifecycle commands.
-  The local REST API can send to the existing agent. After-reboot uses the user's Unix socket,
-  checks the registered local agent is idle and accepts messages, and queues the command in
-  its current model and permission mode. A confirmed send means Happy accepted the message.
-  The heartbeat confirms the coordination resumed. A boot-specific message ID deduplicates
-  repeated sends. An unavailable or busy session keeps its manual instruction. Happy's
+  The local REST API can send to the existing agent. After-reboot uses the user's Unix socket
+  and sends only when the registered local agent accepts messages, is `idle` with no open
+  question, scheduled wait or archive, and its composer holds no draft text. It queues the
+  command in the agent's last model and permission mode. Happy has no conditional send, so the
+  status is read last, right before the send: a run the owner starts in that moment gets the
+  command queued behind it, never mixed into it. A confirmed send means Happy accepted the
+  message; the heartbeat confirms the coordination resumed. A boot-specific message ID
+  deduplicates repeated sends, and `--force` keeps this boot's confirmed sends. An unavailable,
+  busy or unexpected session keeps its manual instruction. Happy's
   `happy://` and share links navigate to a conversation. [CLI source](https://github.com/slopus/happy-agent/blob/v2026.12.1/packages/happy-agent/sources/cli.ts)
   · [REST API recipe](https://github.com/slopus/happy-agent/blob/v2026.12.1/docs/recipe/happy-rest-api.md#message-an-agent-and-read-the-reply)
   · [Happy Desktop link handling](https://github.com/slopus/happy-desktop/blob/v2026.12.4/packages/happy-desktop-electron/sources/main/main.ts)

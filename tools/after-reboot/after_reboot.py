@@ -454,36 +454,62 @@ def short_hostname(name):
     return name.split(".", 1)[0].lower()
 
 
+def text_field(data, key):
+    """A string field of a register object, "" for anything else (the register is data, not code)."""
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
+
+
 def since_boot(row, boot):
-    last_seen = (row.get("sign_of_life") or {}).get("last_seen")
+    last_seen = text_field(row.get("sign_of_life"), "last_seen")
     try:  # Python before 3.11 reads no trailing "Z"
         return datetime.fromisoformat(re.sub(r"Z$", "+00:00", last_seen)).timestamp() >= boot
     except (TypeError, ValueError):
         return False
 
 
+def happy_idle(agent, session):
+    """An agent that takes messages and does nothing now: no run, question, scheduled wait or archive."""
+    return (isinstance(agent, dict) and agent.get("id") == session and agent.get("canSendMessages") is True
+            and agent.get("status") == "idle" and agent.get("pendingQuestionId") is None
+            and agent.get("wait") is None and agent.get("archivedAt") is None)
+
+
 def wake_happy(host, slug, session, boot, deadline):
-    """Send only to an existing, idle local agent and retain its message mode."""
+    """Send only to an existing, idle local agent with an empty composer, in its last message mode.
+
+    Happy has no conditional send, so the status is read last, right before the send; a run the
+    owner starts in between gets the message queued behind it (``queue`` never interrupts a run)."""
     path = f"/v0/agents/{session}"
 
     def request(suffix="", body=None):
         remaining = deadline - host.now()
         return host.happy_request(path + suffix, min(5, remaining), body) if remaining > 0 else (0, {})
 
-    status, data = request()
-    if status in (0, 503):
-        return "wait", "Happy Agent noch nicht erreichbar"
-    agent = data.get("agent") or {}
-    if status != 200 or agent.get("id") != session or not agent.get("canSendMessages"):
-        return "manual", "Sitzung lokal nicht für Nachrichten verfügbar"
-    if agent.get("status") != "idle" or agent.get("pendingQuestionId"):
-        return "manual", "Sitzung ist beschäftigt"
     status, data = request("/mode")
     if status in (0, 503):
         return "wait", "Happy Agent noch nicht erreichbar"
+    if status == 404:
+        return "manual", "Sitzung lokal nicht für Nachrichten verfügbar"
     mode = data.get("mode")
     if status != 200 or not isinstance(mode, dict) or not mode:
         return "manual", "Nachrichtenmodus fehlt"
+    status, data = request("/draft")
+    if status in (0, 503):
+        return "wait", "Happy Agent noch nicht erreichbar"
+    draft = data.get("draft")
+    value = draft.get("value") if isinstance(draft, dict) else "unknown"
+    if status != 200 or not (value is None or (isinstance(value, dict) and value.get("text") == "")):
+        return "manual", "Entwurf im Eingabefeld"
+    status, data = request()
+    if status in (0, 503):
+        return "wait", "Happy Agent noch nicht erreichbar"
+    agent = data.get("agent")
+    if status != 200 or not isinstance(agent, dict) or agent.get("id") != session \
+            or agent.get("canSendMessages") is not True:
+        return "manual", "Sitzung lokal nicht für Nachrichten verfügbar"
+    if not happy_idle(agent, session):
+        return "manual", "Sitzung ist beschäftigt"
     # Happy deduplicates sends by message ID, including across interrupted or forced runs.
     message_id = "r" + hashlib.sha256(f"{boot}:{slug}:{session}".encode()).hexdigest()[:23]
     status, _ = request("/send", {"id": message_id, "text": f"coordinator-start {slug}",
@@ -514,24 +540,27 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
     results = []
     sent = mem.setdefault("coords_sent", {})
     for row in rows:
-        slug, lead = row["slug"], row.get("lead") or {}
-        lead_host = lead.get("host") or ""
-        client, session = lead.get("client") or "", lead.get("session") or ""
+        slug = text_field(row, "slug")
+        lead = row.get("lead") if isinstance(row, dict) and isinstance(row.get("lead"), dict) else {}
+        lead_host = text_field(lead, "host")
+        client, session = text_field(lead, "client"), text_field(lead, "session")
         # coordinator-start records hostname -s and a session ID when it registers a lead.
         # The Work App also allows incomplete records, which have no local session to resume.
-        if not client or not session or short_hostname(lead_host) != short_hostname(host_name):
+        if not slug or not client or not session or short_hostname(lead_host) != short_hostname(host_name):
             continue
         app = {"claude": "Claude Desktop", "happy": "Happy"}.get(client, client)
         # Keep each coordination on one line even when a register field contains a line break.
         details = [app, f"Sitzung {session}"]
-        details.extend(lead[field] for field in ("folder", "link") if lead.get(field))
+        details.extend(text_field(lead, field) for field in ("folder", "link") if text_field(lead, field))
         target = " · ".join(" ".join(part.splitlines()) for part in details)
-        action = f"Sitzung öffnen und `coordinator-start {slug}` senden"
+        topic = " ".join(slug.split())
+        action = f"Sitzung öffnen und `coordinator-start {topic}` senden"
         status, reason = "manual", ""
         if since_boot(row, boot):
             status, action = "ok", "seit dem Neustart aktiv"
-        elif (not dry and client == "happy" and lead.get("user") == getpass.getuser()
-              and re.fullmatch(r"[a-z][a-z0-9]{1,95}", session)):
+        # Happy agent IDs are CUID2s (its API refuses anything else); the slug becomes the prompt.
+        elif (not dry and client == "happy" and text_field(lead, "user") == getpass.getuser()
+              and re.fullmatch(r"[a-z][a-z0-9]{1,95}", session) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug)):
             if sent.get(slug) == session:
                 status, reason = "ok", "Anstoß an Happy übergeben"
             else:
@@ -541,7 +570,7 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
             if status == "ok":
                 action = f"`coordinator-start {slug}` gesendet"
         suffix = f" ({reason})" if reason else ""
-        results.append(["coord", status, f"{slug} · {target} → {action}{suffix}"])
+        results.append(["coord", status, f"{topic} · {target} → {action}{suffix}"])
     if not results:
         results.append(["coord-register", "ok", "Keine Koordination für diesen Host eingetragen"])
     if not dry and all(status != "wait" for _, status, _ in results):
@@ -567,11 +596,15 @@ def one_pass(host, host_name, boot, mem, dry, deadline):
     tunnel = check_tunnel(host, p)
     check_relay(host, mem, dry, tunnel, p)
     pac_job = check_pac(host, p)
-    check_coordinations(host, host_name, boot, mem, dry, p, deadline)
     ssh = next(c.status for c in p.checks if c.key == "ssh")
     # A skipped check (job not loaded, launchctl failed) proves nothing: then the agent must hold keys.
     ssh_ready = ssh in ("ok", "hint") or (ssh == "skip" and (host.ssh_keys() or 0) >= max(mem.get("expected_keys") or 0, 1))
     check_agent_run(host, mem, dry, net and (ssh_ready or dry), p, deadline)  # a dry run only lists
+    # After the worker restarts, whose last minute it must not use; an error here stays in this step.
+    try:
+        check_coordinations(host, host_name, boot, mem, dry, p, deadline)
+    except Exception as exc:  # noqa: BLE001 - never let the register or Happy stop the other checks
+        p.add("coord-register", "wait", f"Koordinationen nicht geprüft ({type(exc).__name__}): `work coord list`")
     return p, pac_job
 
 
@@ -695,8 +728,8 @@ def main(argv=None, host=None):
             save_state(state_file, state)
         report(host, state_dir, {"boot": boot, "login": login, "status": "missed"}, text, a.dry_run)
         return 0
-    if a.force:
-        mem = {"expected_keys": mem.get("expected_keys")}
+    if a.force:  # confirmed Happy sends of this boot stay sent
+        mem = {"expected_keys": mem.get("expected_keys"), "coords_sent": mem.get("coords_sent") or {}}
     mem.setdefault("first_run", now)
     # a count learned from this boot's hint is for the next boot only
     learned = state.get("expected_keys") if state.get("expected_keys_from") != int(boot) else None

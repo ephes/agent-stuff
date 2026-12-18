@@ -33,6 +33,11 @@ def coordination(slug, client, session, **lead):
     return {"slug": slug, "lead": {"host": HOST, "user": ME, "client": client, "session": session, **lead}}
 
 
+def idle_agent(session, **fields):
+    return {"id": session, "canSendMessages": True, "status": "idle", "pendingQuestionId": None,
+            "wait": None, "archivedAt": None, **fields}
+
+
 class FakeHost:
     def __init__(self, now=BOOT + 300, login=BOOT + 60):
         self.t = now
@@ -99,9 +104,11 @@ class FakeHost:
         self.happy_calls.append((path, body))
         if path.endswith("/mode"):
             return 200, {"mode": HAPPY_MODE}
+        if path.endswith("/draft"):
+            return 200, {"draft": {"value": None, "updatedAt": None}}
         if path.endswith("/send"):
             return 202, {}
-        return 200, {"agent": {"id": path.rsplit("/", 1)[-1], "canSendMessages": True, "status": "idle"}}
+        return 200, {"agent": idle_agent(path.rsplit("/", 1)[-1])}
 
     def sleep(self, seconds):
         self.t += seconds
@@ -272,7 +279,8 @@ class AfterRebootTests(unittest.TestCase):
         self.assertIn("online · Happy · Sitzung online123 → seit dem Neustart aktiv", text)
         self.assertEqual(text.rstrip(), self.notes(host)[0][3])
         self.assertNotIn("https://example.test/desk", self.stdout.getvalue())
-        self.assertEqual(["/v0/agents/agent123", "/v0/agents/agent123/mode", "/v0/agents/agent123/send"],
+        self.assertEqual(["/v0/agents/agent123/mode", "/v0/agents/agent123/draft", "/v0/agents/agent123",
+                          "/v0/agents/agent123/send"],
                          [path for path, _ in host.happy_calls])
         body = host.happy_calls[-1][1]
         self.assertEqual(HAPPY_MODE, body["mode"])
@@ -330,12 +338,68 @@ class AfterRebootTests(unittest.TestCase):
         host.coords = [coordination("busy", "happy", "busy123"),
                        coordination("missing", "happy", "missing123")]
         busy = {"id": "busy123", "canSendMessages": True, "status": "running_tools"}
-        with mock.patch.object(host, "happy_request", side_effect=[(200, {"agent": busy}), (404, {})]) as api:
+        mode, draft = (200, {"mode": HAPPY_MODE}), (200, {"draft": {"value": None}})
+        with mock.patch.object(host, "happy_request",
+                               side_effect=[mode, draft, (200, {"agent": busy}), (404, {})]) as api:
             self.assertEqual(0, ar.main([], host))
-        self.assertEqual(2, api.call_count)
+        self.assertEqual(4, api.call_count)
         note = self.notes(host)[0][3]
         self.assertIn("`coordinator-start busy` senden (Sitzung ist beschäftigt)", note)
         self.assertIn("`coordinator-start missing` senden (Sitzung lokal nicht für Nachrichten verfügbar)", note)
+
+    def test_only_an_idle_agent_with_an_empty_composer_gets_the_prompt(self):
+        mode = (200, {"mode": HAPPY_MODE})
+        empty = (200, {"draft": {"value": None}})
+        cases = {
+            "question": [mode, empty, (200, {"agent": idle_agent("s1", pendingQuestionId="q1")})],
+            "scheduled wait": [mode, empty, (200, {"agent": idle_agent("s1", wait={"dueAt": 1})})],
+            "archived": [mode, empty, (200, {"agent": idle_agent("s1", archivedAt=1)})],
+            "string flag": [mode, empty, (200, {"agent": idle_agent("s1", canSendMessages="false")})],
+            "agent not an object": [mode, empty, (200, {"agent": "s1"})],
+            "draft": [mode, (200, {"draft": {"value": {"text": "half typed"}}})],
+            "draft unknown": [mode, (200, {"draft": "x"})],
+            "no mode": [(200, {"mode": None})],
+        }
+        for name, replies in cases.items():
+            with self.subTest(name):
+                host = FakeHost()
+                host.coords = [coordination("library", "happy", "s1")]
+                with mock.patch.object(host, "happy_request", side_effect=replies) as api:
+                    self.assertEqual(0, ar.main(["--force"], host))
+                self.assertEqual(len(replies), api.call_count)  # no send
+                self.assertIn("Sitzung öffnen und `coordinator-start library` senden",
+                              (self.tmp / "latest.txt").read_text())
+
+    def test_malformed_register_rows_are_skipped_and_the_other_checks_still_run(self):
+        host = FakeHost()
+        host.coords = [None, "x", {"lead": {"client": "happy", "session": "s1", "host": HOST}},
+                       {"slug": "odd", "lead": "x", "sign_of_life": "x"},
+                       {**coordination("multi\nline", "happy", "s2")},
+                       {**coordination("daily", "claude", "desk-1", folder=["x"]), "sign_of_life": None}]
+        self.assertEqual(0, ar.main([], host))
+        text = (self.tmp / "latest.txt").read_text()
+        self.assertIn("daily · Claude Desktop · Sitzung desk-1 → Sitzung öffnen", text)
+        self.assertIn("`coordinator-start multi line` senden", text)  # never sent automatically
+        self.assertEqual([], host.happy_calls)
+        self.assertEqual(1, sum("after-boot" in cmd for cmd in host.cmds))
+
+    def test_an_error_in_the_coordination_step_leaves_the_worker_restart_alone(self):
+        host = FakeHost()
+        host.coords = [coordination("library", "happy", "agent123")]
+        with mock.patch.object(host, "happy_request", side_effect=RuntimeError("boom")):
+            ar.main([], host)
+        self.assertEqual(1, sum("after-boot" in cmd for cmd in host.cmds))
+        self.assertIn("Koordinationen nicht geprüft (RuntimeError)", (self.tmp / "latest.txt").read_text())
+
+    def test_force_keeps_a_confirmed_send_of_this_boot(self):
+        host = FakeHost()
+        host.coords = [coordination("library", "happy", "agent123")]
+        self.assertEqual(0, ar.main([], host))
+        sends = [path for path, _ in host.happy_calls if path.endswith("/send")]
+        self.assertEqual(1, len(sends))
+        self.assertEqual(0, ar.main(["--force"], host))
+        self.assertEqual(sends, [path for path, _ in host.happy_calls if path.endswith("/send")])
+        self.assertIn("`coordinator-start library` gesendet", (self.tmp / "latest.txt").read_text())
 
     def test_long_work_note_preserves_each_coordination_and_retries_unsent_parts(self):
         host = FakeHost()

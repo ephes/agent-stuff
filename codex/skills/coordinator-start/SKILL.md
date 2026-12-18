@@ -100,7 +100,8 @@ Note once: topic, client (`claude` for Claude Desktop, `happy` for Happy),
 session id, host (`hostname -s`), user (`id -un`), folder (the working
 directory), and the session's link if you know one. The session id is
 `$CLAUDE_CODE_SESSION_ID`; where it is empty (Happy, owner 2026-12-17), it is
-the Happy agent id (`agt_…`) that `agent_me` returns. Use that id everywhere
+the Happy agent id that `agent_me` returns (a CUID2: lowercase letters and
+digits, as Happy's API requires; after-reboot sends only to such ids). Use that id everywhere
 this skill says `<session id>` (register, proposal, heartbeat, fence line).
 Not on studio, or not as `jochen`: say so to the owner and do not register,
 propose or heartbeat until the owner confirms this place.

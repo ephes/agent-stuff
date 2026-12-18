@@ -3,7 +3,8 @@
 ## Unreleased
 
 - The reboot checklist records local coordination leads and queues the start for eligible Happy
-  sessions. The Stamm relays the manual session-opening instructions to the owner.
+  sessions. The Stamm relays the manual session-opening instructions to the owner. Section 2
+  names the Happy agent id as the CUID2 `agent_me` returns (no `agt_` prefix).
 
 - Mail to-dos (plan `mail-eingang-modell`, slice 4): section 7 gains **Mail to-dos** (campaign `mail`:
   look at them, nominate only where the owner must answer or decide, no draft or mail text until the
