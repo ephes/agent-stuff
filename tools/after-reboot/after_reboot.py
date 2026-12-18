@@ -498,7 +498,7 @@ def wake_happy(host, slug, session, boot, deadline):
     if status in (0, 503):
         return "wait", "Happy Agent noch nicht erreichbar"
     draft = data.get("draft")
-    value = draft.get("value") if isinstance(draft, dict) else "unknown"
+    value = draft["value"] if isinstance(draft, dict) and "value" in draft else "unknown"
     if status != 200 or not (value is None or (isinstance(value, dict) and value.get("text") == "")):
         return "manual", "Entwurf im Eingabefeld"
     status, data = request()
@@ -526,10 +526,8 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
         for result in mem["coords_done"]:
             p.add(*result)
         return
-    timeout = min(15, deadline - host.now())
-    if timeout <= 0 and not dry:
-        return p.add("coord-register", "wait", "Koordinationsregister nicht gelesen: `work coord list`")
-    rc, out, _ = host.run([cfg("WORK_BIN"), "coord", "list", "--json"], max(1, timeout))
+    # Read even after the deadline (agent-run may have used the window): the lines still guide the owner.
+    rc, out, _ = host.run([cfg("WORK_BIN"), "coord", "list", "--json"], 15)
     try:
         rows = json.loads(out)["coordinations"] if rc == 0 else None
     except (TypeError, KeyError, ValueError):
@@ -563,6 +561,8 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
               and re.fullmatch(r"[a-z][a-z0-9]{1,95}", session) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug)):
             if sent.get(slug) == session:
                 status, reason = "ok", "Anstoß an Happy übergeben"
+            elif host.now() >= deadline:
+                reason = "Frist abgelaufen, nicht gesendet"
             else:
                 status, reason = wake_happy(host, slug, session, boot, deadline)
                 if status == "ok":

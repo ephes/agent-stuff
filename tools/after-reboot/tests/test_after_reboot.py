@@ -358,6 +358,7 @@ class AfterRebootTests(unittest.TestCase):
             "agent not an object": [mode, empty, (200, {"agent": "s1"})],
             "draft": [mode, (200, {"draft": {"value": {"text": "half typed"}}})],
             "draft unknown": [mode, (200, {"draft": "x"})],
+            "draft without value": [mode, (200, {"draft": {"updatedAt": 1}})],
             "no mode": [(200, {"mode": None})],
         }
         for name, replies in cases.items():
@@ -390,6 +391,28 @@ class AfterRebootTests(unittest.TestCase):
             ar.main([], host)
         self.assertEqual(1, sum("after-boot" in cmd for cmd in host.cmds))
         self.assertIn("Koordinationen nicht geprüft (RuntimeError)", (self.tmp / "latest.txt").read_text())
+
+    def test_register_is_read_after_a_worker_restart_that_used_the_window(self):
+        host = FakeHost()
+        host.coords = [coordination("library", "happy", "agent123"), coordination("daily", "claude", "desk-1")]
+        real = host.run
+
+        restarted = []
+
+        def slow_after_boot(cmd, timeout=600):
+            if "after-boot" in cmd:
+                restarted.append(cmd)
+                host.t += 3600
+            elif cmd[1:3] == ["coord", "list"] and not restarted:
+                return 1, "", "unreachable"  # the register comes back only after the restart
+            return real(cmd, timeout)
+
+        host.run = slow_after_boot
+        ar.main([], host)
+        text = (self.tmp / "latest.txt").read_text()
+        self.assertIn("`coordinator-start daily` senden", text)
+        self.assertIn("`coordinator-start library` senden (Frist abgelaufen, nicht gesendet)", text)
+        self.assertEqual([], host.happy_calls)
 
     def test_force_keeps_a_confirmed_send_of_this_boot(self):
         host = FakeHost()

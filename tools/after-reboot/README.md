@@ -55,8 +55,8 @@ registered link if available or find the existing session in its app using the t
 Send the line's `coordinator-start <topic>` in that session. The skill restores its recurring
 check and heartbeat. A heartbeat from the current lead after boot marks that coordination active.
 coord-watchdog reports separately: `host-rebooted` when the Studio booted after the configured
-coordinator's last heartbeat, `coord-stale` for every registered lead whose heartbeat is older than
-its age threshold.
+coordinator's last heartbeat, `coord-stale` for every other registered lead (not the Stamm, whose
+heartbeat it checks separately) whose heartbeat is older than its age threshold.
 
 - **Happy Desktop.** The installed `happy-agent` 2026.12.1 CLI offers daemon lifecycle commands.
   The local REST API can send to the existing agent. After-reboot uses the user's Unix socket
