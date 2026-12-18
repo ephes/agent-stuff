@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `plan-round` creates implementation runs with the repository integration
+  lock. The Codex closing instructs workers to push and verify the integration
+  branch themselves. The runner releases a clean published checkout without a
+  bundle and stores a fallback only for an unpublished head matching a
+  reported failed push. The scheduler still creates clerks for stored bundles.
+  Releasing a blocked run after recovery frees the repo for future rounds.
+
 - The Codex review relay forwards `--verdicts` so workers can record the
   acceptance needed for a finding-driven third round. Clerk instructions point
   to the shared round rule and require affected checks before round 1.

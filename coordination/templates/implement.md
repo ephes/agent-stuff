@@ -6,10 +6,9 @@ The report of __SCOUT__ (`work run show __SCOUT__`, else __STEM__.md in ~/worksp
 ## Steps
 1. Fresh clone from the integration branch (read AGENTS.md; django-cast and django-indieweb integrate on develop). Freshness: skip any slice already fixed or no longer applicable; say why.
 2. Implement each slice with its regression test (must fail before the fix), docs and CHANGELOG "Unreleased", no version bump.
-3. Run lint, types and the affected tests, and nothing beyond them (agent-stuff coordination/rules/common.md, "Test budget": the test files of the code you touched, of the code that uses what you changed, and the test files you edited). The gate before the merge is the clerk's. Report what you ran and which checks the sandbox blocked, with the exact commands.
-4. Codex implementer: review the committed slices through the runner's review relay, only until returns diminish (`agent-run review`, codex-common.md). A Claude implementer leaves the review to the clerk.
-5. Hand off as the runner's closing section below says (local branch, nothing pushed). A clerk run reviews, merges and deploys.
+3. Run lint, types and the affected tests, and nothing beyond them (agent-stuff coordination/rules/common.md, "Test budget": the test files of the code you touched, of the code that uses what you changed, and the test files you edited). Report what ran and which checks are blocked, with exact commands.
+4. Codex implementer: review the committed slices through the runner's review relay, only until returns diminish (`agent-run review`, codex-common.md). For direct delivery, own the pre-merge gate and follow the runner's closing for fetch, rebase, guarded push and remote verification. Deploy only as authorized by the brief. If an attempted push fails, use the fallback in the closing. A Claude implementer hands off the local commits for the clerk to review and deliver.
 Skip only a slice that needs a real C-class owner decision (security, money, people; agent-stuff multi-agent-coordination "Decision classes") and list it as a question. Decide internal design and scope questions yourself and give the reason in your report (owner 2026-12-09: "nie gefragt, nie geparkt"). Never use real personal, legal or financial data (fallakte, moneymoney: synthetic only).
 
 ## Final message
-Short German report per bundle/slice: committed (SHA) or skipped (why), checks run/blocked (exact commands), owner questions.
+Short German report per bundle/slice: verified integration SHA, local SHA if handed off or blocked, or reason for skipping. Include checks run or blocked (exact commands), review, deploy result and owner questions.

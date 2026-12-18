@@ -375,6 +375,10 @@ class RunTests(Base):
             self.assertLess(text.index("## Arbeitsweise"), text.index("Runner note"))
         self.assertNotIn("## Arbeitsweise", brief(""))  # no header: the brief as it is
         self.assertNotIn("## Arbeitsweise", brief("brief-kind: code", "codex"))  # codex-common.md covers it
+        codex_deploy = brief("brief-kind: deploy", "codex")
+        self.assertIn("## Deploy (Runner", codex_deploy)
+        self.assertIn("/ws/ws-x/ops-control", codex_deploy)
+        self.assertNotIn("## Deploy (Runner", brief("brief-kind: code", "codex"))
         for bad in ("brief-kind: review", "brief-kind: review now", "brief-kind:",
                     "brief-kind: code\nbrief-kind:", "brief-kind: code\nbrief-kind: deploy"):
             with self.assertRaises(launch.LaunchRefused) as refused:
@@ -1460,6 +1464,50 @@ class HandoffTests(Base):
         self.st.add_run(name=name, kind="implement", repo=repo, brief=brief)
         return self.agent_run(name, U=str(self.tmp / "remotes" / "ephes" / "demo.git"), **env)
 
+    def test_codex_delivery_and_failed_push_fallback(self):
+        remote = self.remote()
+        git("branch", "other", cwd=remote)
+        hook = remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        self.st.dispatch.update(pool="codex", provider="codex", model="gpt-6.2-sol", effort="medium")
+        for name, pushed, report_failure, expected in (
+                ("failed", False, True, "stored"),
+                ("unreported", False, False, "blocked"),
+                ("stale-report", False, True, "blocked"),
+                ("pushed", True, False, "none"),
+                ("lost-reply", True, True, "none")):
+            with self.subTest(name=name):
+                run = self.st.add_run(name=name, kind="implement", repo="ephes/demo", integrates=True)
+                ws = launch.workspace(run)
+                ws.mkdir(parents=True)
+                clone = ws / "demo"
+                git("clone", "-q", str(remote), str(clone))
+                git("switch", "-q", "-c", f"impl/{name}", cwd=clone)
+                git("commit", "-qm", name, "--allow-empty", cwd=clone)
+                head = git("rev-parse", "HEAD", cwd=clone)
+                # The worker may keep a narrowed fetch configuration. Always verify main.
+                git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other", cwd=clone)
+                if pushed:
+                    hook.unlink(missing_ok=True)
+                    run["brief"] = 'FAKE: git -C demo push -q origin HEAD:refs/heads/main\n'
+                else:
+                    run["brief"] = 'FAKE: ! git -C demo push -q origin HEAD:refs/heads/main\n'
+                reported = "1" * 40 if name == "stale-report" else head
+                report = f"PUSH_FAILED {reported} 1\n" if report_failure else ""
+                result = self.agent_run(name, FAKE_REPORT_APPEND=report)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, run["handoff_state"])
+                adir = self.only_attempt(name)
+                closing = (adir / "brief.md").read_text().split("## Closing (runner", 1)[1]
+                self.assertIn("push only the integration branch", closing)
+                self.assertEqual(expected == "stored", (adir / "handoff.bundle").exists())
+                if pushed:
+                    self.assertEqual(head, git("rev-parse", "refs/heads/main", cwd=remote))
+        with mock.patch.object(ticks, "spawn"):
+            done = schedule.schedule(self.client, host="studio")
+        self.assertEqual(["merge-failed"], done["clerks"])
+
     def test_bundle_upload_proof_and_stored(self):
         self.remote()
         r = self.impl_run("i1", "echo work > a.txt && git add a.txt && git commit -qm work")
@@ -2134,7 +2182,7 @@ class ScheduleTests(Base):
         self.assertEqual(["impl-r250-demo", "impl-r250-podcast"], created)
         self.assertEqual(2, len(skipped))
         run = self.st.runs["impl-r250-demo"]
-        self.assertEqual(("implement", "ephes/demo", False, "scouting", "any"),
+        self.assertEqual(("implement", "ephes/demo", True, "scouting", "any"),
                          (run["kind"], run["repo"], run["integrates"], run["item"],
                           run["host_requirement"]))
         self.assertIn("B01 (Fix: a -> b)", run["brief"])
@@ -2196,6 +2244,16 @@ class ScheduleTests(Base):
             created, skipped = schedule.plan_round(self.client, "scout7")
         self.assertEqual(["impl-r7-free"], created)
         self.assertEqual(["busy (open implement run or handoff)"], skipped)
+
+    def test_plan_round_released_blocked_run_frees_repo(self):
+        self.st.add_run(name="scout8", kind="scout", state="finished",
+                        report="```bundles\ndemo\tA\n```")
+        previous = self.st.add_run(name="impl-r7-demo", kind="implement", repo="ephes/demo",
+                                   state="finished", handoff_state="blocked")
+        self.assertEqual(([], ["demo (open implement run or handoff)"]),
+                         schedule.plan_round(self.client, "scout8"))
+        previous["cleanup"] = "released"
+        self.assertEqual((["impl-r8-demo"], []), schedule.plan_round(self.client, "scout8"))
 
     def test_scheduler_acts_only_on_complete_queue(self):
         first = runs_page([{"name": "one"}], 2, "c1")

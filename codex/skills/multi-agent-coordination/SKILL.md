@@ -36,10 +36,21 @@ instead of this section.
   **Quota pacing** (an `implement` run has no fixed account) and records the
   attempt, heartbeat, report and result. Briefs reference `rules/common.md`
   and `rules/std.md` as binding instead of copying them.
-- **Implementers hand off a bundle, clerks merge it.** An implementation run
-  (Codex or Claude) commits on `impl/<job>` and pushes nothing; `agent-run`
-  checks every object for secrets, stores the bundle in the work app and
-  proves it by fetching it into a fresh clone (handoff `stored`). The clerk
+- **Codex implementers deliver directly** (2026-12-18). `plan-round` creates
+  implementation runs with `integrates=true` to take the repository lock.
+  Codex reviews through the relay, fetches and rebases, runs the gate, pushes
+  the integration branch, verifies the SHA with `git ls-remote` and deploys
+  when the brief authorizes it. The runner sees the published head and
+  releases a clean checkout with handoff `none`. For a sandbox-blocked gate,
+  the report gives the clone, branch, SHA and command. Assign an integrating
+  code or deploy worker with the required test environment to fetch that
+  branch locally and continue from the verified SHA. Release the original
+  run after verifying delivery. An unpublished head with a reported failed push
+  can go to a clerk. Claude implementers and older implementation runs
+  created without integration permission use the local handoff.
+- **Clerks deliver stored bundles.** `agent-run` checks every bundle object
+  for secrets, stores the bundle in the work app and proves it by fetching
+  it into a fresh clone (handoff `stored`). The clerk
   `merge-<job>` (created and started by `agent-run schedule`) fetches the
   bundle, reviews, merges, pushes only the integration branch, and records
   `agent-run intent` before and `agent-run integrated` after the push; the
@@ -51,8 +62,8 @@ instead of this section.
   work outside it (`claude-review-loop`, Opus 5.5 high; `codex-review-loop`
   only as the same-family exception) and appends every round to the report
   (`## Runner review relay`; details in `cross-agent-review-cycle` and the
-  agent-run README). The clerk still runs its own review gate: the worker can
-  read the runner's token, so the report attests nothing.
+  agent-run README). A clerk taking over a stored bundle still runs its own
+  review gate: the relay report is context for that review.
 - **Supply**: `agent-run schedule` (every minute, on the host of flag
   `scheduler_host`) starts queued implement and clerk runs; limits (6
   implement, 4 clerks, one integration per repo) and the quota decision are
@@ -115,9 +126,10 @@ has the procedure and the topic list.
   dispatches and resumes workers, verifies their claims, relays to the owner.
   Implementation, builds, tests, reviews, merges, deploys, installs and
   investigations go to workers, even when they look quick.
-- **Implementers** (implement runs, Codex or Claude) commit locally and hand
-  off; they never merge, push or deploy (owner 2026-11-16: no feature branches
-  on GitHub, no pull requests).
+- **Implementers** commit locally. A Codex implementer with integration
+  permission reviews and delivers its change. A Claude implementer hands off
+  its commits to a clerk. Both paths push only the integration branch and
+  use no pull request.
 - **Clerks** (Claude) deliver one finished job, without repo overlap: fresh
   worktree from `origin/<integration branch>`, rebase, the gate (including the
   checks the Codex sandbox could not run), cross-family review until returns diminish,
@@ -173,7 +185,7 @@ campaign's values, because workers see nothing else.
 | Claude worker effort | `high` | - |
 | Review of Codex work | `claude-review-loop --model claude-opus-5-5 --effort high`; an agent-run Codex run gets it through `agent-run review` (runner pool `AGENT_RUN_RELAY_CLAUDE_POOL`, default `claude`) | same |
 | Escalation model | `claude-fable-5-2` at `high`, account per `cross-agent-review-cycle` **Hard-case escalation** (default: the second Claude account) | same |
-| Delivery | implement run hands off a bundle; a Claude clerk reviews, merges locally, pushes the integration branch and deploys | open a merge request only; people merge in the GitLab web UI |
+| Delivery | Codex delivers its own work after relay review; Claude implement runs use a clerk. Push only the integration branch and deploy as authorized | open a merge request only; people merge in the GitLab web UI |
 
 - An override changes a value, never a rule: the different-family review gate,
   the commit gate, review until diminishing returns (no park, no owner
@@ -249,8 +261,7 @@ owner's hosts themselves. Classify every action before it runs:
   routine deploys on the owner's hosts with a known rollback path (through
   ops-control, dry run first where the tool has one). No backup before a
   deploy; the nightly backups are the safety net (owner 2026-11-12). The worker
-  that merges (usually a clerk) deploys in the same run; a merged fix is not
-  done until it is deployed.
+  that merges runs the authorized deploy in the same run and verifies it live.
 - **B, independent check, then do it**: new deploy paths, migrations, changes
   to shared services, retiring clearly unused non-vital things under an
   existing owner rule. Before acting, a different-family reviewer with fresh
@@ -364,8 +375,8 @@ applies these rules and reserves capacity atomically across coordinators.
   workers spend Codex).
 - **Codex costs far less than it looks** (a scout round of ~15 per-repo jobs:
   ~3 % of the week in ~10 hours) and expires unused at the reset, so an empty
-  Codex supply before a reset is a coordinator bug. The limit is merge
-  capacity: a job is worth nothing until a clerk has merged and deployed it.
+  Codex supply before a reset is a coordinator bug. Track completion through
+  the verified integration SHA and the authorized deploy, where applicable.
 - **Check both weekly windows before every dispatch** and every Codex call,
   reviews included: Codex runs on paid credits once its window is full, so
   "the call worked" proves nothing. `codex-quota-guard` exits 3 while the limit
@@ -463,8 +474,10 @@ add-on) and:
   to a Claude brief (report: read and report only, no review loop; code:
   worktree, review, merge and push; deploy: code plus the ops-control deploy
   steps); an unknown value refuses the start. Codex briefs get
-  `rules/codex-common.md` instead and ignore the header. Change the blocks
-  there, never by copying an edited block into briefs.
+  `rules/codex-common.md` and `brief-kind: deploy` adds the shared ops-control
+  rules. For a deploy name the service, target hosts, windows and restrictions.
+  Create a direct-delivery worker or implementation run with `--repo owner/name`
+  and `--integrates`. Change the blocks in the repo and reference them in briefs.
 - **Small research and plan runs**: the most expensive tenth of Claude runs
   were research and plan briefs with long task texts that read a lot,
   compacted and reviewed their own report. Cut such a brief into questions of
@@ -491,7 +504,7 @@ add-on) and:
   with the suite, test directory or command; "the gates" or "the full gates"
   mean the pre-merge gate and no more.
   - Suites with browser, end-to-end, simulator or database-server tests go to
-    a Claude worker or clerk, not a Codex worker: the Codex sandbox blocks
+    a worker with those capabilities: the Codex sandbox blocks
     them, and a Codex worker leaves them out and names the open part
     (`rules/codex-common.md`).
   - GUI, simulator and browser suites run one per host through the gui lane
@@ -507,9 +520,9 @@ add-on) and:
   AGENTS.md), after `~/projects/agent-stuff/tools/guard-projects/bin/check-push-remote`
   passes (origin under `github.com/ephes/`; otherwise report, never push), then
   verify with `git ls-remote`. No feature branches on GitHub, no pull requests
-  (owner 2026-11-16). Implementers hand off (**Roles**); a clerk, or a Claude
-  implementer whose brief says to merge, merges once the review loop has ended
-  and the gate is green. "Open a merge request only" (campaign, for repos where people
+  (owner 2026-11-16). The delivering worker, including Codex after relay review,
+  pushes once the review loop has ended and the gate is green. A clerk takes
+  over only a stored handoff (**Roles**). "Open a merge request only" (campaign, for repos where people
   merge): push only the feature branch, open the request, stop; the item stays
   below `merged` until a person merges, and a remote outside
   `github.com/ephes/` needs the owner's naming for the campaign. The brief

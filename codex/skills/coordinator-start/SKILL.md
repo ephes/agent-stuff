@@ -551,17 +551,26 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    row that is blocked with a fresh Abgleich note needs no new note. What only the owner can check goes
    into one acceptance request per check: work ask <first slug> "<what to check>" --kind acceptance --also <the
    other slugs>. Rows of another lead's items: leave them to that coordinator.
-5. Merging runs by itself: agent-run schedule (LaunchAgent, acts only on the host of flag scheduler_host, every
-   minute) creates a clerk run merge-<job> for every implement run whose handoff is stored and starts queued clerk
-   and implement runs; the work app decides limits (6 implement, 4 clerks, one integration per repo) and quota in
-   start. Verify: work run list --kind clerk --active, and that implement runs with handoff_state stored do not
+5. Delivery: Codex implementers with integration permission review via the runner relay, push the integration
+   branch and verify the SHA; they deploy in the same run if their brief authorizes it. Check the SHA and deploy
+   evidence from the report. A successful direct implementation ends with handoff_state none. For a sandbox-blocked
+   gate, use the clone path, branch, SHA and exact checks in the report to brief an integrating worker with the
+   required test environment. It fetches the local branch and verifies the SHA before continuing the gate and delivery.
+   After verifying delivery, release the original run: work run release <job> --reason "merged <full sha>".
+   An outstanding deploy goes to the coordinator. agent-run schedule (LaunchAgent, every minute on the host
+   of flag scheduler_host) creates merge-<job> only for stored handoffs, including a verified unpublished Codex
+   head after a reported push failure. It starts queued clerk and implement runs; the work app decides limits
+   (6 implement, 4 clerks, one integration per repo) and quota in start. Verify: work run list --kind clerk --active,
+   and that implement runs with handoff_state stored do not
    pile up (work run list --kind implement --json). Failed clerk runs whose handoff is still open (not merged, not
    released) get work run restart once their blocker clears, also after their ack. A clerk with an unresolved
    intent: work run show merge-<job>, check the remote, work run resolve-intent merge-<job> --note "<evidence>".
    A handoff that will not be merged: work run release <job> --reason "dropped <why>". Supply: when a scout run
    finished, ~/projects/agent-stuff/tools/agent-run/bin/agent-run plan-round <scout> --dry-run, then without
    --dry-run (one implement run per repo, skip list and open repos excluded); new scouts and workers:
-   work run create <name> --kind scout|worker --item <slug> --brief-file <file> --no-integrates, then start it
+   work run create <name> --kind scout|worker --item <slug> --brief-file <file> --no-integrates for read-only work;
+   for a delivering worker use --kind worker --repo owner/name --integrates and a brief with brief-kind: code
+   or brief-kind: deploy (authorized service, hosts, window and restrictions). Then start it
    detached on its host: nohup ~/projects/agent-stuff/tools/agent-run/bin/agent-run <name> >/dev/null 2>&1 &
    Keep implement runs queued before the Codex reset, within the owner's mandate. Stop all starts:
    work flag set dispatch_paused true --reason "<why>" (work flag clear dispatch_paused to resume).
@@ -635,8 +644,8 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
 - `agent-run` (agent-stuff `tools/agent-run`, README there) runs every kind of
   run (worker, scout, implement, clerk, weekly) on studio and atlas from its
   work-app record: the brief comes from the record, the report goes back with
-  `finish`, an implementation ends with a checked bundle in the work app, and
-  clerks merge from that bundle. LaunchAgents
+  `finish`, and Codex implementers with `--integrates` deliver directly. A
+  clerk takes over an implementation with a stored bundle. LaunchAgents
   `de.wersdoerfer.agent-run-deliver` (both hosts, every 5 minutes: spool
   delivery, dead attempts, runs assigned to the host) and
   `de.wersdoerfer.agent-run-schedule` (every minute, acts only on the

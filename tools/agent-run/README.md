@@ -107,8 +107,8 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   `brief-code.md` plus `brief-deploy.md` right after the brief (`__W__` filled with
   `~/workspaces/ws-<name>`), so coordinators write only the task. Any other value (also an empty
   one) or two different headers refuse the start (exit 2, nothing runs), for Claude and Codex
-  alike; no header appends nothing. Only Claude briefs get the rules: a Codex brief gets
-  `rules/codex-common.md`.
+  alike. Codex briefs get `rules/codex-common.md`; `brief-kind: deploy` adds the shared
+  `brief-deploy.md` block with its workspace filled.
 - Every brief (Claude and Codex) ends with a `Clock:` line: the attempt's recorded start
   (`started_at`) in UTC, so the worker can pace long steps (the rules' ~10-hour bound) against
   `date -u`.
@@ -139,7 +139,7 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   through PATH outside the sandbox; both workspace-gc payloads, the wheels still come from the shared
   `~/.cache/uv`) and `PREK_HOME=~/.cache/prek` (shared, so hook environments are not rebuilt per
   run). `ps`, `nice` and `setpriority` stay blocked: Codex offers no setting that opens them in
-  its seatbelt profile (codex-cli 0.177), so tests that need them are open checks for the clerk.
+  its seatbelt profile (codex-cli 0.177), so tests that need them are open checks to report.
 - **Review relay** (Codex only): the runner serves the worker's review gate outside the sandbox
   (next section).
 - check-push-remote: `tools/guard-projects/bin` is on every worker's PATH (the rules name the
@@ -301,13 +301,29 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   `baseline`, the harness's `reviewed tree` (`= head tree` or `NOT the head tree`) and `scope
   limits` (skipped, truncated, redacted or excluded paths). It is information, not an
   attestation: the worker can read the runner's work-app token, so the report is a channel it can
-  also write. The clerk still runs its own review gate.
+  also write. A clerk taking over a stored bundle still runs its own review gate.
 
 ### Implementation runs (`kind=implement`)
 
-The brief is provider-neutral; the runner appends one closing for both providers: one fresh clone
-`~/workspaces/ws-<name>/<repo>`, all work committed on the local branch `impl/<name>`, nothing
-pushed, the clone left clean. After the worker exits:
+The provider-neutral brief gets a closing after the work app selects a provider. All implementers
+work in one fresh clone at `~/workspaces/ws-<name>/<repo>`, commit on `impl/<name>` and leave it clean.
+
+- **Codex with `integrates=true`** holds the repository lock. After the relay review it fetches,
+  rebases, runs the local gate, runs `check-push-remote`, pushes the integration branch only and
+  verifies it with `git ls-remote`. When the brief authorizes a deploy, it runs the ops-control
+  dry run and deploy within the allowed window and locks, and verifies live.
+- **Claude implementations and legacy `integrates=false` runs** hand off their local branch.
+- If a guarded Codex push fails, the worker reports the command, error and status, and ends its
+  final message with `PUSH_FAILED <full head SHA> <nonzero exit code>`. This requests a fallback.
+  The runner checks the actual branch head against freshly fetched remote refs.
+- If a required local check cannot run in the sandbox, keep the clone and report the path, branch,
+  SHA and exact blocked command. The coordinator can assign a `brief-kind: code` or authorized
+  `deploy` continuation with `--repo owner/name --integrates` to a worker that can run the check.
+  That worker fetches the reported local branch into a fresh checkout, verifies the SHA, then
+  follows the normal gate and delivers. The coordinator verifies the integration and releases
+  the original implementation with `work run release <job> --reason "merged <full sha>"`.
+
+After the worker exits:
 
 - The runner checks the fetch origin of every checkout directly under the workspace, including
   the one named for the repository. Exactly one must match the assigned host, owner and repository.
@@ -318,8 +334,15 @@ pushed, the clone left clean. After the worker exits:
   remote-tracking refs reach every commit on HEAD (including detached HEAD) and all local branches.
   Local commits produce a `blocked` handoff with the clone path and a recoverable SHA.
   Uncommitted changes and failed Git checks also block release.
-- otherwise: `git fetch origin`; the base is the merge base with the closest integration branch
-  (origin/HEAD, main, master, develop; the run's `base_branch` wins); **every object** of
+- With the implementation branch present, the runner fetches origin and checks whether the
+  integration branch already contains its head. For direct runs it uses the remote's default
+  branch (`develop` for django-cast and django-indieweb, or the run's `base_branch` where given).
+  It releases a clean published checkout with `handoff=none`, including when the remote received
+  the push despite a lost response. An unpublished direct run stays `blocked` unless its clean
+  checkout has a head matching the failed-push report. No bundle is uploaded for a blocked run.
+- For a local or eligible fallback handoff, the base is the merge base with the integration
+  branch (legacy handoffs without a declared branch use the closest of origin/HEAD, main, master
+  and develop); **every object** of
   `git rev-list --objects <head> ^<base>` (commits, file names, text and binary blobs, every
   intermediate commit) goes through the secret check; a finding blocks the handoff (no upload,
   kind and place in the reason, never the value). Then `git bundle create`, size limit 50 MB,
@@ -452,8 +475,9 @@ still stops the pass.
 
 `schedule` (LaunchAgent every minute) does nothing unless the flag `scheduler_host` (default
 `studio`) names this host. An expired `scheduler_host` returns scheduling to `studio`.
-Under a local lock it creates `merge-<job>` clerk runs for stored
-handoffs without a clerk (brief from `coordination/templates/clerk.md`), assigns queued
+Under a local lock it creates `merge-<job>` for stored handoffs without a clerk
+(brief from `coordination/templates/clerk.md`). Successful direct Codex runs have no stored
+handoff. In the same tick it assigns queued
 implement/clerk runs that need the other host (`assign`), and spawns `agent-run <name>` detached
 for at most 3 queued runs per tick that fit here, skipping runs whose start was blocked here in
 the last 10 minutes (blocked runs must not starve the others). Admission, limits (6 implement, 4 clerks, one
@@ -464,7 +488,13 @@ list. If the total changes, the row count disagrees, or a run appears twice, the
 the list and reads it once more from page one. Invalid pages, repeated cursors, or a continuation
 after 200 pages stop the command. A later invocation starts fresh.
 
-`plan-round <scout>` creates one implement run per repo of a finished scout. Use
+`plan-round <scout>` creates one implement run per repo of a finished scout with
+`integrates=true` so Codex can deliver under the repository lock. For hand-written code or
+deploy workers, use `--repo owner/name --integrates` and name the task and checks in the brief.
+The provider is chosen at start, so all planned implementation runs reserve the repo and keep
+their launch host instead of being moved by capacity-aware placement at start.
+Use `brief-kind: code` or `brief-kind: deploy`; for a deploy, name the authorized service,
+hosts, windows and restrictions. Use
 `--dry-run` to see which runs it would create. A fenced `bundles` block in the run report
 takes precedence. Each line contains a repo name, a tab and its bundles in implementation order.
 In `ws-<scout>` or `ws-cx-<scout>`, the planner reads `bundles-<scout>.tsv` before
@@ -479,7 +509,7 @@ stable digest of both, with room in the 150-character limit for the clerk. Repea
 skips existing names even after completion. The planner also skips `coordination/skip.txt`, the
 site's private repos in `AGENT_RUN_SKIP_REPOS` (comma list; environment or
 `~/.config/agent-stuff/site.env`; a site file that exists but cannot be read stops the planner)
-and repos with an open implement run or handoff. Native repos (fitness20, podcast, djdesk, plus
+and repos with an open implement run or unreleased handoff. Native repos (fitness20, podcast, djdesk, plus
 the names or globs in `AGENT_RUN_STUDIO_ONLY` from the environment or the private site file
 `~/.config/agent-stuff/site.env`) get `host_requirement=studio`.
 
@@ -587,7 +617,7 @@ with fake `claude`/`codex` binaries and local bare git remotes.
 instance of the work app started from a work-ledger checkout (SQLite in a scratch directory under
 `$TMPDIR`, a free loopback port, seeded pools, item and tokens; never the live app): a worker run
 create → start → running → finish → ack (`--real-claude`: a one-line `claude -p` on the
-main `claude` pool, with `~/.config/claude-main/oauth-token` where present), a Codex-style implementation run with handoff bundle, the `schedule`
+main `claude` pool, with `~/.config/claude-main/oauth-token` where present), a local-handoff implementation run with a bundle, the `schedule`
 tick creating and spawning its clerk, a scripted clerk that fetches the bundle the runner
 downloaded from the work app, records intent, pushes and reports `integrated` (parent → merged),
 and a worker whose result is spooled while the app is stopped and delivered once after the

@@ -1,5 +1,7 @@
 You are Codex worker __N__. Implement scout round __NR__ bundles for the repo **__R__** (github.com/ephes/__R__): __BL__
 
+This template is for rollback to the old file pipeline, whose parser still requires `HANDOFF`. Current `agent-run` rounds use `templates/implement.md` and the runner's closing.
+
 ## Source
 ~/workspaces/ws-work-planning/reviews/scout-round__NR__.md — read the full slice scopes for these bundles (problem with file:line evidence, fix, test idea, risk) and the section "Pinned sources and future local gates" (the entry for __R__ lists the repo's check commands; step 3 says which of them you run) and the sequencing paragraph after the Bundles table. Run the bundles in the listed order.
 

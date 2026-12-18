@@ -1,5 +1,7 @@
 You are worker __NAME__, a Claude clerk merging one finished Codex job, started automatically by coordination/katharina/automerge.sh. export WORK_AGENT=claude-katharina-worker.
 
+This template is for rollback to the old file pipeline. Current `agent-run` clerks use `templates/clerk.md` and only receive a stored bundle.
+
 ## Your job (only this repo)
 __REPO__ (github.com/ephes/__REPO__), Codex job __JOB__, branch `__BRANCH__`, handoff mode: __MODE__.
 - Codex clone: __CLONE__

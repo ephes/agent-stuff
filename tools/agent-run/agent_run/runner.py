@@ -379,7 +379,7 @@ def _clerk_setup(client, run, aid, adir, open_intents):
     return {"bundle": bundle, "meta": meta, "prior": prior}, None
 
 
-def _finish_implement(run, adir, state):
+def _finish_implement(run, adir, state, failed_push_head=None):
     """Handoff for a finished implementation run; for other states a note for the report."""
     ws = launch.workspace(run)
     branch = f"impl/{run['name']}"
@@ -400,7 +400,12 @@ def _finish_implement(run, adir, state):
     if clone is None:
         return {"state": "none", "reason": "no clone in the workspace, nothing committed"}, ""
     try:
-        ho = handoff.prepare_bundle(clone, branch, adir / "handoff.bundle", run.get("base_branch"))
+        base = run.get("base_branch")
+        if failed_push_head is not None and not base and launch.repo_short(run.get("repo")) in (
+                "django-cast", "django-indieweb"):
+            base = "develop"
+        ho = handoff.prepare_bundle(clone, branch, adir / "handoff.bundle", base,
+                                    failed_push_head=failed_push_head)
     except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
         ho = {"state": "blocked", "clone": str(clone), "branch": branch,
               "reason": f"bundle could not be made: {exc}"}
@@ -598,6 +603,12 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
             if state == "finished":
                 state = "failed"
     report = spec.report_path.read_text(errors="replace") if spec.report_path.exists() else ""
+    failed_push_head = None
+    if spec.direct_delivery:
+        # A worker opts in to the fallback in its final message, never in the log tail.
+        last_line = report.rstrip().rpartition("\n")[2]
+        failure = re.fullmatch(r"PUSH_FAILED ([0-9a-f]{40}) [1-9][0-9]{0,2}", last_line)
+        failed_push_head = failure[1] if failure else ""
     if not report.strip():
         report = "(no final message)\n--- log tail ---\n" + store.tail(spec.log_path)
     report = problems.neutralize(report)
@@ -607,7 +618,7 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
     report += problems.section(adir) + vibe_note
     extra = {}
     if run.get("kind") == "implement":
-        extra["handoff"], note = _finish_implement(run, adir, state)
+        extra["handoff"], note = _finish_implement(run, adir, state, failed_push_head)
         report += note
     elif run.get("kind") == "clerk":
         integ = _finish_clerk(run, adir)

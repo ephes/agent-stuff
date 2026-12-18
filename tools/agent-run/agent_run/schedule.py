@@ -55,7 +55,7 @@ def schedule(client, host=None):
         done["skipped"] = "another schedule tick runs"
         return done
     try:
-        # 1. a clerk run for every stored handoff without one (idempotent by name)
+        # 1. a clerk for each stored bundle (including a Codex fallback after a failed push).
         for job in client.list_runs(kind="implement", handoff_state="stored"):
             if client.list_runs(kind="clerk", parent=job["name"]):
                 continue
@@ -209,7 +209,8 @@ def plan_round(client, scout_name, dry_run=False):
     open_runs = client.list_runs(kind="implement", state="queued") + \
         client.list_runs(kind="implement", active=1)
     for hs in ("pending", "stored", "integrating", "blocked"):
-        open_runs += client.list_runs(kind="implement", handoff_state=hs)
+        open_runs.extend(run for run in client.list_runs(kind="implement", handoff_state=hs)
+                         if run.get("cleanup") != "released")
     for run in open_runs:
         busy.add((run.get("repo") or "").split("/")[-1].lower())
     created, skipped = [], []
@@ -230,7 +231,8 @@ def plan_round(client, scout_name, dry_run=False):
             skipped.append(f"{repo} ({name} already exists)")
             continue
         payload = {
-            "name": name, "kind": "implement", "repo": f"ephes/{repo}", "integrates": False,
+            # The runner can dispatch Codex to deliver directly; take the repository lock at start.
+            "name": name, "kind": "implement", "repo": f"ephes/{repo}", "integrates": True,
             "campaign": scout.get("campaign"), "item": scout.get("item"),
             "host_requirement": "studio" if studio_only(repo, studio) else "any",
             "brief": rules.render("implement.md", N=name, SCOUT=scout_name, STEM=stem,

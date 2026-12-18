@@ -176,17 +176,32 @@ def empty_handoff(clone, reason):
     return dict(state="none", reason=reason)
 
 
-def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True):
+def remote_default_branch(clone):
+    head = git("ls-remote", "--symref", "origin", "HEAD", cwd=clone).stdout.partition("\t")[0]
+    if not head.startswith("ref: refs/heads/"):
+        raise HandoffError("origin has no default branch")
+    return head.removeprefix("ref: refs/heads/")
+
+
+def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True, *, failed_push_head=None):
     """Create the bundle for ``branch``. Returns a dict for result.json:
-    {"state": "none"|"bundle"|"blocked", ...}."""
+    {"state": "none"|"bundle"|"blocked", ...}. A self-delivering implementation passes its
+    reported failed-push SHA (empty without a report); only that exact unpublished head can
+    be bundled. ``None`` retains the ordinary local-handoff path."""
+    direct = failed_push_head is not None
+    if direct and fetch:
+        # Refresh the integration ref even if the worker narrowed its configured fetch refspec.
+        git("fetch", "--quiet", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", cwd=clone)
     clean = not git("status", "--porcelain", "--untracked-files=all", cwd=clone).stdout.strip()
     branch_ref = git("rev-parse", "-q", "--verify", f"refs/heads/{branch}", cwd=clone, check=False)
     if branch_ref.returncode == 1 and not branch_ref.stderr:
         return empty_handoff(clone, f"no branch {branch}, nothing committed")
     if branch_ref.returncode:
         raise HandoffError(f"could not read branch {branch} in {clone}")
-    if fetch:
+    if fetch and not direct:
         git("fetch", "--quiet", "origin", cwd=clone)
+    if direct and not base_branch:
+        base_branch = remote_default_branch(clone)
     base_branch = pick_base(clone, branch, base_branch)
     head = git("rev-parse", f"refs/heads/{branch}", cwd=clone).stdout.strip()
     base = git("merge-base", head, f"origin/{base_branch}", cwd=clone).stdout.strip()
@@ -194,7 +209,13 @@ def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True):
     info = {"branch": branch, "base_branch": base_branch, "head": head, "base": base,
             "commits": count, "clean": clean, "clone": str(clone)}
     if count == 0:
-        return {**info, **empty_handoff(clone, "no commits beyond the integration branch")}
+        return {**info, **empty_handoff(clone, f"{head} is on origin/{base_branch}")}
+    if direct:
+        if not clean:
+            return dict(info, state="blocked", reason=f"uncommitted changes in {clone}")
+        if failed_push_head != head:
+            return dict(info, state="blocked", reason=f"{head} in {clone} is unpublished,"
+                        " with no matching failed-push report")
     findings = scan_objects(clone, head, base)
     if findings:
         return dict(info, state="blocked", reason="secret check: " + "; ".join(
@@ -236,13 +257,8 @@ def integration_on_remote(repo, sha, branch=None):
     try:
         where = os.path.join(tmp, "repo.git")
         git("clone", "--quiet", "--bare", "--no-tags", remote_url(repo), where, timeout=1800)
-        if branch:
-            ref = f"refs/heads/{branch}"
-        else:  # asked again: for a detached HEAD the clone picks any branch at that commit
-            head = git("ls-remote", "--symref", "origin", "HEAD", cwd=where).stdout.partition("\t")[0]
-            if not head.startswith("ref: refs/heads/"):
-                raise HandoffError(f"{repo} has no default branch")
-            ref = head.removeprefix("ref: ")
+        # Ask again when only HEAD is given: a bare clone can pick a branch at a detached HEAD.
+        ref = f"refs/heads/{branch or remote_default_branch(where)}"
         tip = git("show-ref", "--verify", "--hash", ref, cwd=where, check=False).stdout.strip()
         if not tip or git("cat-file", "-e", f"{sha}^{{commit}}", cwd=where,
                           check=False).returncode != 0:

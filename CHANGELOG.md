@@ -5,6 +5,11 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Codex code workers review through the runner relay and deliver directly to
+  the integration branch. Deploy briefs share the ops-control dry-run, deploy
+  and lock rules. Coordinator skills and templates reserve a Codex clerk for
+  a failed push fallback. The prior local-only rules are in rule history.
+
 - Journal v4 reads the morning bundle, Journal to-dos and the prior day's
   obs-triage findings. It puts hints before reading picks, gives unclear
   intake to-dos a routing question and records the morning once in the

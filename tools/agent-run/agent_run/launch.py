@@ -28,9 +28,8 @@ RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends
                "reading across many files: your context then holds their result instead of the file "
                "contents.\n")
 # The working rules a brief names with a `brief-kind:` header (first 15 lines), appended by the runner
-# from coordination/rules instead of a block copied into every brief by hand. Claude workers only:
-# a Codex worker gets rules/codex-common.md, which already says how it works (no merge, push or
-# deploy), so the header is checked and then ignored there.
+# from coordination/rules instead of a block copied into every brief by hand. Codex has its own
+# work and review rules and shares the deploy block when the brief requests a deploy.
 BRIEF_KINDS = {"report": ("brief-report.md",), "code": ("brief-code.md",),
                "deploy": ("brief-code.md", "brief-deploy.md")}
 CLOCK_NOTE = ("\n\nClock: this attempt started at {started} (UTC); `date -u` shows the current time."
@@ -92,6 +91,7 @@ class Launch:
     notes: list = field(default_factory=list)
     relay: bool = False   # serve the worker's review requests outside its sandbox (relay.py)
     run_as: str = "jochen"  # "vibe": the worker runs as the agent account through vibe.py
+    direct_delivery: bool = False  # Codex implementation eligible to push under the repo lock
 
 
 def provider_of(pool):
@@ -125,18 +125,32 @@ def workspace(run):
     return Path(os.environ.get("AGENT_RUN_WORKSPACES") or "~/workspaces").expanduser() / f"ws-{run['name']}"
 
 
-def implement_closing(run, ws, logs):
+def codex_direct_delivery(run, provider):
+    return provider == "codex" and run.get("kind") == "implement" and run.get("integrates") is True
+
+
+def implement_closing(run, ws, logs, direct_delivery):
     repo = run.get("repo", "")
+    branch = f"impl/{run['name']}"
+    if direct_delivery:
+        delivery = f"""- Commit all work on ONE local branch `{branch}`. Review through the relay. Fetch and rebase,
+  run the local gate, run `check-push-remote`, and push only the integration branch as specified
+  in Codex "Delivery and closeout" above. Verify with `git ls-remote`; deploy only as authorized
+  by the brief. Report the verified SHA and deploy result.
+- After a failed push, keep `{branch}` at the SHA you tried to push. End your report with
+  `PUSH_FAILED <head sha> <nonzero exit code>` only in the case specified above. The runner
+  checks the integration branch before it stores any fallback bundle."""
+    else:
+        delivery = f"""- Commit all work on ONE local branch `{branch}`. Leave delivery to the clerk. Push nothing,
+  do not merge and report the local SHA. After you exit the runner checks the commits for
+  secrets and hands the bundle to a clerk run through the work app."""
     return f"""
 
 ## Closing (runner; overrides every older delivery, push, park, HANDOFF and closeout rule above)
 - Work in ONE fresh clone: {ws}/{repo_short(repo)} (`git clone git@github.com:{repo}.git`).
-- Commit all work on ONE local branch `impl/{run['name']}` in that clone. Push nothing (no branch,
-  no tags), do not merge, do not run `git ls-remote` for your branch.
+{delivery}
 - Leave the clone clean: no uncommitted or untracked files. Logs and scratch files go to {logs}/.
-- After you exit, the runner bundles the commits of `impl/{run['name']}`, checks every object for
-  secrets and hands the bundle to a clerk run through the work app; the clerk reviews, merges and
-  deploys. Never delete the clone.
+- Leave the clone in place for the runner.
 - With nothing to commit (every slice skipped), commit nothing and say why in your final message.
 """
 
@@ -314,9 +328,11 @@ def compose_brief(run, provider, ws, logs, clerk=None, started=None, previous=No
     if provider == "codex":
         parts.append("\n" + rules.read("rules", "codex-common.md")
                      .replace("__W__", str(ws)).replace("__L__", str(logs)))
+        if kind == "deploy":
+            parts.append("\n" + rules.read("rules", "brief-deploy.md").replace("__W__", str(ws)))
     run_kind = run.get("kind")
     if run_kind == "implement":
-        parts.append(implement_closing(run, ws, logs))
+        parts.append(implement_closing(run, ws, logs, codex_direct_delivery(run, provider)))
     elif run_kind == "clerk" and clerk:
         parts.append(clerk_closing(run, **clerk))
     if provider == "claude":
@@ -511,7 +527,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None, ru
                 "--add-dir", str(prek), "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
         return Launch(argv, env, str(ws), brief_path, report, log, stdout_to_log=True,
                       notes=[f"codex model={model} effort={effort} review-relay", previous_note(previous)],
-                      relay=True)
+                      relay=True, direct_delivery=codex_direct_delivery(run, provider))
     if provider == "claude":
         env = claude_env(pool, adir, env)
         claude = env.get("AGENT_RUN_CLAUDE", "claude")

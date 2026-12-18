@@ -1,5 +1,9 @@
 # codex-common.md: rule history
 
+On 2026-12-18 Codex workers took over delivery to the integration branch. The previous
+[local-only rules](codex-common-before-2026-12-18.md) preserve the superseded push ban,
+routine clerk handoff and `HANDOFF` report format.
+
 On 2026-12-09 (scout G 1209, bundle 8) `coordination/rules/codex-common.md` was rewritten from a
 base list plus seven dated addenda ("Added 2026-10-13" to "Added 2026-12-09"), several of which
 overrode older ones, into one current version without dated sections. No rule was dropped; the
