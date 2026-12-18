@@ -456,8 +456,8 @@ def short_hostname(name):
 
 def since_boot(row, boot):
     last_seen = (row.get("sign_of_life") or {}).get("last_seen")
-    try:
-        return datetime.fromisoformat(last_seen).timestamp() >= boot
+    try:  # Python before 3.11 reads no trailing "Z"
+        return datetime.fromisoformat(re.sub(r"Z$", "+00:00", last_seen)).timestamp() >= boot
     except (TypeError, ValueError):
         return False
 
