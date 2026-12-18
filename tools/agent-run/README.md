@@ -348,9 +348,9 @@ After the worker exits:
   checkout has a head matching the failed-push report. No bundle is uploaded for a blocked run.
 - For a local or eligible fallback handoff, the base is the merge base with the integration
   branch (legacy handoffs without a declared branch use the closest of origin/HEAD, main, master
-  and develop); **every object** of
-  `git rev-list --objects <head> ^<base>` (commits, file names, text and binary blobs, every
-  intermediate commit) goes through the secret check; a finding blocks the handoff (no upload,
+  and develop). For each commit in the bundle, including intermediate commits, the secret check
+  compares the commit to that base and scans added or changed lines in text and binary files.
+  It also checks commit messages and new file names. A finding blocks the handoff (no upload,
   kind and place in the reason, never the value). Then `git bundle create`, size limit 50 MB,
   upload (`handoff_state=pending`), download from the work app into a fresh bare clone of the
   remote, `git bundle verify` + fetch, and only when the head arrives intact
@@ -550,7 +550,7 @@ release, handoff, ack, findings). Dry run by default. Rules (plan § 4 Phase 3 s
   missing branch with local commits (including detached HEAD), a head other than the HANDOFF line or a missing clone → UNRESOLVED
   (also when no recorded clone path is usable and the workspace has an unreadable origin, several matching
   checkouts or only foreign ones);
-  otherwise a bundle after the object-level secret check (`blocked` on a finding), rebuilt with the
+  otherwise a bundle after the handoff secret check (`blocked` on a finding), rebuilt with the
   one ref `impl/<job>` (the branch the new clerk brief names) in a scratch repository that borrows
   the clone's objects, so the clone itself is not written to. `--proof` also fetches each bundle
   into a fresh clone of the remote (dry run);

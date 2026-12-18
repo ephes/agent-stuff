@@ -1,4 +1,4 @@
-"""End of an implementation run: bundle, object-level secret check, fetch proof.
+"""End of an implementation run: bundle, secret check, fetch proof.
 End of a clerk run: is the recorded integration on the remote?"""
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 from . import secretscan
 
 MAX_BUNDLE = 50 * 1024 * 1024
+HUNK_HEADER = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@[^\n]*\n", re.MULTILINE)
 
 
 class HandoffError(Exception):
@@ -127,34 +128,49 @@ def pick_base(clone, branch, preferred=None):
     return best[0]
 
 
-def scan_objects(clone, head, base):
-    """Secret findings over every object the bundle carries: commits (messages), trees (file
-    names) and blobs (text and binary), from ``git rev-list --objects head ^base``."""
-    listing = git("rev-list", "--objects", head, f"^{base}", cwd=clone).stdout.splitlines()
-    ids, paths = [], {}
-    for line in listing:
-        oid, _, path = line.partition(" ")
-        ids.append(oid)
-        if path:
-            paths[oid] = path
+def _scan_diff(clone, base, commit):
+    """Scan destination paths and added lines in a zero-context Git diff."""
+    data = git("diff", "--raw", "-z", "--patch", "--text", "--unified=0", "--inter-hunk-context=0",
+               "--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
+               "--src-prefix=a/", "--dst-prefix=b/", "--find-renames", "--submodule=short",
+               base, commit, "--", cwd=clone, text=False).stdout
     findings = []
-    for oid, path in paths.items():
-        if secretscan.is_secret_path(path):
-            findings.append(secretscan.Finding(path, 0, "secret-file-name"))
-    if not ids:
+    if not data:
         return findings
-    out = git("cat-file", "--batch", cwd=clone, input=("\n".join(ids) + "\n").encode(),
-              text=False).stdout
-    pos = 0
-    while pos < len(out):
-        nl = out.index(b"\n", pos)
-        oid, typ, size = out[pos:nl].decode().split()
-        size = int(size)
-        body = out[nl + 1:nl + 1 + size]
-        pos = nl + 1 + size + 1
-        if typ in ("blob", "commit", "tag"):
-            where = f"{typ} {oid[:12]}" + (f" ({paths[oid]})" if oid in paths else "")
-            findings.extend(secretscan.scan_bytes(body, where))
+    # Git emits NUL-terminated raw path records, then another NUL before the patch.
+    raw, _, patch = data.partition(b"\0\0")
+    fields = iter(raw.rstrip(b"\0").split(b"\0"))
+    for metadata in fields:
+        status = metadata.rsplit(b" ", 1)[-1][:1]
+        path = next(fields)
+        if status in (b"C", b"R"):
+            path = next(fields)
+        path = path.decode("utf-8", "backslashreplace")
+        if status in (b"A", b"C", b"R") and secretscan.is_secret_path(path):
+            findings.append(secretscan.Finding(path, 0, "secret-file-name"))
+
+    for file_patch in patch.split(b"\ndiff --git "):
+        header, *hunks = HUNK_HEADER.split(file_patch)
+        if not hunks:
+            continue
+        path = header.rpartition(b"\n+++ ")[2].rstrip(b"\n\t").decode("utf-8", "replace")
+        path = path.removeprefix("b/")
+        where = f"commit {commit[:12]} ({path})"
+        for start, hunk in zip(hunks[::2], hunks[1::2]):
+            added = b"\n".join(line[1:] for line in hunk.split(b"\n") if line.startswith(b"+"))
+            findings.extend(secretscan.Finding(f.where, int(start) + f.line - 1, f.kind)
+                            for f in secretscan.scan_bytes(added, where))
+    return findings
+
+
+def scan_objects(clone, head, base):
+    """Scan each bundled commit against the base, including intermediate commits."""
+    commits = git("rev-list", head, f"^{base}", "--", cwd=clone).stdout.splitlines()
+    findings = []
+    for commit in commits:
+        body = git("cat-file", "commit", commit, cwd=clone, text=False).stdout
+        findings.extend(secretscan.scan_bytes(body, f"commit {commit[:12]}"))
+        findings.extend(_scan_diff(clone, base, commit))
     return findings
 
 

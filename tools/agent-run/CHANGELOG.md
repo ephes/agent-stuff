@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The handoff secret check scans added and changed lines against the merge base for every
+  bundled commit. It also checks commit messages and new file names, including in intermediate
+  commits.
+
 - The runner logs `account_override` notes from Work App admission. A clerk redirected to
   Codex uses its own clone and reviews through the relay with the reviewer reserved for its bundle.
 

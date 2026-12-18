@@ -1678,6 +1678,25 @@ class HandoffTests(Base):
         self.assertEqual("stored", self.st.runs["i8"]["handoff_state"])
         self.assertEqual(adir.name, self.st.bundles["i8"]["attempt_id"])
 
+    def test_existing_secret_like_lines_do_not_block_handoff(self):
+        self.remote(files={"settings.txt": 'title=old\n'
+                           'token_path="/example/test-fixture"\n'
+                           'url=https://demo:fixture@example.invalid/\n'})
+        r = self.impl_run("existing-lines", "sed 's/title=old/title=new/' settings.txt > tmp && "
+                          "mv tmp settings.txt && git commit -qam 'Update title'")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("stored", self.st.runs["existing-lines"]["handoff_state"])
+
+    def test_secret_on_changed_line_blocks_handoff(self):
+        self.remote(files={"settings.txt": "title=example\nurl=https://example.invalid/\n"})
+        r = self.impl_run("changed-line", "printf 'title=example\\nurl=https://demo:fixture@example.invalid/\\n'"
+                          " > settings.txt && git commit -qam 'Update URL'")
+        self.assertEqual(0, r.returncode, r.stderr)
+        ho = self.st.finish_bodies[-1]["handoff"]
+        self.assertEqual("blocked", ho["kind"])
+        self.assertIn("settings.txt):2: token", ho["reason"])
+        self.assertNotIn("demo:fixture", json.dumps(self.st.finish_bodies[-1]))
+
     def test_secret_in_intermediate_commit_blocks(self):
         self.remote()
         r = self.impl_run("i2", "echo 'ghp_abcdefghijklmnopqrstuvwxyz0123' > s.txt && git add s.txt"
