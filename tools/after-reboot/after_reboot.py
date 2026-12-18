@@ -4,7 +4,7 @@ Run by the LaunchAgent ``de.wersdoerfer.after-reboot`` (chezmoi; RunAtLoad, so i
 GUI login, and every 10 minutes after that, which returns at once once the boot is handled). For
 each boot it works once, for up to ``AR_DEADLINE_MIN`` minutes, every ``AR_INTERVAL_S`` seconds
 until every check passes (network, ssh-agent keys from the keychain, the SOCKS tunnel, the
-PAC server, the relay sync job, agent-run's killed runs):
+PAC server, the relay sync job, agent-run's killed runs, and the coordination register):
 
 - ``ssh-add-keychain`` failed or loaded fewer keys than this host had before: kickstart it again
   (up to 5 times, 30 s apart);
@@ -12,6 +12,8 @@ PAC server, the relay sync job, agent-run's killed runs):
   up (up to 2 times);
 - runs this reboot killed: ``agent-run after-boot`` (restart with the coordinator token as
   ``work run restart`` does, then start them here);
+- local coordination leads: send ``coordinator-start <topic>`` to eligible existing Happy
+  sessions and report the remaining manual steps;
 - a Chromium browser restored at the login before the PAC server ran: a hint with the remedy.
 
 The result goes to ``~/.local/state/after-reboot/`` (``latest.txt`` German checklist,
@@ -514,19 +516,19 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
     for row in rows:
         slug, lead = row["slug"], row.get("lead") or {}
         lead_host = lead.get("host") or ""
-        if lead_host and short_hostname(lead_host) != short_hostname(host_name):
-            continue
         client, session = lead.get("client") or "", lead.get("session") or ""
-        app = {"claude": "Claude Desktop", "happy": "Happy"}.get(client, client or "Client offen")
+        if not client or not session or short_hostname(lead_host) != short_hostname(host_name):
+            continue
+        app = {"claude": "Claude Desktop", "happy": "Happy"}.get(client, client)
         # Keep each coordination on one line even when a register field contains a line break.
-        details = [app, f"Sitzung {session}" if session else "Sitzung nicht hinterlegt"]
+        details = [app, f"Sitzung {session}"]
         details.extend(lead[field] for field in ("folder", "link") if lead.get(field))
         target = " · ".join(" ".join(part.splitlines()) for part in details)
         action = f"Sitzung öffnen und `coordinator-start {slug}` senden"
         status, reason = "manual", ""
         if since_boot(row, boot):
             status, action = "ok", "seit dem Neustart aktiv"
-        elif (not dry and client == "happy" and lead_host and lead.get("user") == getpass.getuser()
+        elif (not dry and client == "happy" and lead.get("user") == getpass.getuser()
               and re.fullmatch(r"[a-z][a-z0-9]{1,95}", session)):
             if sent.get(slug) == session:
                 status, reason = "ok", "Anstoß an Happy übergeben"
@@ -576,8 +578,6 @@ def one_pass(host, host_name, boot, mem, dry, deadline):
 
 def checklist(host_name, boot, login, status, p):
     head = {"ok": "alles ok", "open": "Handgriff nötig", "running": "läuft noch", "missed": "nicht geprüft"}
-    if status == "ok" and any(c.status == "manual" for c in p.checks):
-        status = "open"
     lines = [f"Nach Neustart {host_name}: Boot {hhmm(boot)}, Anmeldung {hhmm(login)} – {head.get(status, status)}"]
     mark = {"ok": "ok", "skip": "–", "hint": "Hinweis", "wait": "offen",
             "fail": "Handgriff nötig", "manual": "Handgriff nötig"}
@@ -598,10 +598,12 @@ def send_note(host, note, boot):
     if not item:
         return True
     key = hashlib.sha256(f"{socket.gethostname()}:{boot}:{item}:{note}".encode()).hexdigest()
-    rc, _, _ = host.run([cfg("WORK_BIN"), "note", item, note,
+    rc, _, err = host.run([cfg("WORK_BIN"), "note", item, note,
                           "--idempotency-key", f"after-reboot-{key}"], 60)
     if rc != 0:
-        print(f"after-reboot: work note failed rc={rc}", file=sys.stderr)
+        http_status = re.search(r"^work: (HTTP [1-5][0-9]{2})\b", err, re.MULTILINE)
+        detail = f" ({http_status[1]})" if http_status else ""
+        print(f"after-reboot: work note failed rc={rc}{detail}", file=sys.stderr)
     return rc == 0
 
 
@@ -712,6 +714,8 @@ def main(argv=None, host=None):
     browser_hint(host, pac_job, p)
     job_hints(host, p)
     status = "ok" if p.done else ("running" if (a.once or a.dry_run) and host.now() + interval < deadline else "open")
+    if status == "ok" and any(c.status == "manual" for c in p.checks):
+        status = "open"
     mem["status"] = status
     text = checklist(host_name, boot, login, status, p)
     record = {"boot": boot, "login": login, "host": host_name, "status": status,

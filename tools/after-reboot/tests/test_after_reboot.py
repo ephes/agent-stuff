@@ -255,6 +255,7 @@ class AfterRebootTests(unittest.TestCase):
                          link="https://example.test/desk"),
             coordination("library", "happy", "agent123", host=f"{HOST.upper()}.local"),
             coordination("elsewhere", "happy", "other123", host="other-host"),
+            coordination("unknown-host", "happy", "unknown123", host=""),
             coordination("other-user", "happy", "other456", user=f"{ME}-other"),
             {**coordination("online", "happy", "online123"),
              "sign_of_life": {"last_seen": "2027-01-15T08:01:00Z"}},
@@ -266,6 +267,8 @@ class AfterRebootTests(unittest.TestCase):
         self.assertIn("[ok] library · Happy · Sitzung agent123 → `coordinator-start library` gesendet", text)
         self.assertIn("`coordinator-start other-user` senden", text)
         self.assertNotIn("elsewhere", text)
+        self.assertNotIn("unknown-host", text)
+        self.assertEqual("open", json.loads((self.tmp / "latest.json").read_text())["status"])
         self.assertIn("online · Happy · Sitzung online123 → seit dem Neustart aktiv", text)
         self.assertEqual(text.rstrip(), self.notes(host)[0][3])
         self.assertNotIn("https://example.test/desk", self.stdout.getvalue())
@@ -277,6 +280,16 @@ class AfterRebootTests(unittest.TestCase):
         self.assertEqual("coordinator-start library", body["text"])
         self.assertEqual(0, ar.main(["--force"], host))
         self.assertEqual(body["id"], host.happy_calls[-1][1]["id"])
+
+    def test_coordinations_without_a_registered_session_need_no_reboot_action(self):
+        host = FakeHost()
+        host.coords = [{"slug": "vacant", "lead": {}}, coordination("partial", "happy", "")]
+        self.assertEqual(0, ar.main([], host))
+        note = self.notes(host)[0][3]
+        self.assertIn("Keine Koordination für diesen Host eingetragen", note)
+        self.assertNotIn("coordinator-start", note)
+        self.assertEqual([], self.notifications(host))
+        self.assertEqual([], host.happy_calls)
 
     def test_daemon_startup_retries_during_the_boot_and_dry_run_never_contacts_happy(self):
         host = FakeHost()

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The reboot checklist records local coordination leads and queues the start for eligible Happy
+  sessions. The Stamm relays the manual session-opening instructions to the owner.
+
 - Mail to-dos (plan `mail-eingang-modell`, slice 4): section 7 gains **Mail to-dos** (campaign `mail`:
   look at them, nominate only where the owner must answer or decide, no draft or mail text until the
   owner asks, `work-session` section 0; close one daybook reports „laut Mail-Prüfung erledigt“ when no

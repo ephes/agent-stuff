@@ -47,7 +47,7 @@ restarted or noted.
 
 ## Resume coordinations
 
-The checklist has one line per active coordination on this host. It gives the registered client,
+The checklist has one line per active coordination with a registered lead session on this host. It gives the registered client,
 lead session ID, folder and link when present, and the action to take. For a manual start, open the
 registered link if available or find the existing session in its app using the topic and folder.
 Send the line's `coordinator-start <topic>` in that session. The skill restores its recurring
@@ -63,10 +63,12 @@ The watchdog continues to report `host-rebooted` for leads whose last heartbeat 
   `happy://` and share links navigate to a conversation. [CLI source](https://github.com/slopus/happy-agent/blob/v2026.12.1/packages/happy-agent/sources/cli.ts)
   · [REST API recipe](https://github.com/slopus/happy-agent/blob/v2026.12.1/docs/recipe/happy-rest-api.md#message-an-agent-and-read-the-reply)
   · [Happy Desktop link handling](https://github.com/slopus/happy-desktop/blob/v2026.12.4/packages/happy-desktop-electron/sources/main/main.ts)
-- **Claude Desktop.** macOS lists a `claude://` handler. There is no documented shell or URL
-  interface for submitting a prompt to an existing local Code tab session. The CLI's `--resume`
-  addresses CLI transcripts and Desktop scheduled tasks open a fresh session. Open the existing
-  Code tab session and send the command there. [Desktop feature comparison](https://code.claude.com/docs/en/desktop#cli-flag-equivalents)
+- **Claude Desktop.** The installed app (19.39161.1) registers `claude://`. Its bundled URL
+  handler uses `claude://code/continue?session=local_…` for navigation and can ignore it when
+  Desktop entry points are off. There is no documented shell or URL interface for submitting
+  a prompt to an existing local Code tab session. The CLI's `--resume` addresses CLI transcripts
+  and Desktop scheduled tasks open a fresh session. Open the existing Code tab session and
+  send the command there. [Desktop feature comparison](https://code.claude.com/docs/en/desktop#cli-flag-equivalents)
   · [CLI reference](https://code.claude.com/docs/en/cli-reference)
   · [Desktop scheduled tasks](https://code.claude.com/docs/en/desktop-scheduled-tasks#how-scheduled-tasks-run)
 
@@ -76,12 +78,13 @@ without sending any prompt.
 
 ## Starting work from another session
 
-A message from another session is attributed to its sender and remains subject to the receiving
-session's inbound and permission settings. In this workflow, treat a request to create a
-session as a suggestion for the owner. For new work, use the app's start card with the folder
-and prompt already filled in, then click **Start session**. If the intended session already
-exists, open it and send the prompt directly. Happy's automatic reboot message is sent by the
-local LaunchAgent to an already registered agent. [Claude Desktop cross-session messages and suggested tasks](https://code.claude.com/docs/en/desktop#work-across-sessions)
+Claude Desktop attributes cross-session messages to their sender and applies the receiving
+session's inbound and permission settings. Its installed session-start guard requires a direct
+user turn to start another session. For new work you already intend to start, ask for it in your
+own message in the app, with the folder and task in that message. When a coordination suggests a
+handoff on its own, it can prepare the task and folder on a card for you to click **Start session**.
+If the session already exists, open it and send the prompt directly. Happy's reboot message
+goes from the local LaunchAgent to an existing registered agent. [Claude Desktop cross-session messages and suggested tasks](https://code.claude.com/docs/en/desktop#work-across-sessions)
 
 ## By hand
 

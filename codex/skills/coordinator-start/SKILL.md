@@ -43,10 +43,12 @@ Stamm's first heartbeat after the boot, and `coord-stale` for every registered
 coordination whose heartbeat is older than 2 hours. Independently the
 after-reboot LaunchAgent repairs ssh keys, tunnel and relay sync and restarts
 the runs the reboot killed (`agent-run after-boot`), for up to 20 minutes after
-the login. Do not assume it finished: read
-`~/.local/state/after-reboot/latest.txt` (or `work notes reboot-resilience`)
-and act on `offen`, `Handgriff nötig`, `Hinweis` and `missed` lines; runs it
-skipped or the work app refused are yours (the Stamm's).
+the login. It queues `coordinator-start <topic>` for eligible local Happy
+leads and records the result for each registered local lead. Read
+`~/.local/state/after-reboot/latest.txt` or `work notes reboot-resilience`.
+The Stamm handles the infrastructure findings and runs that were skipped or
+refused. Show the owner any coordination lines that ask them to open a session
+and send `coordinator-start <topic>`.
 
 ## Topics
 
