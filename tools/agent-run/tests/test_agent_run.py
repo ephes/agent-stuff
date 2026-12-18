@@ -1714,6 +1714,16 @@ class HandoffTests(Base):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertEqual("stored", self.st.runs["inline-delimiter"]["handoff_state"])
 
+    def test_changed_private_key_body_in_multiline_string_blocks_handoff(self):
+        self.remote(files={"fixture.py": 'key = """-----BEGIN PRIVATE KEY-----\nQUJDREVGR0hJSktM\n'
+                           '-----END PRIVATE KEY-----"""\n'})
+        r = self.impl_run("rotated-key-string", "sed 's/QUJDREVGR0hJSktM/TU5PUFFSU1RVVldY/' fixture.py > tmp && "
+                          "mv tmp fixture.py && git commit -qam 'Replace fixture body'")
+        self.assertEqual(0, r.returncode, r.stderr)
+        ho = self.st.finish_bodies[-1]["handoff"]
+        self.assertEqual("blocked", ho["kind"])
+        self.assertIn("fixture.py):2: private-key", ho["reason"])
+
     def test_changed_secret_file_blocks_handoff(self):
         self.remote(files={".env": "MODE=old\n"})
         r = self.impl_run("changed-env", "echo MODE=new > .env && git commit -qam 'Change mode'")

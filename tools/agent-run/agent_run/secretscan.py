@@ -18,6 +18,7 @@ if _HARNESS not in sys.path:
 from claude_review_loop import redact as _harness  # noqa: E402  (fails loudly when missing)
 
 PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----")
+PEM_HEADER = re.compile(PRIVATE_KEY_BEGIN.pattern + r"$")
 PEM_BODY = re.compile(r"[A-Za-z0-9+/]+={0,2}")
 EXTRA_PATTERNS = (
     ("age-key", re.compile(r"(?<![A-Za-z0-9_])AGE-SECRET-KEY-1[0-9A-Z]{20,}")),
@@ -45,31 +46,30 @@ def scan_text(text, where="<text>", *, line_numbers=None):
     selected = iter(line_numbers) if line_numbers is not None else None
     next_line = next(selected, None) if selected is not None else None
     for no, line in enumerate(text.split("\n"), 1):
-        if selected is not None and next_line is None:
-            break
-        check = selected is None or no == next_line
-        use_key_context = True
+        key_body = False
         if selected is not None:
-            # Only a standalone PEM header supplies context for later selected lines.
+            if next_line is None:
+                break
+            # A header ending the physical line can introduce a PEM body.
             content = line.strip()
-            use_key_context = in_key and bool(PEM_BODY.fullmatch(content))
-            if PRIVATE_KEY_BEGIN.fullmatch(content):
+            key_body = in_key and bool(PEM_BODY.fullmatch(content))
+            if PEM_HEADER.search(content):
                 in_key = True
-            elif in_key and content and not (use_key_context or content.startswith(("Proc-Type:", "DEK-Info:"))):
+            elif in_key and content and not (key_body or content.startswith(("Proc-Type:", "DEK-Info:"))):
                 in_key = False
-            if not check:
+            if no != next_line:
                 continue
             next_line = next(selected, None)
         # overlapping pieces, so a value on a piece boundary is still seen whole
         pieces = [line[i:i + MAX_LINE + 512] for i in range(0, len(line), MAX_LINE)] or [""]
         kinds = []
         for piece in pieces:
-            _, changed, next_in_key = _harness._redact_key_line(piece, in_key and use_key_context)
-            if selected is None:
-                in_key = next_in_key
             for kind, pattern in EXTRA_PATTERNS:
                 if kind not in kinds and pattern.search(piece):
                     kinds.append(kind)
+            changed = key_body
+            if selected is None:
+                _, changed, in_key = _harness._redact_key_line(piece, in_key)
             if changed and "private-key" not in kinds:
                 kinds.append("private-key")
             if not kinds and _harness._redact_values(piece)[1]:

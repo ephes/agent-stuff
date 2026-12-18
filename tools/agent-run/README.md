@@ -350,7 +350,7 @@ After the worker exits:
   branch (legacy handoffs without a declared branch use the closest of origin/HEAD, main, master
   and develop). For each commit in the bundle, including intermediate commits, the secret check
   compares the commit to that base and scans added or changed lines in text and binary files.
-  Existing standalone PEM headers give context to changed key material. The check also covers
+  PEM headers ending a line give context to changed key material. The check also covers
   commit messages and the names of new or modified files. A finding blocks the handoff (no upload,
   kind and place in the reason, never the value). Then `git bundle create`, size limit 50 MB,
   upload (`handoff_state=pending`), download from the work app into a fresh bare clone of the
