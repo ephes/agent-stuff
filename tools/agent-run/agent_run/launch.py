@@ -188,7 +188,9 @@ def clerk_overrides(run, provider):
         checkout_note = (f"- Checkout (overrides older worktree instructions): "
                          f"`git clone git@github.com:{run['repo']}.git {checkout}`. Use only that clone"
                          " and leave it in place for the runner. Follow the clerk's integration steps"
-                         " above, including the recorded intent, authorized push and deploy scope."
+                         " above, including the authorized push and deploy scope."
+                         " The clerk's `agent-run intent` and `agent-run integrated` steps override"
+                         " the general work-app write restriction for these commands."
                          " If a check or deploy is blocked by the sandbox, report the exact command"
                          " and outcome.\n")
     else:
@@ -210,10 +212,10 @@ def reviewer_note(review, origin_pool, *, via_relay=False):
     provider, model = review.get("provider"), review.get("model")
     effort = review.get("effort") or "high"
     if via_relay and provider in ("codex", "claude"):
-        model = model or ("gpt-6.2-sol" if provider == "codex" else "claude-opus-5-5")
         note = (f"`agent-run review --repo <clone> --base <rebased base> --slice-id <slice>"
-                f" --reviewer {provider}` ({model}, {effort}). This uses the review reservation"
-                " for the bundle's origin family and overrides the default relay reviewer.")
+                f" --reviewer {provider}`. The relay uses the reserved provider family for the bundle"
+                " and its fixed review model and effort. This overrides the default review gate's"
+                " reviewer selection for this clerk.")
         if provider == "codex":
             note += (" On `PROVIDER_ERROR` with `failure_kind` `quota`, request `--reviewer claude`"
                      " and record the documented same-family exception for the bundle.")

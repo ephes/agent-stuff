@@ -2150,6 +2150,31 @@ class ClerkTests(Base):
                 self.assertIn("agent-run review --repo", closing)
                 self.assertIn("agent-run intent", closing)
 
+    def test_codex_clerk_records_and_recovers_intent_in_its_writable_logs(self):
+        run = self.st.add_run(name="demo", handoff_state="stored")
+        self.st.add_run(name="merge-demo", kind="clerk", repo="ephes/demo", parent=run["name"], integrates=True)
+        self.st.dispatch.update(pool="codex", provider="codex", model="gpt-6.2-sol")
+        bundle = {"bundle": "/b/demo.bundle", "prior": [], "meta": {"origin_pool": "claude"}}
+        with (mock.patch.object(proc, "start_time", return_value="start"),
+              mock.patch.object(runner, "_clerk_setup", return_value=(bundle, None)),
+              mock.patch.object(runner, "_run_worker", return_value=0) as worker):
+            self.assertEqual(0, runner.run_attempt("merge-demo", self.client))
+        adir = self.only_attempt("merge-demo")
+        spec = worker.call_args.args[5]
+        self.assertIn(str(adir / "logs"), [path for option, path in zip(spec.argv, spec.argv[1:])
+                                          if option == "--add-dir"])
+        sha = "a" * 40
+        env = {"AGENT_RUN_DIR": str(adir), "AGENT_RUN_ATTEMPT": adir.name}
+        intent = self.agent_run("intent", "--sha", sha, "--branch", "main", "--deploy-target", "none", **env)
+        self.assertEqual(0, intent.returncode, intent.stderr)
+        integrated = self.agent_run("integrated", "--sha", sha, "--deploy", "none", **env)
+        self.assertEqual(0, integrated.returncode, integrated.stderr)
+        self.assertFalse((adir / "journal.jsonl").exists())
+        self.assertTrue((adir / "logs" / "journal.jsonl").is_file())
+        with mock.patch.object(handoff, "integration_on_remote", return_value=True):
+            result = runner._finish_clerk({"repo": "ephes/demo"}, adir)
+        self.assertEqual(("merged", sha), (result["outcome"], result["sha"]))
+
 def runs_page(rows, count, cursor=None):
     return {"runs": rows, "count": count, "truncated": cursor is not None, "next_cursor": cursor}
 

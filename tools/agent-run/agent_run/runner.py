@@ -171,7 +171,7 @@ def _restore_clerk_intent(client, adir, att, integration):
         raise ValueError("invalid result SHA")
     if not isinstance(target, str):
         raise ValueError("no deploy target in the result")
-    journal = store.read_journal(adir / "journal.jsonl")
+    journal = store.read_journal(store.clerk_journal(adir))
     if not all(isinstance(entry, dict) for entry in journal):
         raise ValueError("invalid journal entry")
     if any(e.get("type") == "intent_accepted" and (e.get("sha"), e.get("deploy_target", target)) != (sha, target)
@@ -308,7 +308,7 @@ def _prior_intents(name, current_aid, open_intents):
         if not isinstance(target, str):
             raise ValueError(f"missing or invalid deploy target for attempt {aid}")
         item = {"sha": sha, "deploy_target": target}
-        journal = store.state_dir() / name / aid / "journal.jsonl"
+        journal = store.clerk_journal(store.state_dir() / name / aid)
         # A retry can correct the branch. Prefer the latest acknowledged proposal;
         # the server record also survives a crash before the local acknowledgement.
         proposed = acknowledged = None
@@ -367,10 +367,10 @@ def _clerk_setup(client, run, aid, adir, open_intents):
     if done and len(done) == len(prior):
         # pushed and nothing to deploy: only the completion is left (plan § 3.7 clerk restart)
         p = done[0]
-        store.journal_append(adir / "journal.jsonl", {"type": "intent", "sha": p["sha"],
-                                                      "branch": p.get("branch"),
-                                                      "deploy_target": "none", "prior": True})
-        store.journal_append(adir / "journal.jsonl", {"type": "intent_accepted", "sha": p["sha"]})
+        journal = store.clerk_journal(adir)
+        store.journal_append(journal, {"type": "intent", "sha": p["sha"], "branch": p.get("branch"),
+                                       "deploy_target": "none", "prior": True})
+        store.journal_append(journal, {"type": "intent_accepted", "sha": p["sha"]})
         integ = dict(sha=p["sha"], branch=p.get("branch"), pushed=True, deploy="none",
                      outcome="merged", deploy_result="none (integrated by an earlier attempt)")
         return None, make_result("finished", 0, f"integration {p['sha']} was already on the"
@@ -416,7 +416,7 @@ def _finish_implement(run, adir, state, failed_push_head=None):
 
 
 def _finish_clerk(run, adir):
-    journal = store.read_journal(adir / "journal.jsonl")
+    journal = store.read_journal(store.clerk_journal(adir))
     accepted = accepted_intents(journal)
     integrated = next((r for r in reversed(journal) if r.get("type") == "integrated"
                        and r.get("sha") in {i["sha"] for i in accepted}), None)
@@ -523,10 +523,12 @@ def run_attempt(name, client=None, run_as=None):
     run = dict(resp.get("run") or run, name=name)
     attempt = resp.get("attempt") or {}
     dispatch = resp.get("dispatch") or {}
+    provider = dispatch.get("provider") or launch.provider_of(dispatch.get("pool"))
+    clerk_journal_in_logs = run.get("kind") == "clerk" and provider == "codex"
     started_at = store.iso()
     store.update_json(adir / "attempt.json", phase="started", run=run,
                       attempt=resp.get("attempt"), dispatch=dispatch, review=resp.get("review"),
-                      started_at=started_at)
+                      started_at=started_at, clerk_journal_in_logs=clerk_journal_in_logs)
     if note := attempt.get("account_override"):
         log(f"{name}/{aid}: {note}")
     if not resp.get("launch") or time.monotonic() - t0 > START_LATE_S:
@@ -543,6 +545,11 @@ def run_attempt(name, client=None, run_as=None):
         return _abort_before_model(client, adir, exc.code, f"not started: {exc}")
     clerk = None
     if run.get("kind") == "clerk":
+        if clerk_journal_in_logs:
+            try:
+                store.ensure_dir(adir / "logs")
+            except OSError as exc:
+                return _abort_before_model(client, adir, 2, f"not started: could not prepare clerk logs: {exc}")
         clerk, early = _clerk_setup(client, run, aid, adir, resp.get("open_intents"))
         if early:
             write_result(adir, early)

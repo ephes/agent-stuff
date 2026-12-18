@@ -121,6 +121,14 @@ def update_json(path, **changes):
     return data
 
 
+def clerk_journal(adir):
+    """Codex clerks write under logs. Earlier attempts keep the journal used by their runner."""
+    adir = Path(adir)
+    if read_json(adir / "attempt.json", {}).get("clerk_journal_in_logs"):
+        return adir / "logs" / "journal.jsonl"
+    return adir / "journal.jsonl"
+
+
 def journal_append(path, record):
     """Append one JSON line and fsync before returning (the clerk's integration journal)."""
     line = (json.dumps(dict(record, at=iso()), sort_keys=True) + "\n").encode()

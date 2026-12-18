@@ -34,9 +34,9 @@ def _attempt_env():
 
 def cmd_intent(a):
     adir, aid = _attempt_env()
-    store.journal_append(adir / "journal.jsonl", {"type": "intent", "sha": a.sha,
-                                                  "branch": a.branch,
-                                                  "deploy_target": a.deploy_target})
+    journal = store.clerk_journal(adir)
+    store.journal_append(journal, {"type": "intent", "sha": a.sha,
+                                   "branch": a.branch, "deploy_target": a.deploy_target})
     try:
         api.retry(lambda: _client().intent(aid, a.sha, a.deploy_target),
                   runner.START_DEADLINE_S, runner.RETRY_DELAY_S)
@@ -44,21 +44,20 @@ def cmd_intent(a):
         print(f"agent-run intent: NOT recorded in the work app ({exc}). Do not push; retry.",
               file=sys.stderr)
         return 1
-    store.journal_append(adir / "journal.jsonl", {"type": "intent_accepted", "sha": a.sha,
-                                                  "deploy_target": a.deploy_target})
+    store.journal_append(journal, {"type": "intent_accepted", "sha": a.sha, "deploy_target": a.deploy_target})
     print(f"intent recorded: {a.sha} -> {a.branch} (deploy: {a.deploy_target})")
     return 0
 
 
 def cmd_integrated(a):
     adir, _ = _attempt_env()
+    journal = store.clerk_journal(adir)
     if not any(r.get("sha") == a.sha
-               for r in runner.accepted_intents(store.read_journal(adir / "journal.jsonl"))):
+               for r in runner.accepted_intents(store.read_journal(journal))):
         print("agent-run integrated: no intent for this sha accepted by the work app in this"
               " attempt; run `agent-run intent` first", file=sys.stderr)
         return 1
-    store.journal_append(adir / "journal.jsonl", {"type": "integrated", "sha": a.sha,
-                                                  "deploy": a.deploy, "note": a.note})
+    store.journal_append(journal, {"type": "integrated", "sha": a.sha, "deploy": a.deploy, "note": a.note})
     print(f"recorded: {a.sha} deploy={a.deploy}")
     return 0
 
