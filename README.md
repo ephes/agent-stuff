@@ -3,6 +3,10 @@
 Public home for reusable coding agent skills, distributed to each agent via
 chezmoi symlinks.
 
+The Work App's `account_override` flag selects the worker pool for new
+agent-run attempts at admission. See [agent-run launch](tools/agent-run/README.md#launch-as-katharinarunsh-and-codexrunsh-did)
+for affected run kinds and review behavior.
+
 ## Skill inventory
 
 | Agent | Skill | Purpose |

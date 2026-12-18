@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The runner logs `account_override` notes from Work App admission. A clerk redirected to
+  Codex uses its own clone and reviews through the relay with the reviewer reserved for its bundle.
+
 - `plan-round` creates implementation runs with the repository integration
   lock. The Codex closing instructs workers to push and verify the integration
   branch themselves. The runner releases a clean published checkout without a

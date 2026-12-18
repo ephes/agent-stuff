@@ -5,6 +5,9 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Coordination documents `account_override` for new worker, scout, implement and clerk attempts.
+  Work App admission uses the target pool while keeping reviews tied to the work's origin family.
+
 - Codex code workers review through the runner relay and deliver directly to
   the integration branch. Deploy briefs share the ops-control dry-run, deploy
   and lock rules. Coordinator skills and templates reserve a Codex clerk for

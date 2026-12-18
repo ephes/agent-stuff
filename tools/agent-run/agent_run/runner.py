@@ -521,11 +521,14 @@ def run_attempt(name, client=None, run_as=None):
         _not_started(adir, f"blocked: {resp.get('reason') or resp.get('status')}")
         return EX_BUSY
     run = dict(resp.get("run") or run, name=name)
+    attempt = resp.get("attempt") or {}
     dispatch = resp.get("dispatch") or {}
     started_at = store.iso()
     store.update_json(adir / "attempt.json", phase="started", run=run,
                       attempt=resp.get("attempt"), dispatch=dispatch, review=resp.get("review"),
                       started_at=started_at)
+    if note := attempt.get("account_override"):
+        log(f"{name}/{aid}: {note}")
     if not resp.get("launch") or time.monotonic() - t0 > START_LATE_S:
         # A late start answer never leads to a launch (the reservation may have lapsed).
         return _abort_before_model(client, adir, 4, "start answer came too late or said"
@@ -547,7 +550,7 @@ def run_attempt(name, client=None, run_as=None):
             return early["exit_code"]
         clerk["review"] = resp.get("review")
     try:
-        spec = launch.prepare(run, resp.get("attempt") or {}, dispatch, adir, clerk,
+        spec = launch.prepare(run, attempt, dispatch, adir, clerk,
                               started=started_at, run_as=run_as)
     except launch.LaunchRefused as exc:
         return _abort_before_model(client, adir, exc.code, f"not started: {exc}")
@@ -556,7 +559,11 @@ def run_attempt(name, client=None, run_as=None):
     log(f"{name}/{aid}: " + "; ".join(spec.notes))
     if spec.run_as != "jochen":
         store.update_json(adir / "attempt.json", run_as=spec.run_as)
-    review_relay = relay.Relay(adir, launch.workspace(run)).start() if spec.relay else None
+    review_relay = None
+    if spec.relay:
+        reviewer = (clerk or {}).get("review") or {}
+        claude_pool = reviewer.get("pool") if reviewer.get("provider") == "claude" else None
+        review_relay = relay.Relay(adir, launch.workspace(run), claude_pool=claude_pool).start()
     try:
         return _run_worker(client, run, name, aid, adir, spec, review_relay)
     finally:

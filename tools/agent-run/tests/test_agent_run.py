@@ -291,6 +291,28 @@ class StoreAndProcTests(Base):
 
 
 class RunTests(Base):
+    def test_account_override_logs_and_launches_the_admitted_provider(self):
+        note = "account_override: claude → codex"
+        self.st.add_run(name="redirected", account="claude", model="claude-opus-5-5", effort="medium")
+        self.st.dispatch.update(pool="codex", provider="codex", model="gpt-6.2-sol", effort="high")
+        original = self.client.start
+
+        def admitted(*args):
+            answer = original(*args)
+            answer["attempt"]["account_override"] = note
+            return answer
+
+        with (mock.patch.object(self.client, "start", side_effect=admitted),
+              mock.patch.object(proc, "start_time", return_value="start"),
+              mock.patch.object(runner, "log") as log,
+              mock.patch.object(runner, "_run_worker", return_value=0) as worker):
+            self.assertEqual(0, runner.run_attempt("redirected", self.client))
+        self.assertIn(note, " ".join(call.args[0] for call in log.call_args_list))
+        spec = worker.call_args.args[5]
+        self.assertEqual("gpt-6.2-sol", spec.argv[spec.argv.index("-m") + 1])
+        self.assertIn("model_reasoning_effort=high", spec.argv)
+        self.assertTrue(spec.relay)
+
     def test_full_run_create_start_running_heartbeat_finish(self):
         started = self.tmp / "started"
         self.st.add_run(name="w1", brief="FAKE: sleep 1\n")
@@ -2113,6 +2135,20 @@ class ClerkTests(Base):
         self.assertIn("after the last review round rebase", brief)
         for old in ("clean review round", "last round is clean", "clean last round", "last clean round"):
             self.assertNotIn(old, brief)
+
+    def test_codex_clerk_reviews_each_bundle_with_its_reserved_family_through_the_relay(self):
+        run = {"name": "merge-demo", "kind": "clerk", "parent": "demo", "repo": "ephes/demo"}
+        for origin, reviewer in (("codex", "claude"), ("claude", "codex")):
+            with self.subTest(origin=origin):
+                brief = launch.compose_brief(
+                    run, "codex", Path("/ws"), Path("/logs"),
+                    clerk={"bundle": "/b/demo.bundle", "prior": [], "meta": {"origin_pool": origin},
+                           "review": {"provider": reviewer}})
+                closing = brief.split("## Closing (runner)")[-1]
+                self.assertIn("git clone git@github.com:ephes/demo.git", closing)
+                self.assertIn(f"--reviewer {reviewer}", closing)
+                self.assertIn("agent-run review --repo", closing)
+                self.assertIn("agent-run intent", closing)
 
 def runs_page(rows, count, cursor=None):
     return {"runs": rows, "count": count, "truncated": cursor is not None, "next_cursor": cursor}

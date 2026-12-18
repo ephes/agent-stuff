@@ -79,6 +79,12 @@ before the start; 75 lock held or start blocked; 78 local precheck failed.
 
 The work app chooses pool, account, model and effort at `start`. The runner takes each model
 and effort value from `dispatch` first, even if the `attempt` or brief specifies another value.
+An active `work flag set account_override codex --reason "use Codex"` sends new worker, scout,
+implement and clerk attempts to the named pool at admission. Its worker model and high effort
+apply, subject to host availability and quota. The requested pool stays on the run, the selected
+pool stays on the attempt, and the runner logs the attempt's note, such as
+`account_override: claude → codex`. Active attempts keep their recorded dispatch. Clear the
+flag with `work flag clear account_override`.
 It fills gaps from `attempt`. For Codex, if both app fields for a setting are empty, the first
 15 lines of the brief can supply `codex-model: gpt-6.3-astra` or `codex-effort: high`.
 To opt in to Astra for hard work, request `--model gpt-6.3-astra --effort high` when creating
@@ -365,7 +371,8 @@ The start (server) moves the parent's handoff to `integrating` and reserves the 
 runner downloads the parent's bundle with the clerk's own attempt (hash checked against
 `X-Bundle-Sha256`) to `<attempt>/handoff.bundle` and appends a closing with bundle path,
 head/base, the implementer's pool and the reserved reviewer (other family; Claude reviewing
-Claude work is labelled as the documented exception). The clerk calls `agent-run intent` before
+Claude work is labelled as the documented exception). A clerk running on Codex uses a fresh
+clone and requests that reviewer through `agent-run review`. The clerk calls `agent-run intent` before
 the push (journal line with fsync, then the work app; if the app does not take it, exit 1: do not
 push) and `agent-run integrated` after push and deploy. Only intents the work app accepted count
 (the journal gets an `intent_accepted` line after its answer); `integrated` must name one of them,

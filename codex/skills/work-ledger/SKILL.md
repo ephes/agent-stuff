@@ -350,7 +350,7 @@ SHA); item pages and the System page link to it.
 Starting, reporting and handoffs are `agent-run`'s job
 (`~/projects/agent-stuff/tools/agent-run/bin/agent-run <name>`), not `work run
 start|finish` by hand. Flags: `dispatch_paused` (no start anywhere),
-`account_override` (pool for every kind except `implement`), `scheduler_host`,
+`account_override` (pool for new worker, scout, implement and clerk attempts), `scheduler_host`,
 `watchdog_primary`. The server redacts every text written to a run with its
 secret check; briefs still carry no secrets.
 

@@ -169,6 +169,11 @@ class RelayUnitTests(RelayBase):
             self.assertEqual(expected, source in argv, argv)
             self.assertEqual(expected, any(a.startswith("--source-path") for a in argv), argv)
 
+    def test_clerk_relay_uses_the_reserved_claude_pool(self):
+        with mock.patch.object(relay.launch, "claude_env", return_value={}) as claude_env:
+            relay.harness_env("claude", self.adir, "claude-katharina")
+        self.assertEqual("claude-katharina", claude_env.call_args.args[0])
+
     def test_off_shape_requests_are_refused(self):
         self.refused("request has unknown fields", model="some-model")
         self.refused("request has unknown fields", context_files=["/etc/hosts"])

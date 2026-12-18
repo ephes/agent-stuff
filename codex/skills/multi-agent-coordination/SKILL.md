@@ -70,8 +70,13 @@ instead of this section.
   the work app's. After a scout run, `agent-run plan-round <scout>` creates one
   implement run per repo (skip list `coordination/skip.txt`; repos with an
   open run are skipped). Pause every start with `work flag set dispatch_paused
-  true --reason ...`; force a pool for every kind except `implement` with flag
-  `account_override`.
+  true --reason ...`. `work flag set account_override codex --reason ...`
+  redirects new worker, scout, implement and clerk attempts at Work App
+  admission, including runs with a fixed account. The target pool supplies
+  the model at high effort, subject to host availability and quota. The
+  start log and attempt record show the override. Active attempts keep their
+  dispatch. Review stays cross-family, including the separately reserved
+  reviewer of a clerk's bundle. Clear the flag with `work flag clear account_override`.
 - **Heartbeat and acks** (owner 2026-11-17): `work heartbeat coordinator` at
   the start of every periodic check; `work run ack <name> --attempt
   <attempt_id>` after handling a finished run (a restart needs its own ack).
@@ -130,8 +135,8 @@ has the procedure and the topic list.
   permission reviews and delivers its change. A Claude implementer hands off
   its commits to a clerk. Both paths push only the integration branch and
   use no pull request.
-- **Clerks** (Claude) deliver one finished job, without repo overlap: fresh
-  worktree from `origin/<integration branch>`, rebase, the gate (including the
+- **Clerks** (normally Claude) deliver one finished job, without repo overlap: fresh
+  worktree or, on Codex, a fresh clone from `origin/<integration branch>`, rebase, the gate (including the
   checks the Codex sandbox could not run), cross-family review until returns diminish,
   local merge, push of the integration branch only, `git ls-remote`, deploy
   (A-class), ledger update, `workspace-gc remove --apply` of the worktree. A

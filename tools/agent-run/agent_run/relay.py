@@ -180,16 +180,16 @@ def harness_argv(req, adir, snap, rid):
     return argv
 
 
-def harness_env(reviewer, adir):
+def harness_env(reviewer, adir, claude_pool=None):
     """The runner's environment for the harness: no attempt or git variables, no API key that
     would bypass the pool's login, and for Claude the account of pool
-    ``AGENT_RUN_RELAY_CLAUDE_POOL`` (default ``claude``; its long-lived token where readable)."""
+    the clerk's reserved pool or ``AGENT_RUN_RELAY_CLAUDE_POOL`` (default ``claude``)."""
     env = {k: v for k, v in _git_env().items()
            if not k.startswith(("AGENT_RUN_DIR", "AGENT_RUN_ATTEMPT", "AGENT_RUN_NAME"))}
     if reviewer == "claude":
         for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
             env.pop(key, None)
-        env = launch.claude_env(env.get("AGENT_RUN_RELAY_CLAUDE_POOL") or "claude", adir, env)
+        env = launch.claude_env(claude_pool or env.get("AGENT_RUN_RELAY_CLAUDE_POOL") or "claude", adir, env)
     return env
 
 
@@ -224,8 +224,9 @@ def scope_limits(result):
 class Relay:
     """One relay per Codex attempt: a thread that serves review requests one at a time."""
 
-    def __init__(self, adir, ws):
+    def __init__(self, adir, ws, *, claude_pool=None):
         self.adir, self.ws = Path(adir), Path(ws)
+        self.claude_pool = claude_pool
         self.stop_event = threading.Event()
         self.thread = None
         self.child = None
@@ -295,7 +296,7 @@ class Relay:
             store.write_json(out / "request.json", req)  # the checked values, a fresh file
             snap = prepare_snapshot(self.adir, req, self.baselines.get(req["repo"], ()))
             argv = harness_argv(req, self.adir, snap, rid)
-            env = harness_env(req["reviewer"], self.adir)
+            env = harness_env(req["reviewer"], self.adir, self.claude_pool)
         except (Refused, OSError, subprocess.SubprocessError) as exc:
             reason = str(exc) if isinstance(exc, Refused) else type(exc).__name__
             self._done(out, rid, req, 2, "REFUSED", f"relay refused the request: {reason}")

@@ -153,9 +153,9 @@ work flag list
 `dispatch_paused` stays unset (set it only to hold all starts). `account_override` is set by step 4
 when the old `account.main` was still running; check its `expires_at`. Since 2026-12-03
 `katharina/account.main` holds 2099 (everything on the main account), so step 4 sets
-`account_override=claude` until 2099. That would also pin scouts and reviews to Claude and keep
-Codex out of them; on the cutover evening the host pools left `claude-katharina` out (row 0.9), so
-clear it:
+`account_override=claude` until 2099. This was cleared on cutover evening to
+let quota admission pick among the host's pools. Clear an imported override
+when normal pool selection should resume:
 
 ```bash
 work flag clear account_override

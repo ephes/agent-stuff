@@ -155,7 +155,7 @@ def implement_closing(run, ws, logs, direct_delivery):
 """
 
 
-def clerk_closing(run, bundle, meta, review, prior):
+def clerk_closing(run, bundle, meta, review, prior, *, provider="claude"):
     job = run.get("parent")
     lines = [
         "",
@@ -164,11 +164,11 @@ def clerk_closing(run, bundle, meta, review, prior):
         f"- Bundle branch: impl/{job}  head {meta.get('head')}  base {meta.get('base')}",
         f"- Implementer: run {job} on pool {meta.get('origin_pool') or 'unknown'}"
         f" (its report: `work run show {job}`).",
-        f"- Reviewer: {reviewer_note(review, meta.get('origin_pool'))}",
+        f"- Reviewer: {reviewer_note(review, meta.get('origin_pool'), via_relay=provider == 'codex')}",
         "- `agent-run intent --sha <merge sha> --branch <integration branch> --deploy-target"
         " <service|none>` BEFORE the push, `agent-run integrated --sha <merge sha> --deploy"
         " ok|none|failed|unclear` after push and deploy. A failed `intent` means: do not push.",
-        clerk_overrides(run),
+        clerk_overrides(run, provider),
     ]
     for p in prior or []:
         lines.append(
@@ -181,13 +181,22 @@ def clerk_closing(run, bundle, meta, review, prior):
     return "\n".join(lines) + "\n"
 
 
-def clerk_overrides(run):
+def clerk_overrides(run, provider):
     """Per-attempt rules that override the saved brief (it may predate them)."""
-    checkout = workspace(run) / repo_short(run.get("repo"))
-    return (f"- Worktree (overrides every older path in the steps above): create your fresh worktree at"
-            f" {checkout}-$AGENT_RUN_ATTEMPT (this attempt's id), work only there and clean up only"
-            " that one. A checkout an earlier attempt left is not yours: do not reuse, change or"
-            " remove it.\n"
+    checkout = f"{workspace(run) / repo_short(run.get('repo'))}-$AGENT_RUN_ATTEMPT"
+    if provider == "codex":
+        checkout_note = (f"- Checkout (overrides older worktree instructions): "
+                         f"`git clone git@github.com:{run['repo']}.git {checkout}`. Use only that clone"
+                         " and leave it in place for the runner. Follow the clerk's integration steps"
+                         " above, including the recorded intent, authorized push and deploy scope."
+                         " If a check or deploy is blocked by the sandbox, report the exact command"
+                         " and outcome.\n")
+    else:
+        checkout_note = (f"- Worktree (overrides every older path in the steps above): create your fresh worktree at"
+                         f" {checkout} (this attempt's id), work only there and clean up only"
+                         " that one. A checkout an earlier attempt left is not yours: do not reuse, change or"
+                         " remove it.\n")
+    return (checkout_note +
             "- Review rounds and checks (overrides older rules above): follow agent-stuff"
             " coordination/rules/common.md, \"Review rounds\" and \"Test budget\". Run static checks"
             " and affected tests before round 1, and review only until returns diminish. During review,"
@@ -195,11 +204,22 @@ def clerk_overrides(run):
             " the loop ended.")
 
 
-def reviewer_note(review, origin_pool):
+def reviewer_note(review, origin_pool, *, via_relay=False):
     """The reviewer the work app reserved for this clerk (other family preferred)."""
     review = review or {}
     provider, model = review.get("provider"), review.get("model")
     effort = review.get("effort") or "high"
+    if via_relay and provider in ("codex", "claude"):
+        model = model or ("gpt-6.2-sol" if provider == "codex" else "claude-opus-5-5")
+        note = (f"`agent-run review --repo <clone> --base <rebased base> --slice-id <slice>"
+                f" --reviewer {provider}` ({model}, {effort}). This uses the review reservation"
+                " for the bundle's origin family and overrides the default relay reviewer.")
+        if provider == "codex":
+            note += (" On `PROVIDER_ERROR` with `failure_kind` `quota`, request `--reviewer claude`"
+                     " and record the documented same-family exception for the bundle.")
+        elif provider_of(origin_pool) == "claude":
+            note += " Record the documented same-family exception for the bundle."
+        return note
     if provider == "codex":
         return (f"codex-review-loop ({model or 'gpt-6.2-sol'}, {effort}); it checks the Codex quota of"
                 " its own review account before every round. Only if a round ends `PROVIDER_ERROR`"
@@ -334,7 +354,7 @@ def compose_brief(run, provider, ws, logs, clerk=None, started=None, previous=No
     if run_kind == "implement":
         parts.append(implement_closing(run, ws, logs, codex_direct_delivery(run, provider)))
     elif run_kind == "clerk" and clerk:
-        parts.append(clerk_closing(run, **clerk))
+        parts.append(clerk_closing(run, **clerk, provider=provider))
     if provider == "claude":
         parts.append(RUNNER_NOTE + LOAD_NOTE + problems.NOTE + "\n")
     if previous:
