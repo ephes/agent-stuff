@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
+import http.client
 import json
 import os
 import re
@@ -39,6 +41,7 @@ import sys
 import time
 import urllib.request
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent
@@ -56,6 +59,7 @@ BROWSERS = ("Helium", "Google Chrome", "Chromium", "Brave Browser", "Arc", "Viva
 SSH_KICKS, SSH_KICK_GAP_S = 5, 30
 RELAY_KICKS = 2
 EX_NOAPP = 69  # agent-run: work app unreachable
+WORK_NOTE_LIMIT = 4000  # work-ledger's MAX_TEXT
 
 DEFAULTS = {
     "STATE_DIR": str(HOME / ".local/state/after-reboot"),
@@ -152,6 +156,19 @@ def parse_lstart(text):
         return None
 
 
+class HappyConnection(http.client.HTTPConnection):
+    """Happy's standalone API serves HTTP over the current user's Unix socket."""
+
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.path))
+
+
 class Host:
     uid = os.getuid()
 
@@ -236,6 +253,24 @@ class Host:
     def run(self, cmd, timeout=600):
         return _run(cmd, timeout)
 
+    def happy_request(self, path, timeout, body=None):
+        """Return (HTTP status, data), or (0, {}) when the daemon isn't reachable."""
+        home = os.environ.get("HAPPY_HOME_DIR", "").strip() or ".happy"
+        daemon = HOME / Path(home).expanduser() / "agent"
+        conn = HappyConnection(daemon / "server.sock", timeout)
+        try:
+            token = (daemon / "token").read_text().strip()
+            headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+            conn.request("GET" if body is None else "POST", path,
+                         body=None if body is None else json.dumps(body), headers=headers)
+            response = conn.getresponse()
+            data = json.loads(response.read()) if response.status == 200 and body is None else {}
+            return response.status, data if isinstance(data, dict) else {}
+        except (OSError, ValueError, http.client.HTTPException):
+            return 0, {}
+        finally:
+            conn.close()
+
     def sleep(self, seconds):
         time.sleep(seconds)
 
@@ -249,7 +284,7 @@ class Host:
 @dataclass
 class Check:
     key: str
-    status: str  # ok | wait | fail | skip | hint
+    status: str  # ok | wait | fail | skip | hint | manual
     text: str
 
 
@@ -262,7 +297,7 @@ class Pass:
 
     @property
     def done(self):
-        return all(c.status in ("ok", "skip", "hint") for c in self.checks)
+        return all(c.status in ("ok", "skip", "hint", "manual") for c in self.checks)
 
 
 def login_time(host):
@@ -413,6 +448,104 @@ def check_agent_run(host, mem, dry, ready, p, deadline):
     return p.add("runs", *result)
 
 
+def short_hostname(name):
+    return name.split(".", 1)[0].lower()
+
+
+def since_boot(row, boot):
+    last_seen = (row.get("sign_of_life") or {}).get("last_seen")
+    try:
+        return datetime.fromisoformat(last_seen).timestamp() >= boot
+    except (TypeError, ValueError):
+        return False
+
+
+def wake_happy(host, slug, session, boot, deadline):
+    """Send only to an existing, idle local agent and retain its message mode."""
+    path = f"/v0/agents/{session}"
+
+    def request(suffix="", body=None):
+        remaining = deadline - host.now()
+        return host.happy_request(path + suffix, min(5, remaining), body) if remaining > 0 else (0, {})
+
+    status, data = request()
+    if status in (0, 503):
+        return "wait", "Happy Agent noch nicht erreichbar"
+    agent = data.get("agent") or {}
+    if status != 200 or agent.get("id") != session or not agent.get("canSendMessages"):
+        return "manual", "Sitzung lokal nicht für Nachrichten verfügbar"
+    if agent.get("status") != "idle" or agent.get("pendingQuestionId"):
+        return "manual", "Sitzung ist beschäftigt"
+    status, data = request("/mode")
+    if status in (0, 503):
+        return "wait", "Happy Agent noch nicht erreichbar"
+    mode = data.get("mode")
+    if status != 200 or not isinstance(mode, dict) or not mode:
+        return "manual", "Nachrichtenmodus fehlt"
+    # Happy deduplicates sends by message ID, including across interrupted or forced runs.
+    message_id = "r" + hashlib.sha256(f"{boot}:{slug}:{session}".encode()).hexdigest()[:23]
+    status, _ = request("/send", {"id": message_id, "text": f"coordinator-start {slug}",
+                                  "mode": mode, "delivery": "queue"})
+    if status == 202:
+        return "ok", "Anstoß an Happy übergeben"
+    if status in (0, 503):
+        return "wait", "Anstoß von Happy noch nicht bestätigt"
+    return "manual", f"Happy hat den Anstoß abgelehnt (HTTP {status})"
+
+
+def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
+    if "coords_done" in mem and not dry:
+        for result in mem["coords_done"]:
+            p.add(*result)
+        return
+    timeout = min(15, deadline - host.now())
+    if timeout <= 0 and not dry:
+        return p.add("coord-register", "wait", "Koordinationsregister nicht gelesen: `work coord list`")
+    rc, out, _ = host.run([cfg("WORK_BIN"), "coord", "list", "--json"], max(1, timeout))
+    try:
+        rows = json.loads(out)["coordinations"] if rc == 0 else None
+    except (TypeError, KeyError, ValueError):
+        rows = None
+    if not isinstance(rows, list):
+        return p.add("coord-register", "wait", "Koordinationsregister nicht erreichbar: `work coord list`")
+
+    results = []
+    sent = mem.setdefault("coords_sent", {})
+    for row in rows:
+        slug, lead = row["slug"], row.get("lead") or {}
+        lead_host = lead.get("host") or ""
+        if lead_host and short_hostname(lead_host) != short_hostname(host_name):
+            continue
+        client, session = lead.get("client") or "", lead.get("session") or ""
+        app = {"claude": "Claude Desktop", "happy": "Happy"}.get(client, client or "Client offen")
+        # Keep each coordination on one line even when a register field contains a line break.
+        details = [app, f"Sitzung {session}" if session else "Sitzung nicht hinterlegt"]
+        details.extend(lead[field] for field in ("folder", "link") if lead.get(field))
+        target = " · ".join(" ".join(part.splitlines()) for part in details)
+        action = f"Sitzung öffnen und `coordinator-start {slug}` senden"
+        status, reason = "manual", ""
+        if since_boot(row, boot):
+            status, action = "ok", "seit dem Neustart aktiv"
+        elif (not dry and client == "happy" and lead_host and lead.get("user") == getpass.getuser()
+              and re.fullmatch(r"[a-z][a-z0-9]{1,95}", session)):
+            if sent.get(slug) == session:
+                status, reason = "ok", "Anstoß an Happy übergeben"
+            else:
+                status, reason = wake_happy(host, slug, session, boot, deadline)
+                if status == "ok":
+                    sent[slug] = session
+            if status == "ok":
+                action = f"`coordinator-start {slug}` gesendet"
+        suffix = f" ({reason})" if reason else ""
+        results.append(["coord", status, f"{slug} · {target} → {action}{suffix}"])
+    if not results:
+        results.append(["coord-register", "ok", "Keine Koordination für diesen Host eingetragen"])
+    if not dry and all(status != "wait" for _, status, _ in results):
+        mem["coords_done"] = results
+    for result in results:
+        p.add(*result)
+
+
 def job_hints(host, p):
     handled = {SSH_ADD, relay_sync(), PACSERVER, AGENT_RUN, SELF, *tunnels()}
     bad = [f"{label} ({status})" for label, pid, status in host.jobs()
@@ -422,7 +555,7 @@ def job_hints(host, p):
         p.add("jobs", "hint", "LaunchAgents mit Exit ≠ 0: " + ", ".join(sorted(bad)))
 
 
-def one_pass(host, mem, dry, deadline):
+def one_pass(host, host_name, boot, mem, dry, deadline):
     p = Pass()
     net = host.network_ok(cfg("NET_HOST"))
     p.add("net", "ok" if net else "wait", "Netz und DNS ok" if net else f"Netz/DNS noch nicht da ({cfg('NET_HOST')})")
@@ -430,6 +563,7 @@ def one_pass(host, mem, dry, deadline):
     tunnel = check_tunnel(host, p)
     check_relay(host, mem, dry, tunnel, p)
     pac_job = check_pac(host, p)
+    check_coordinations(host, host_name, boot, mem, dry, p, deadline)
     ssh = next(c.status for c in p.checks if c.key == "ssh")
     # A skipped check (job not loaded, launchctl failed) proves nothing: then the agent must hold keys.
     ssh_ready = ssh in ("ok", "hint") or (ssh == "skip" and (host.ssh_keys() or 0) >= max(mem.get("expected_keys") or 0, 1))
@@ -442,8 +576,11 @@ def one_pass(host, mem, dry, deadline):
 
 def checklist(host_name, boot, login, status, p):
     head = {"ok": "alles ok", "open": "Handgriff nötig", "running": "läuft noch", "missed": "nicht geprüft"}
+    if status == "ok" and any(c.status == "manual" for c in p.checks):
+        status = "open"
     lines = [f"Nach Neustart {host_name}: Boot {hhmm(boot)}, Anmeldung {hhmm(login)} – {head.get(status, status)}"]
-    mark = {"ok": "ok", "skip": "–", "hint": "Hinweis", "wait": "offen", "fail": "Handgriff nötig"}
+    mark = {"ok": "ok", "skip": "–", "hint": "Hinweis", "wait": "offen",
+            "fail": "Handgriff nötig", "manual": "Handgriff nötig"}
     for c in p.checks:
         lines.append(f"- [{mark[c.status]}] {c.text}")
     return "\n".join(lines)
@@ -455,30 +592,52 @@ def notify(host, title, body):
     host.run(["osascript", *script, title, body[:250]], 30)
 
 
-def send_note(host, note):
+def send_note(host, note, boot):
     """The note on WORK_ITEM (none configured: nothing to do). False when it failed."""
-    if not cfg("WORK_ITEM"):
+    item = cfg("WORK_ITEM")
+    if not item:
         return True
-    rc, _, err = host.run([cfg("WORK_BIN"), "note", cfg("WORK_ITEM"), note], 60)
+    key = hashlib.sha256(f"{socket.gethostname()}:{boot}:{item}:{note}".encode()).hexdigest()
+    rc, _, _ = host.run([cfg("WORK_BIN"), "note", item, note,
+                          "--idempotency-key", f"after-reboot-{key}"], 60)
     if rc != 0:
-        print(f"after-reboot: work note failed rc={rc} {' '.join(err.split())[:200]}", file=sys.stderr)
+        print(f"after-reboot: work note failed rc={rc}", file=sys.stderr)
     return rc == 0
 
 
-def send_pending(host, mem):
+def note_parts(text):
+    """Use whole checklist lines when splitting at the Work App's note limit."""
+    note = ""
+    for line in text.split("\n"):
+        line = line if len(line) <= WORK_NOTE_LIMIT else line[:WORK_NOTE_LIMIT - 3] + "..."
+        if note and len(note) + len(line) + 1 > WORK_NOTE_LIMIT:
+            yield note
+            note = ""
+        note = f"{note}\n{line}" if note else line
+    if note:
+        yield note
+
+
+def send_pending(host, mem, boot):
     """The notification, then the work note, each dropped from ``mem`` once sent."""
     if mem.get("notify_pending"):
         notify(host, *mem.pop("notify_pending"))  # best effort: osascript has no useful failure
-    if mem.get("note_pending") and send_note(host, mem["note_pending"]):
-        mem.pop("note_pending")
+    notes = mem.get("note_pending") or []
+    if isinstance(notes, str):  # from a previous version
+        notes = [notes]
+    for index, note in enumerate(notes):
+        if not send_note(host, note, boot):
+            mem["note_pending"] = notes[index:]
+            return
+    mem.pop("note_pending", None)
 
 
-def report(host, state_dir, record, text, dry):
+def report(host, state_dir, record, text, dry, log_text=None):
     if not dry:
         state_dir.mkdir(parents=True, exist_ok=True)
         (state_dir / "latest.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
         (state_dir / "latest.txt").write_text(text + "\n")
-    print(time.strftime("%Y-%m-%dT%H:%M:%S%z") + " " + text, flush=True)
+    print(time.strftime("%Y-%m-%dT%H:%M:%S%z") + " " + (log_text or text), flush=True)
 
 
 def load_state(path):
@@ -515,7 +674,7 @@ def main(argv=None, host=None):
     mem = state.get("boots", {}).get(str(int(boot)), {})
     if mem.get("status") in ("ok", "open", "missed") and not a.force:
         if not a.dry_run and (mem.get("note_pending") or mem.get("notify_pending")):
-            send_pending(host, mem)
+            send_pending(host, mem, boot)
             save_state(state_file, state)
         return 0
     now = host.now()
@@ -541,7 +700,7 @@ def main(argv=None, host=None):
     deadline = mem["first_run"] + float(cfg("DEADLINE_MIN")) * 60
     interval = float(cfg("INTERVAL_S"))
     while True:
-        p, pac_job = one_pass(host, mem, a.dry_run, deadline)
+        p, pac_job = one_pass(host, host_name, boot, mem, a.dry_run, deadline)
         # no pass starts after the deadline: the last one is the one that would end before it
         if p.done or a.once or a.dry_run or host.now() + interval >= deadline:
             break
@@ -557,7 +716,14 @@ def main(argv=None, host=None):
     text = checklist(host_name, boot, login, status, p)
     record = {"boot": boot, "login": login, "host": host_name, "status": status,
               "checks": [asdict(c) for c in p.checks]}
-    report(host, state_dir, record, text, a.dry_run)
+    log_pass = Pass([c for c in p.checks if c.key != "coord"])
+    coord_rows = [c for c in p.checks if c.key == "coord"]
+    coord_attention = sum(c.status != "ok" for c in coord_rows)
+    if coord_rows:
+        log_pass.add("coord", "manual" if coord_attention else "ok",
+                     f"Koordinationen: {coord_attention} von {len(coord_rows)} offen, siehe {state_dir / 'latest.txt'}")
+    report(host, state_dir, record, text, a.dry_run,
+           None if a.dry_run else checklist(host_name, boot, login, status, log_pass))
     if a.dry_run:
         return 0 if p.done else 1
     if mem.get("expected_keys"):
@@ -568,14 +734,15 @@ def main(argv=None, host=None):
     state["boots"] = {str(int(boot)): mem}  # only the current boot
     if status in ("ok", "open"):
         # saved before the sends: an interrupted send is retried by the next interval, never re-checked
-        mem["note_pending"] = text if len(text) <= 1400 else text[:1397] + "..."
-        attention = [c for c in p.checks if c.status in ("wait", "fail", "hint")]
+        mem["note_pending"] = list(note_parts(text))
+        attention = [c for c in log_pass.checks if c.status in ("wait", "fail", "hint", "manual")]
         if attention and cfg("NOTIFY") == "1":
-            mem["notify_pending"] = [f"{host_name} neu gestartet: {'Handgriff nötig' if status == 'open' else 'Hinweis'}",
+            label = "Handgriff nötig" if status == "open" or coord_attention else "Hinweis"
+            mem["notify_pending"] = [f"{host_name} neu gestartet: {label}",
                                      "; ".join(c.text for c in attention)]
     save_state(state_file, state)
     if status in ("ok", "open"):
-        send_pending(host, mem)
+        send_pending(host, mem, boot)
         save_state(state_file, state)
     return 0 if p.done else 1
 

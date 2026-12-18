@@ -1,7 +1,7 @@
 # after-reboot
 
 Runs right after the GUI login that follows a reboot of studio or atlas, checks the host and
-restarts what failed, so nobody has to run a command by hand (owner 2026-12-16; analysis: ops-meta
+restarts what it can (owner 2026-12-16; analysis: ops-meta
 `reviews/reboot-resilienz-20261216.md`). Started by the chezmoi LaunchAgent
 `de.wersdoerfer.after-reboot` (RunAtLoad, so at every login, and every 10 minutes after that; a
 run for a boot already handled returns at once).
@@ -19,6 +19,7 @@ until every check passes:
 | relay sync | the `AR_RELAY_SYNC` job's last exit is 0 (no job configured: skipped) | kickstarts it once the tunnel is open, up to 2 times |
 | PAC server | `AR_PAC_URL` answers 200 | waits (KeepAlive job) |
 | agent-run | `agent-run after-boot --json` exits 0 and nothing is pending | runs it once network and ssh keys are there (a restarted clerk fetches and pushes at once): attempts the reboot killed are settled, their runs restarted as `work run restart` would (coordinator token from `~/.config/work/env`) and started here; see the agent-run README. Runs it skipped (e.g. run as `vibe`) or the work app refused become a hint for the owner |
+| coordinations | active register read and any local Happy sends have an outcome | reads `work coord list --json` and sends `coordinator-start <topic>` to eligible existing Happy sessions. Shows the outcome and any manual steps in the checklist |
 
 A check whose LaunchAgent is not loaded on the host is skipped. Hints, which do not block:
 
@@ -37,14 +38,50 @@ restarted or noted.
 
 - `~/.local/state/after-reboot/latest.txt`: German checklist (`ok`, `offen`, `Handgriff nötig`,
   `Hinweis`); `latest.json` the same as data; `state.json` the per-boot memory;
-- stdout, i.e. `~/Library/Logs/after-reboot.log`;
+- stdout, i.e. `~/Library/Logs/after-reboot.log`, with a count for coordinations;
 - a note on the work item `AR_WORK_ITEM` (`reboot-resilience`; set it empty to disable) once per
-  boot; a note the work app refused is sent by a later LaunchAgent interval;
+  boot. The checklist is split into multiple notes at the Work App's 4000-character limit.
+  A note the work app refused is sent by a later LaunchAgent interval.
 - a macOS notification (`osascript`) when something is left or a hint applies (`AR_NOTIFY=0`
   disables).
 
-coord-watchdog reports separately when the Studio booted after the coordinator's last heartbeat
-(`host-rebooted`): the coordinator's 30-minute check is a session job and needs `coordinator-start`.
+## Resume coordinations
+
+The checklist has one line per active coordination on this host. It gives the registered client,
+lead session ID, folder and link when present, and the action to take. For a manual start, open the
+registered link if available or find the existing session in its app using the topic and folder.
+Send the line's `coordinator-start <topic>` in that session. The skill restores its recurring
+check and heartbeat. A heartbeat from the current lead after boot marks that coordination active.
+The watchdog continues to report `host-rebooted` for leads whose last heartbeat predates the boot.
+
+- **Happy Desktop.** The installed `happy-agent` 2026.12.1 CLI offers daemon lifecycle commands.
+  The local REST API can send to the existing agent. After-reboot uses the user's Unix socket,
+  checks the registered local agent is idle and accepts messages, and queues the command in
+  its current model and permission mode. A confirmed send means Happy accepted the message.
+  The heartbeat confirms the coordination resumed. A boot-specific message ID deduplicates
+  repeated sends. An unavailable or busy session keeps its manual instruction. Happy's
+  `happy://` and share links navigate to a conversation. [CLI source](https://github.com/slopus/happy-agent/blob/v2026.12.1/packages/happy-agent/sources/cli.ts)
+  · [REST API recipe](https://github.com/slopus/happy-agent/blob/v2026.12.1/docs/recipe/happy-rest-api.md#message-an-agent-and-read-the-reply)
+  · [Happy Desktop link handling](https://github.com/slopus/happy-desktop/blob/v2026.12.4/packages/happy-desktop-electron/sources/main/main.ts)
+- **Claude Desktop.** macOS lists a `claude://` handler. There is no documented shell or URL
+  interface for submitting a prompt to an existing local Code tab session. The CLI's `--resume`
+  addresses CLI transcripts and Desktop scheduled tasks open a fresh session. Open the existing
+  Code tab session and send the command there. [Desktop feature comparison](https://code.claude.com/docs/en/desktop#cli-flag-equivalents)
+  · [CLI reference](https://code.claude.com/docs/en/cli-reference)
+  · [Desktop scheduled tasks](https://code.claude.com/docs/en/desktop-scheduled-tasks#how-scheduled-tasks-run)
+
+If the register stays unavailable during the boot window, run `after-reboot --force` when the
+Work App is reachable again. `--dry-run` reads the register and previews the instructions
+without sending any prompt.
+
+## Starting work from another session
+
+A message from another session is attributed to its sender and remains subject to the receiving
+session's inbound and permission settings. In this workflow, treat a request to create a
+session as a suggestion for the owner. For new work, use the app's start card with the folder
+and prompt already filled in, then click **Start session**. If the intended session already
+exists, open it and send the prompt directly. Happy's automatic reboot message is sent by the
+local LaunchAgent to an already registered agent. [Claude Desktop cross-session messages and suggested tasks](https://code.claude.com/docs/en/desktop#work-across-sessions)
 
 ## By hand
 
@@ -79,8 +116,6 @@ neutral defaults apply (tunnel `de.wersdoerfer.staging-socks`, no relay sync job
 - macOS updates: `/Library/Preferences/com.apple.SoftwareUpdate` installs macOS updates by
   itself; with FileVault the host then waits at the login. Whether to change that is the owner's
   decision (report, section 5.7).
-- The coordinator session itself is not restarted: a Claude Desktop scheduled task starts a new
-  session on a time schedule, created in the app; it does not resume the coordinator session.
 
 ## Tests
 

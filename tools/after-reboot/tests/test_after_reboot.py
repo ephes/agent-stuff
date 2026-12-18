@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import unittest
@@ -23,6 +24,13 @@ RELAY = "de.wersdoerfer.example-relay-sync"
 SITE = {"AR_TUNNELS": f"{TUNNEL},de.wersdoerfer.staging-socks", "AR_RELAY_SYNC": RELAY,
         "AR_LABEL_PREFIXES": "org.example.", "AGENT_STUFF_SITE_ENV": "/nonexistent/site.env"}
 ME = getpass.getuser()
+HOST = socket.gethostname().split(".")[0]
+HAPPY_MODE = {"providerId": "example", "modelId": "example", "effort": "medium",
+              "serviceTier": None, "permissionMode": "auto"}
+
+
+def coordination(slug, client, session, **lead):
+    return {"slug": slug, "lead": {"host": HOST, "user": ME, "client": client, "session": session, **lead}}
 
 
 class FakeHost:
@@ -40,6 +48,8 @@ class FakeHost:
         self.kicked = []
         self.cmds = []
         self.agent_run_out = (0, json.dumps({"runs": []}), "")
+        self.coords = []
+        self.happy_calls = []
         self.procs = [(700, ME, login, "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow console"),
                       (900, ME, BOOT + 100, "/usr/bin/python3 -m http.server 21444")]
         self.list_rows = []
@@ -81,7 +91,17 @@ class FakeHost:
         self.cmds.append(cmd)
         if "after-boot" in cmd:
             return self.agent_run_out
+        if cmd == ["work", "coord", "list", "--json"]:
+            return 0, json.dumps({"coordinations": self.coords}), ""
         return 0, "", ""
+
+    def happy_request(self, path, timeout, body=None):
+        self.happy_calls.append((path, body))
+        if path.endswith("/mode"):
+            return 200, {"mode": HAPPY_MODE}
+        if path.endswith("/send"):
+            return 202, {}
+        return 200, {"agent": {"id": path.rsplit("/", 1)[-1], "canSendMessages": True, "status": "idle"}}
 
     def sleep(self, seconds):
         self.t += seconds
@@ -98,7 +118,8 @@ class AfterRebootTests(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, env, clear=True)
         self.env.start()
         ar._SITE = None
-        self.out = contextlib.redirect_stdout(io.StringIO())
+        self.stdout = io.StringIO()
+        self.out = contextlib.redirect_stdout(self.stdout)
         self.out.__enter__()
 
     def tearDown(self):
@@ -176,14 +197,15 @@ class AfterRebootTests(unittest.TestCase):
         host = FakeHost()
         host.agent_run_out = (ar.EX_NOAPP, "", "unreachable")
         calls = []
+        real = host.run
 
         def run(cmd, timeout=600):
-            host.cmds.append(cmd)
             if "after-boot" in cmd:
+                host.cmds.append(cmd)
                 calls.append(1)
                 return host.agent_run_out if len(calls) < 3 else (0, json.dumps({"runs": [
                     {"run": "w1", "outcome": "restarted"}]}), "")
-            return 0, "", ""
+            return real(cmd, timeout)
         host.run = run
         self.assertEqual(0, ar.main([], host))
         self.assertEqual(3, len(calls))
@@ -225,6 +247,103 @@ class AfterRebootTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"AR_WORK_ITEM": ""}):
             ar.main([], host)
         self.assertEqual([], self.notes(host))
+
+    def test_coordinations_report_registered_locations_and_wake_only_the_local_happy_lead(self):
+        host = FakeHost()
+        host.coords = [
+            coordination("daily", "claude", "desk-1", folder="/example/folder",
+                         link="https://example.test/desk"),
+            coordination("library", "happy", "agent123", host=f"{HOST.upper()}.local"),
+            coordination("elsewhere", "happy", "other123", host="other-host"),
+            coordination("other-user", "happy", "other456", user=f"{ME}-other"),
+            {**coordination("online", "happy", "online123"),
+             "sign_of_life": {"last_seen": "2027-01-15T08:01:00Z"}},
+        ]
+        self.assertEqual(0, ar.main([], host))
+        text = (self.tmp / "latest.txt").read_text()
+        self.assertIn("[Handgriff nötig] daily · Claude Desktop · Sitzung desk-1 · /example/folder · "
+                      "https://example.test/desk → Sitzung öffnen und `coordinator-start daily` senden", text)
+        self.assertIn("[ok] library · Happy · Sitzung agent123 → `coordinator-start library` gesendet", text)
+        self.assertIn("`coordinator-start other-user` senden", text)
+        self.assertNotIn("elsewhere", text)
+        self.assertIn("online · Happy · Sitzung online123 → seit dem Neustart aktiv", text)
+        self.assertEqual(text.rstrip(), self.notes(host)[0][3])
+        self.assertNotIn("https://example.test/desk", self.stdout.getvalue())
+        self.assertEqual(["/v0/agents/agent123", "/v0/agents/agent123/mode", "/v0/agents/agent123/send"],
+                         [path for path, _ in host.happy_calls])
+        body = host.happy_calls[-1][1]
+        self.assertEqual(HAPPY_MODE, body["mode"])
+        self.assertEqual("queue", body["delivery"])
+        self.assertEqual("coordinator-start library", body["text"])
+        self.assertEqual(0, ar.main(["--force"], host))
+        self.assertEqual(body["id"], host.happy_calls[-1][1]["id"])
+
+    def test_daemon_startup_retries_during_the_boot_and_dry_run_never_contacts_happy(self):
+        host = FakeHost()
+        host.coords = [coordination("library", "happy", "agent123")]
+        ar.main(["--dry-run"], host)
+        self.assertEqual([], host.happy_calls)
+        self.assertEqual([], self.notes(host))
+        self.assertFalse((self.tmp / "latest.txt").exists())
+        with mock.patch.object(host, "happy_request", side_effect=[(503, {})]) as unavailable:
+            ar.main(["--once"], host)
+        unavailable.assert_called_once()
+        self.assertIn("Happy Agent noch nicht erreichbar", (self.tmp / "latest.txt").read_text())
+        self.assertEqual([], self.notes(host))
+        self.assertEqual(0, ar.main([], host))
+        self.assertIn("`coordinator-start library` gesendet", self.notes(host)[0][3])
+
+    def test_register_is_retried_without_repeating_the_worker_restart(self):
+        host = FakeHost()
+        host.coords = [coordination("daily", "claude", "desk-1")]
+        real = host.run
+        reads = []
+
+        def late_register(cmd, timeout=600):
+            if cmd == ["work", "coord", "list", "--json"]:
+                reads.append(cmd)
+                if len(reads) == 1:
+                    return 1, "", "unreachable"
+            return real(cmd, timeout)
+
+        host.run = late_register
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual(2, len(reads))
+        self.assertEqual(1, sum("after-boot" in cmd for cmd in host.cmds))
+        self.assertIn("`coordinator-start daily` senden", self.notes(host)[0][3])
+
+    def test_busy_or_unavailable_session_keeps_manual_instructions(self):
+        host = FakeHost()
+        host.coords = [coordination("busy", "happy", "busy123"),
+                       coordination("missing", "happy", "missing123")]
+        busy = {"id": "busy123", "canSendMessages": True, "status": "running_tools"}
+        with mock.patch.object(host, "happy_request", side_effect=[(200, {"agent": busy}), (404, {})]) as api:
+            self.assertEqual(0, ar.main([], host))
+        self.assertEqual(2, api.call_count)
+        note = self.notes(host)[0][3]
+        self.assertIn("`coordinator-start busy` senden (Sitzung ist beschäftigt)", note)
+        self.assertIn("`coordinator-start missing` senden (Sitzung lokal nicht für Nachrichten verfügbar)", note)
+
+    def test_long_work_note_preserves_each_coordination_and_retries_unsent_parts(self):
+        host = FakeHost()
+        host.coords = [coordination(f"topic-{n}", "claude", f"desk-{n}",
+                                    folder="/" + "a" * 465, link="https://example.test/" + "b" * 450)
+                       for n in range(9)]
+        real = host.run
+
+        def fail_second_note(cmd, timeout=600):
+            result = real(cmd, timeout)
+            return (1, "", "") if cmd[:2] == ["work", "note"] and len(self.notes(host)) == 2 else result
+
+        host.run = fail_second_note
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(0, ar.main([], host))
+        later = FakeHost()
+        self.assertEqual(0, ar.main([], later))
+        self.assertEqual(self.notes(host)[1], self.notes(later)[0])
+        notes = [self.notes(host)[0][3], *(cmd[3] for cmd in self.notes(later))]
+        self.assertTrue(all(len(note) <= ar.WORK_NOTE_LIMIT for note in notes))
+        self.assertEqual((self.tmp / "latest.txt").read_text().rstrip(), "\n".join(notes))
 
     def test_owner_hints_survive_a_pass_with_pending_runs(self):
         host = FakeHost()
