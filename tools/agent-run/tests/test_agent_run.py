@@ -1698,14 +1698,21 @@ class HandoffTests(Base):
         self.assertNotIn("demo:fixture", json.dumps(self.st.finish_bodies[-1]))
 
     def test_changed_private_key_body_blocks_handoff(self):
-        self.remote(files={"fixture.txt": "-----BEGIN PRIVATE KEY-----\nold fixture\n"
+        self.remote(files={"fixture.txt": "-----BEGIN PRIVATE KEY-----\nQUJDREVGR0hJSktM\n"
                            "-----END PRIVATE KEY-----\n"})
-        r = self.impl_run("rotated-key", "sed 's/old fixture/new fixture/' fixture.txt > tmp && "
+        r = self.impl_run("rotated-key", "sed 's/QUJDREVGR0hJSktM/TU5PUFFSU1RVVldY/' fixture.txt > tmp && "
                           "mv tmp fixture.txt && git commit -qam 'Replace fixture body'")
         self.assertEqual(0, r.returncode, r.stderr)
         ho = self.st.finish_bodies[-1]["handoff"]
         self.assertEqual("blocked", ho["kind"])
         self.assertIn("fixture.txt):2: private-key", ho["reason"])
+
+    def test_existing_inline_key_delimiter_does_not_block_handoff(self):
+        self.remote(files={"fixture.txt": 'sample = "-----BEGIN PRIVATE KEY-----\\n"\nQUJDREVGR0hJSktM\n'})
+        r = self.impl_run("inline-delimiter", "sed 's/QUJDREVGR0hJSktM/TU5PUFFSU1RVVldY/' fixture.txt > tmp && "
+                          "mv tmp fixture.txt && git commit -qam 'Change fixture example'")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("stored", self.st.runs["inline-delimiter"]["handoff_state"])
 
     def test_changed_secret_file_blocks_handoff(self):
         self.remote(files={".env": "MODE=old\n"})
