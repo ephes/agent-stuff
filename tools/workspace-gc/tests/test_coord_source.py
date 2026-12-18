@@ -1,5 +1,4 @@
-"""WORKSPACE_GC_COORD_SOURCE=workapp: Codex job clones are released only by the work app's
-cleanup=released; an unreadable work app releases nothing; scout rounds by run scoutN."""
+"""Work-app close records for unpublished job commits and scout rounds."""
 
 import os
 import unittest
@@ -103,6 +102,23 @@ class WorkAppJobCloneTest(WorkAppSourceFixture):
         self.assertEqual(self.co(cl).cls, "A")
         with mock.patch.dict(os.environ, {"WORKSPACE_GC_COORD_SOURCE": "file"}):
             self.assertEqual(self.co(cl).cls, "B")
+
+    def test_delivered_impl_clone_uses_normal_idle_even_with_a_release(self):
+        job = "impl-r9-proj"
+        cl = self.clone(self.url, f"ws-{job}", "proj")
+        sh("git", "switch", "-q", "-c", f"impl/{job}", cwd=cl)
+        head = self.commit(cl, name="fix.txt", text="fix\n", msg="fix")
+        sh("git", "push", "-q", "origin", "HEAD:refs/heads/main", cwd=cl)
+        self.released(job, f"merged {head}")
+        co = self.co(cl, min_idle_hours=48, codex_idle_hours=0)
+        self.assertEqual(co.cls, "D", co.reasons)
+        self.assertIn("< 48h)", co.reasons[0])
+        co = self.co(cl, min_idle_hours=0, codex_idle_hours=48)
+        self.assertEqual(co.cls, "A", co.reasons)
+        code, out = self.cli("remove", "--apply", cl)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(cl))
+        self.assertEqual(self.calls, [])
 
     def test_husk_of_a_released_job(self):
         path = os.path.join(self.tmp, "ws", f"ws-cx-{JOB}")

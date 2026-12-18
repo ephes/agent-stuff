@@ -186,37 +186,36 @@ class B checkouts on the Studio had every commit on main with the same patch.)
 A work item counts as active unless its stage is `merged`, `installed`,
 `accepted` or `dropped`. A closed item's worktree is reported as a note.
 
-Codex job and scout clones. Codex jobs run in `~/workspaces/ws-cx-<job>/<repo>`
-(`<job>` starts with `cx-`) and commit on a local `codex-q/` branch that they
-never push; a merge clerk fetches it from the clone, merges locally, pushes
-only the integration branch and appends the job to `merged.txt` (or
-`dropped.txt` when it is not merged) in the coordination directory
-(`~/workspaces/ws-work-planning/coordination/codex`, `WORKSPACE_GC_CODEX_DIR`
-overrides; lines `<job>\t<repo>\t<merge sha | reason>`). Such a clone has
-commits on no remote, so it would be class B. It is class A instead when
-`merged.txt` or `dropped.txt` lists its job for the repository its network
-remote names, every one of those commits is on HEAD (no other local branch
-or tag holds unique work), it is clean, has no stash, only regenerable ignored files, is
-not in use and has been idle for at least `--codex-idle-hours` (default 6;
-this replaces `--min-idle-hours`, because a closed job has no further user;
-before that it is class D). The Codex runner and the merge clerk that closed
-the job pass `--codex-idle-hours 0` to `remove`. A job clone whose job is
-in neither file stays class B, whatever its commits look like, with one
-exception for legacy jobs that pushed their branch to GitHub and whose clerk
-deleted it there after merging a rebased copy: such a clone is class A
-under the same conditions when it has a remote-tracking ref for its
-`codex-q/` branch (proof it was pushed), the branch is gone from the remote,
-every commit on no remote branch or tag is on HEAD, and the remote's default
-branch or `develop` has a commit with the same patch (`git cherry`) for each
-of them. A scout clone (`ws-cx-scoutN/<repo>`, read-only, nothing unique)
+Codex job and scout clones. Codex workers can push their commits directly to
+the integration branch. A job clone whose HEAD, local branches and tags are
+fully reachable from live remote branches or tags follows the ordinary class A
+rules, including `--min-idle-hours`. A local `codex-q/` or `impl/` branch is
+covered as soon as its commit is reachable there, even when the branch name
+exists only in the clone. The removal re-check confirms containment again.
+
+A Codex job clone with unpublished commits is normally class B. For file-mode
+jobs (`ws-cx-<job>/<repo>`, `<job>` starts with `cx-`), a clerk's `merged.txt`
+or `dropped.txt` entry can establish that the work is superseded. These files
+live in `~/workspaces/ws-work-planning/coordination/codex` (`WORKSPACE_GC_CODEX_DIR`
+overrides), with lines `<job>\t<repo>\t<merge sha | reason>`. The record must
+name the repository from the network remote and every unpublished commit must
+be on HEAD. A historical clone whose clerk merged a rebased copy and deleted
+the remote `codex-q/` branch can also qualify. It needs a remote-tracking ref
+for that branch, the branch must be gone from the remote, every unpublished
+commit must be on HEAD, and the remote's default branch or `develop` must
+contain each patch (`git cherry`). Superseded clones follow the class A guards
+with `--codex-idle-hours` (default 6) as their idle threshold.
+
+A scout clone (`ws-cx-scoutN/<repo>`, read-only, nothing unique)
 follows the usual class A rules, but stays class D until `scoutN.out` in the
 coordination directory has a `## Runner closeout`; after that its idle
-threshold is `--codex-idle-hours` as well. The removal re-check reads
-`merged.txt`/`dropped.txt` again (legacy: fresh `ls-remote` and `git cherry`),
-requires the same branches, tags and commits on no remote as at the inventory
-(no work added since), every such commit on HEAD and no remote tip missing
-locally, reads `scoutN.out` again for a scout clone, and refuses when any of
-it no longer holds. The reason (`closed Codex job
+threshold is `--codex-idle-hours` as well. The removal re-check verifies
+`merged.txt`/`dropped.txt` again when the inventory relied on a close record.
+If unpublished commits remain, it requires the same branches, tags and
+unpublished commits, all unpublished commits on HEAD, and all remote tips
+available locally. For the historical deleted-branch rule it repeats
+`ls-remote` and `git cherry`. For a scout clone it reads `scoutN.out` again.
+The reason (`closed Codex job
 clone: <job> is merged <sha>`, `merged legacy Codex job clone: ...`,
 `finished scout round N clone`) is in `latest.txt`; a job clone kept in class
 B gets a note saying why.
@@ -228,8 +227,10 @@ work app instead of the directory (`workspace_gc/coordsource.py`, `work run show
 job counts as closed only when its run has `cleanup=released` (`merged <sha>` or `dropped …`; the
 repository is the run's), a scout clone `ws-cx-scoutN` counts as finished when run `scoutN` has
 ended, and implementation runs of the new runner (`ws-impl-<job>`) are handled like `ws-cx-<job>`.
-A run the work app does not know, or a work app that cannot be read, closes nothing (the clone stays
-class B, the directory is kept): nothing is released without the work app saying so.
+A run the work app does not know, or a work app that cannot be read, supplies no close record
+for superseding unpublished commits or qualifying its leftover workspace directory for the
+shorter stale threshold. For fully published job clones, Git containment is checked independently
+of the run's release record. Work-item and process guards still apply.
 `WORKSPACE_GC_WORK_ENV` and `WORKSPACE_GC_WORK_LEDGER` name the work CLI's env file and ledger as
 for the work-item report.
 
@@ -408,13 +409,12 @@ follow symlinks. Directories with a git repository elsewhere are never
 touched. Every removed path and size is listed under "Removed in this run" in
 `latest.txt` and in `husks_removed` in `latest.json`.
 
-The Codex runner, `autoround.sh` and the merge clerk remove the clones of
-finished work themselves (`remove --apply --codex-idle-hours 0`, the guarded
-single-checkout removal); the directories they leave behind (logs, reviews,
-caches) go with this stale rule at the next daily run where nothing in them
-changed for 6 hours (age is measured from the newest change inside the
-directory, not from the closing record, so the first run after the record
-may already remove one).
+In the file pipeline, the runner, `autoround.sh` and the clerk used
+`remove --apply --codex-idle-hours 0` to remove finished clones. Released
+jobs qualify their leftover directories (logs, reviews, caches) for the
+shorter stale threshold once no checkout remains. Age is measured from the
+newest change inside the directory, so the first run after release may
+already remove one.
 
 The summary line (also the work item's next action) ends with the number of
 top-level directories under the roots and their approximate size.
@@ -640,11 +640,9 @@ Only the default herdr session's socket is consulted, as before.
 
 `remove <path>` does not apply the idle guard by default (pass
 `--min-idle-hours`), because it is meant for a coordinator closing out an item
-right after its merge, except for a closed Codex job clone or a finished
-scout clone: those need `--codex-idle-hours` (default 6 for `remove` too;
-the runner, `autoround.sh` and the merge clerk pass 0, the removal re-reads
-`merged.txt`/`dropped.txt` or the scout closeout first). Every other guard
-still applies.
+right after its merge. Superseded Codex job clones and finished scout clones
+use `--codex-idle-hours` (default 6 for `remove` too). The removal re-checks
+the supersession or scout closeout and applies the other removal guards.
 
 Limits: an agent that works in a checkout without a herdr pane, and without a
 process whose working directory is in it, is detected only through the work

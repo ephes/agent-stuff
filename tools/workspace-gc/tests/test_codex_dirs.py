@@ -183,13 +183,15 @@ class TestCodexIdleCli(CodexDirFixture):
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(cl))
 
-    def test_pushed_closed_clone_removal_rereads_the_close_record(self):
+    def test_removal_rereads_the_close_record_if_first_pushed_after_inventory(self):
         url = self.network_repo()
-        cl = self.clone(url, "ws-cx-cx-r9-pushed", "proj")
-        self.record("merged.txt", "cx-r9-pushed\tproj\tabc1234")
+        cl = self.clone(url, "ws-cx-cx-r9-proj", "proj")
+        self.commit(cl, name="fix.txt", text="fix\n", msg="fix")
+        self.record("merged.txt", "cx-r9-proj\tproj\tabc1234")
         inv = self.build(min_idle_hours=48, codex_idle_hours=0)
         co = self.by_path(inv)[cl]
         self.assertEqual(co.cls, "A", co.reasons)         # only thanks to the close record
+        sh("git", "push", "-q", "origin", "HEAD:refs/heads/main", cwd=cl)
         open(os.path.join(self.codex, "merged.txt"), "w").close()   # record gone again
         from workspace_gc import remove as rm_mod
         with self.assertRaises(rm_mod.Refused) as cm:

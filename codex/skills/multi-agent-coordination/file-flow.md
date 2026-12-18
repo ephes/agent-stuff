@@ -16,7 +16,10 @@ The second Claude account (`claude-katharina`) is described in `SKILL.md`,
 **Quota pacing**, "Two Claude accounts"; in the file flow its workers ran
 through `coordination/katharina/run.sh`.
 
-## Codex workers hand off locally
+## Codex workers hand off locally in the file flow
+
+Current integrating Codex runs use direct delivery through `agent-run` as
+described in `SKILL.md`.
 
 Owner 2026-11-16: no branches on GitHub, no pull requests. A Codex
 implementation worker commits on exactly one local branch `codex-q/<job>` (for

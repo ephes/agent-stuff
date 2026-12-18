@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fully published Codex job clones use ordinary class A rules and `--min-idle-hours`,
+  without a coordination close record. A local `codex-q/` or `impl/` branch can
+  keep a clone in class B when it holds a commit unreachable from the live remote.
+  Superseded unpublished work keeps the existing rules and `--codex-idle-hours`.
+
 - A checkout with an unfinished rebase or merge (`rebase-merge`, `rebase-apply`, `MERGE_AUTOSTASH` in its
   git directory) is class C: `rebase --autostash` keeps the uncommitted changes only there, where
   neither `git status` nor the bundle of a class B removal shows them.
@@ -120,11 +125,11 @@
   as no panes: ...)`, after a direct connect to the named socket confirms that
   nothing listens there. Every other herdr failure still refuses the run.
 
-- Finished Codex work no longer piles up in `~/workspaces` (954 top-level
-  directories, about 526 GB, on 2026-11-18). A closed Codex job clone or a
-  finished scout round clone now needs `--codex-idle-hours` (default 6, was a
-  fixed 48) instead of `--min-idle-hours`; the runner, `autoround.sh` and the
-  merge clerk pass 0 to `remove`. `ws-cx-<job>`/`ws-merge-<job>` of a closed
+- On 2026-11-18, finished file-flow work accounted for 954 top-level directories
+  (about 526 GB) in `~/workspaces`. Superseded job clones and finished scout
+  clones use `--codex-idle-hours` (default 6) instead of `--min-idle-hours`.
+  The file-flow runner, `autoround.sh` and the clerk passed 0 to `remove`.
+  `ws-cx-<job>`/`ws-merge-<job>` of a closed
   job and `ws-cx-scoutN` of an archived round (`roundN.archived`, written by
   `autoround.sh` after copying the report and bundle lists) are stale after
   `--codex-stale-hours` (default 6) instead of 72, but only when no git
@@ -159,12 +164,12 @@
   directories that can be listed but not searched) keeps its sizes in the
   report, and a refusal names the fresh inspection's own reason.
 
-- Codex job clones no longer pile up (431 of the 609 directories in
-  `~/workspaces`, about 377 GB in all, were `ws-cx-*` on 2026-11-16). Codex jobs now keep their `codex-q/` branch
-  local and a merge clerk records the job in `merged.txt` or `dropped.txt` of
-  the coordination directory (`WORKSPACE_GC_CODEX_DIR`); a job clone
-  (`ws-cx-<job>/<repo>`) listed there is class A when clean, without stash,
-  not in use and idle for 48 hours, although its commits are on no remote.
+- File-flow clone cleanup (431 of the 609 directories in `~/workspaces`, about
+  377 GB in all, were `ws-cx-*` on 2026-11-16). In that flow, jobs kept their
+  `codex-q/` branch local and a clerk recorded the job in `merged.txt` or
+  `dropped.txt` in the coordination directory (`WORKSPACE_GC_CODEX_DIR`).
+  These records can make a job clone (`ws-cx-<job>/<repo>`) with unpublished
+  commits eligible for class A.
   Legacy clones whose pushed branch the clerk merged and deleted are class A
   when the branch is gone from the remote and the default branch or
   `develop` has every local commit's patch (`git cherry`). A clone whose job

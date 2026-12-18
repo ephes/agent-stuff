@@ -120,7 +120,7 @@ def _idle(p: argparse.ArgumentParser, default: float) -> None:
                    help="keep (class D) checkouts with git or directory activity more recent "
                         "than this (default %(default)s; 0 disables)")
     p.add_argument("--codex-idle-hours", type=_finite, default=inv_mod.CODEX_MIN_IDLE_HOURS,
-                   help="idle time a closed Codex job clone (merged.txt/dropped.txt) or a "
+                   help="idle time a superseded Codex job clone with unpublished commits or a "
                         "finished scout clone needs, instead of --min-idle-hours "
                         "(default %(default)s; 0: none, for the runner or clerk that closed it)")
     p.add_argument("--codex-stale-hours", type=_finite, default=inv_mod.CODEX_MIN_IDLE_HOURS,

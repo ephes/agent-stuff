@@ -2,9 +2,9 @@
 
 ``WORKSPACE_GC_COORD_SOURCE=file`` (default until the cutover): merged.txt, dropped.txt, scoutN.out and
 roundN.archived in the old coordination directory. ``workapp``: the run of the same name in the work app;
-a job clone is released only when its run says ``cleanup=released`` (``merged <sha>``, ``dropped <why>``,
-``none: no own commits``), a scout round is done when run ``scoutN`` is ``finished``. When the work app
-cannot be read, nothing is released (the blocker says why). File mode goes two weeks after the cutover.
+``cleanup=released`` supplies a job's close record (``merged <sha>``, ``dropped <why>``,
+``none: no own commits``), and a scout round is done when run ``scoutN`` is ``finished``.
+An unreadable work app supplies no close record. Fully published job clones use ordinary Git containment.
 """
 from __future__ import annotations
 

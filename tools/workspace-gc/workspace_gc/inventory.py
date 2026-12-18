@@ -803,8 +803,7 @@ class Inspector:
             return f"not on a {CODEX_BRANCH_PREFIX} branch", ""
         tracking = git.out(["for-each-ref", "--format=%(refname)", "refs/remotes"], repo)
         if not any(ref.endswith("/" + branch) for ref in tracking.split()):
-            return (f"{branch} was never pushed (no remote-tracking ref); only merged.txt or "
-                    "dropped.txt can close this job"), ""
+            return f"legacy rule: no remote-tracking ref for {branch}", ""
         candidates: list[tuple[str, str]] = []
         for url in urls:
             refs, err = self.ls_remote_refs(url)
@@ -1398,10 +1397,10 @@ def inspect(co: Checkout, ins: Inspector, *, keep_patterns: list[str], regenerab
                                     + ", ".join(urls) + " into a scratch repository")
                     fetched = added
             co.codex_job = codex_job(co)
-            if co.codex_job:
+            if co.codex_job and co.unpushed > 0:
                 co.codex_refs = ref_snapshot(path)
                 co.codex_closed, co.codex_closed_blocker = ins.codex_closed(co.codex_job, urls)
-                if co.codex_closed and co.unpushed > 0 and not co.missing_tips:
+                if co.codex_closed and not co.missing_tips:
                     on_head = ins.unpushed(path, ["HEAD"], urls,
                                            list(dict.fromkeys(alternates + fetched)),
                                            fetch_missing=False)[0]
@@ -1409,8 +1408,7 @@ def inspect(co: Checkout, ins: Inspector, *, keep_patterns: list[str], regenerab
                         co.codex_closed, co.codex_closed_blocker = "", (
                             "local commits on no network branch or tag outside HEAD "
                             "(other local branches or tags)")
-                if (not co.codex_closed and co.unpushed > 0 and not co.missing_tips
-                        and not co.remote_errors):
+                if not co.codex_closed and not co.missing_tips and not co.remote_errors:
                     co.codex_blocker, co.codex_patches_on = ins.legacy_codex_facts(
                         path, co.branch, urls, list(dict.fromkeys(alternates + fetched)))
             if (co.unpushed > 0 and not co.missing_tips and not co.remote_errors
@@ -1504,16 +1502,13 @@ def scout_round(co: Checkout) -> int:
 def codex_superseded(co: Checkout) -> str:
     """Why a Codex job clone with commits on no remote may go, or "" if it may not.
 
-    Codex jobs commit on a local codex-q/ branch and never push it; a merge
-    clerk fetches it from the clone, rebases, merges and pushes only the
-    integration branch, then records the job in merged.txt (or dropped.txt
-    when it is not merged). Such a clone may go once merged.txt or dropped.txt
-    lists its job for the clone's repository. Legacy jobs pushed the branch
-    instead (see Inspector.legacy_codex_facts): their clone may go when the
-    branch is gone from the remote and the integration branch has every
-    local commit's patch. Everything else (clean, no stash, regenerable
-    ignored files only, not in use) is checked as for any class A; idle
-    time is checked by classify."""
+    Direct delivery puts the job commits on the remote integration branch,
+    where ordinary containment covers them. For unpublished commits, a work
+    app release or a file-mode close record can establish supersession when
+    all such commits are on HEAD. Legacy jobs that pushed their feature
+    branch can also qualify when the branch is gone from the remote and the
+    integration branch has every local commit's patch (see
+    Inspector.legacy_codex_facts). The usual class A guards still apply."""
     if not co.codex_job or co.unpushed <= 0:
         return ""
     if co.codex_closed:
@@ -1567,11 +1562,10 @@ def apply_signals(co: Checkout, sig: Signals) -> None:
 
 
 def _codex_finished(co: Checkout) -> bool:
-    """A closed Codex job clone or a finished scout round clone: such a clone
-    has no further user, so --codex-idle-hours replaces --min-idle-hours."""
+    """Use --codex-idle-hours for superseded jobs and finished scout clones."""
     if co.unpushed > 0:
         return bool(codex_superseded(co))
-    return bool(co.scout_round and co.scout_done) or bool(co.codex_job and co.codex_closed)
+    return bool(co.scout_round and co.scout_done)
 
 
 def classify(co: Checkout, min_idle_hours: float = 0,

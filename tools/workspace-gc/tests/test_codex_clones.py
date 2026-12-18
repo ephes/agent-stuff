@@ -1,9 +1,8 @@
 """Codex job clones (ws-cx-<job>/<repo>) and scout clones (ws-cx-scoutN/<repo>).
 
-Codex jobs commit on a local codex-q/ branch and never push it; merge clerks
-record finished jobs in merged.txt or dropped.txt of the coordination
-directory. Legacy jobs pushed the branch, and the clerk deleted it after
-merging a rebased copy.
+Direct delivery puts the local job commits on the remote integration branch.
+For unpublished commits, file-mode close records and the legacy deleted-branch
+rule can still establish that the work is superseded.
 """
 
 import os
@@ -58,6 +57,27 @@ class CodexCloneFixture(GitFixture):
 
 
 class LocalJobCloneTest(CodexCloneFixture):
+    def test_direct_delivery_uses_normal_idle_without_a_close_record(self):
+        cl = self.job_clone()
+        sh("git", "push", "-q", "origin", "HEAD:refs/heads/main", cwd=cl)
+        self.assertEqual(sh("git", "ls-remote", "--heads", "origin", BRANCH, cwd=cl), "")
+        co = self.co(cl, min_idle_hours=48, codex_idle_hours=0)
+        self.assertEqual(co.cls, "D", co.reasons)
+        self.assertIn("< 48h)", co.reasons[0])
+        co = self.co(cl, min_idle_hours=0, codex_idle_hours=48)
+        self.assertEqual(co.cls, "A", co.reasons)
+        self.assertEqual(co.unpushed, 0)
+        code, out = self.cli("remove", "--apply", cl)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(cl))
+
+    def test_local_job_branch_with_unique_work_keeps_clone_on_main(self):
+        cl = self.job_clone()
+        sh("git", "switch", "-q", "main", cwd=cl)
+        co = self.co(cl)
+        self.assertEqual(co.cls, "B", co.reasons)
+        self.assertEqual(co.unpushed, 1)
+
     def test_merged_job_is_A_and_removable(self):
         cl = self.job_clone()
         self.record("merged.txt", f"{JOB}\tproj\tabc1234")
@@ -87,14 +107,14 @@ class LocalJobCloneTest(CodexCloneFixture):
         self.assertEqual(code, 1, out)
         self.assertTrue(os.path.isdir(cl))
 
-    def test_never_pushed_job_with_patch_on_main_is_still_kept(self):
-        # Without merged.txt/dropped.txt only a pushed (legacy) branch counts.
+    def test_local_job_with_equivalent_patch_on_main_is_still_kept(self):
+        # A patch match without a close record requires the legacy tracking ref.
         cl = self.job_clone()
         self.on_main()
         sh("git", "fetch", "-q", "origin", cwd=cl)
         co = self.co(cl)
         self.assertEqual(co.cls, "B", co.reasons)
-        self.assertTrue(any("never pushed" in n for n in co.notes), co.notes)
+        self.assertTrue(any("no remote-tracking ref" in n for n in co.notes), co.notes)
 
     def test_repository_mismatch_is_kept(self):
         cl = self.job_clone()

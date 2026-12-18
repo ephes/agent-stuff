@@ -101,9 +101,9 @@ Periodic coordinator check (coordinator-start) v1.1.
   when the owner wants a looser brake; changing them means stopping the
   feeder (`touch stop.flag`, wait for it to exit, remove the flag) and
   starting it again.
-- Automatic merge clerks (`coordination/katharina/automerge.sh`, header
-  comment has the details): the feeder runs it first on every loop. Codex
-  jobs commit on a local `codex-q/*` branch in their clone
+- File-flow merge clerks (`coordination/katharina/automerge.sh`, header
+  comment has the details): the feeder runs it first on every loop. In this
+  rollback flow, Codex jobs commit on a local `codex-q/*` branch in their clone
   (`~/workspaces/ws-cx-<job>/<repo>`) and push nothing. For each finished job
   in neither `codex/merged.txt` nor `codex/dropped.txt` it renders
   `merge-tpl.md` to `merge-<job>.md` (clone path, branch, head SHA) and starts

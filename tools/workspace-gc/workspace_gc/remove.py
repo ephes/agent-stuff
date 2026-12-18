@@ -188,17 +188,17 @@ def _recheck_remote(co: Checkout, path: str, real: str, fresh: Inspector, roots:
                            or not fresh.scout_done(co.scout_round)):
         raise Refused(f"scout round {co.scout_round} has no runner closeout now")
     if co.codex_job and co.codex_closed and not count:
-        # The close record may have given this clone the shorter Codex idle
-        # threshold (--codex-idle-hours): it must still close the job now.
+        # If the commits were pushed after inventory, the close record must
+        # still support the Codex idle threshold used for that inventory.
         if codex_job(co) != co.codex_job or not fresh.codex_closed(co.codex_job, urls)[0]:
-            raise Refused(f"Codex job {co.codex_job} is no longer closed (merged.txt/dropped.txt)")
+            raise Refused(f"Codex job {co.codex_job} is no longer closed")
 
 
 def _recheck_codex(co: Checkout, path: str, urls: list[str], alternates: list[str],
                    fresh: Inspector, count: int) -> None:
     """Re-establish the Codex job clone rule (inventory.codex_superseded) that
-    made `co` class A despite commits on no remote: merged.txt or dropped.txt
-    still close its job (read again), or, for a legacy clone, the branch is
+    made `co` class A despite commits on no remote: the coordination source
+    still closes its job (read again), or, for a legacy clone, the branch is
     still gone from the remote and every patch is on the integration branch
     (fresh ls-remote and cherry)."""
     if codex_job(co) != co.codex_job or not co.codex_job:
