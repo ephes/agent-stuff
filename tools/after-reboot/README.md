@@ -47,8 +47,10 @@ restarted or noted.
 
 ## Resume coordinations
 
-The checklist has one line per active coordination with a registered lead session on this host. It gives the registered client,
-lead session ID, folder and link when present, and the action to take. For a manual start, open the
+The checklist has one line per active coordination with a registered lead session on this host.
+`coordinator-start` registers the short hostname, and the checklist uses that value to select the
+local leads. Each line gives the client, lead session ID, folder and link when present, and the
+action to take. For a manual start, open the
 registered link if available or find the existing session in its app using the topic and folder.
 Send the line's `coordinator-start <topic>` in that session. The skill restores its recurring
 check and heartbeat. A heartbeat from the current lead after boot marks that coordination active.
@@ -73,8 +75,8 @@ The watchdog continues to report `host-rebooted` for leads whose last heartbeat 
   · [Desktop scheduled tasks](https://code.claude.com/docs/en/desktop-scheduled-tasks#how-scheduled-tasks-run)
 
 If the register stays unavailable during the boot window, run `after-reboot --force` when the
-Work App is reachable again. `--dry-run` reads the register and previews the instructions
-without sending any prompt.
+Work App is reachable again. Use `--dry-run` to preview the instructions without sending a
+prompt. Combine it with `--force` to preview a boot that's already been handled.
 
 ## Starting work from another session
 

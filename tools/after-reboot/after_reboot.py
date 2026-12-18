@@ -517,6 +517,8 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
         slug, lead = row["slug"], row.get("lead") or {}
         lead_host = lead.get("host") or ""
         client, session = lead.get("client") or "", lead.get("session") or ""
+        # coordinator-start records hostname -s and a session ID when it registers a lead.
+        # The Work App also allows incomplete records, which have no local session to resume.
         if not client or not session or short_hostname(lead_host) != short_hostname(host_name):
             continue
         app = {"claude": "Claude Desktop", "happy": "Happy"}.get(client, client)
