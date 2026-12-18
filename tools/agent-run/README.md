@@ -592,7 +592,8 @@ Nothing in the work app changes. Dry run by default.
 ## Local state
 
 `~/.local/state/agent-run/<name>/<attempt_id>/`: `attempt.json`, `brief.md`, `worker.log`,
-`report.out`, `result.json`, `delivered.json`, `journal.jsonl` (clerks), `handoff.bundle`,
+`report.out`, `result.json`, `delivered.json`, `journal.jsonl` (for Codex clerks
+`logs/journal.jsonl`), `handoff.bundle`,
 `logs/` (Codex `__L__`; `logs/review-relay/` holds review requests), `relay/` (review relay:
 results, snapshot repositories, ledger), `shim/` (atlas). 0700/0600. disk-hygiene measures this directory.
 
