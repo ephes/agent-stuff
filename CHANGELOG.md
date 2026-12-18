@@ -5,6 +5,12 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Journal v4 reads the morning bundle, Journal to-dos and the prior day's
+  obs-triage findings. It puts hints before reading picks, gives unclear
+  intake to-dos a routing question and records the morning once in the
+  Work App. Resume the registered Journal session with `coordinator-start
+  journal` to replace the v3 recurring job.
+
 - `after-reboot` adds the Work App's coordination register to the post-login checklist and
   `reboot-resilience` note. It queues `coordinator-start <topic>` in eligible existing local Happy
   sessions (idle, no open question or scheduled wait, empty composer; one send per boot, also

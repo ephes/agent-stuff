@@ -299,6 +299,19 @@ class RunTests(unittest.TestCase):
         self.assertEqual((self.root / "upserts.log").read_text().split("\n").count("upsert"), 2)
         self.assertEqual(stubs.delivered()["new_items"], [])
 
+    def test_journal_cutover_keeps_the_result_and_suppresses_the_routine_message(self) -> None:
+        stubs = Stubs(self.root, answer={"findings": [finding("invented-finding")], "known": []})
+        self.assertEqual(self.run_with(stubs, "--no-findings-push"), 0)
+        result = stubs.delivered()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["message"], "")
+        self.assertEqual([item["slug"] for item in result["new_items"]], [f"obs-{TODAY}-1"])
+
+    def test_journal_cutover_preserves_notices_for_findings_without_an_item(self) -> None:
+        stubs = Stubs(self.root, answer={"findings": [finding("Bad Slug")], "known": []})
+        self.assertEqual(self.run_with(stubs, "--no-findings-push"), 0)
+        self.assertIn("Befund verworfen", stubs.delivered()["message"])
+
     def test_dry_run_creates_and_delivers_nothing(self) -> None:
         stubs = Stubs(self.root, answer={"findings": [finding("brand-new-thing")], "known": [], "note": ""})
 

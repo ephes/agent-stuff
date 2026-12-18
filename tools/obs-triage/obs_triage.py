@@ -1328,6 +1328,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 message=digest(today, created, unsure, over_limit, rejected),
                 new_items=[{"slug": f["slug"], "title": f["title"]} for f in created],
             )
+            if (args.no_findings_push and not args.dry_run and not unsure
+                    and not over_limit and not rejected and not answer.get("incomplete")):
+                # The Journal round reads the confirmed items. macmini still receives
+                # the result so the evidence, outbox receipt and Nyxmon freshness work.
+                result["message"] = ""
             if unsure:
                 result["status"] = "failed"
             if answer.get("incomplete"):
@@ -1447,6 +1452,10 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--dry-run", action="store_true", help="no ledger items, no delivery; print the digest")
     run.add_argument(
         "--unless-done", action="store_true", help="only deliver what waits when a live run of the day already ended ok"
+    )
+    run.add_argument(
+        "--no-findings-push", action="store_true",
+        help="leave routine findings to Journal; still deliver failed or incomplete triage notices",
     )
     run.set_defaults(func=cmd_run)
     check = sub.add_parser("launchd-check", help="report launchd crash loops to macmini")

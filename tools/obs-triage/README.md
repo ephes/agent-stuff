@@ -216,6 +216,14 @@ manual `run` without the option always runs.
    lost is sent again (a repeat rather than a loss). No new item and no
    problem: no message.
 
+Once the registered Journal session's v4 morning round is live and reads
+the previous day's `obs-triage` items, add `--no-findings-push` to the
+chezmoi source for the Studio LaunchAgent (both 07:30 and 10:30 are in the
+same plist) and apply it. Routine digests generated after the switch will
+reach macmini with an empty message. Work items, run history, receipts and
+Nyxmon freshness continue. Failed or incomplete investigations and findings
+without a confirmed Work App item still produce their existing notices.
+
 When Claude cannot run in any round (missing binary, an error result or
 non-zero exit, the usage limit (HTTP 429: "Claude-Kontingent ist
 aufgebraucht"), a refusal by the provider's safeguards ("Claude lehnte die

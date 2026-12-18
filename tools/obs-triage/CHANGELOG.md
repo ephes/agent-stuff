@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `run --no-findings-push` leaves an ordinary successful digest to the
+  Journal round once its findings are in the Work App. macmini still
+  records the result for Nyxmon freshness. Pending earlier digests,
+  failed or incomplete triage still use the existing delivery path.
+
 - One failed morning no longer raises the triage freshness alarm: the LaunchAgent starts
   `run --unless-done` at 07:30 and again at 10:30. The option runs no review when a live run of
   the day already ended `ok` (it only delivers a result still waiting); any other outcome (skipped,
