@@ -1332,7 +1332,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                     and not over_limit and not rejected and not answer.get("incomplete")):
                 # The Journal round reads the confirmed items. macmini still receives
                 # the result so the evidence, outbox receipt and Nyxmon freshness work.
-                result["message"] = ""
+                urgent = [finding for finding in created if finding["severity"] == "high"]
+                result["message"] = digest(today, urgent)
             if unsure:
                 result["status"] = "failed"
             if answer.get("incomplete"):
@@ -1455,7 +1456,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     run.add_argument(
         "--no-findings-push", action="store_true",
-        help="leave routine findings to Journal; still deliver failed or incomplete triage notices",
+        help="leave routine findings to Journal; still push high findings and failed or incomplete triage notices",
     )
     run.set_defaults(func=cmd_run)
     check = sub.add_parser("launchd-check", help="report launchd crash loops to macmini")

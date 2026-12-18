@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Journal v4 (see the `journal` skill, section 6) presents the morning bundle.
+  Journal handles routing for new unclear intake items. The Stamm continues
+  to clear legacy items in `inbox`. Replace the stored Journal v3 job.
+
 - The reboot checklist records local coordination leads and queues the start for eligible Happy
   sessions. The Stamm relays the manual session-opening instructions to the owner. Section 2
   names the Happy agent id as the CUID2 `agent_me` returns (no `agt_` prefix).

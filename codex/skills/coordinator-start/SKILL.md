@@ -224,8 +224,8 @@ recurring job and tell the owner.
 - **Items**: `work coord show <topic>` (counts), `work items --project
   <topic>` and `--project <each project>` at the open stages, `work items
   --needs-owner`, `work responses`. The Stamm (no projects of its own) reads
-  `--project stamm`, `--project inbox` (to-dos without a clear topic, e.g.
-  from [Journal]; it moves each to its topic) and, the same way, every topic
+  `--project stamm`, `--project inbox` (legacy unsorted to-dos; it moves
+  each to its topic. New unclear items go to [Journal]) and, the same way, every topic
   without a lead: the
   topic list's topics not in `work coord list` (`agenten` included while it has
   none) and the register's active entries without a lead (fixed-term ones
@@ -311,8 +311,9 @@ steps; the Stamm adds quota per pool.
 - **[Journal]** (`journal` skill, section 4) brings the owner **0 to 5 points
   a day** in the owner's first conversation of the day, again the same day
   only for a new `dringend` line, and records exactly what it showed with
-  `work daily record` (note „Tagesauswahl …“ or „Dringend …“; an unclear
-  mail to-do it asks about, „Mail unklar …“, `journal` skill section 3).
+  `work daily record` (note „Tagesauswahl …“ or „Dringend …“). Journal also
+  reads the morning bundle and asks routing questions in sections 3 and 5
+  of its skill.
 - The owner's answers given in [Journal] arrive as notes „Antwort von Jochen
   (Journal, <date>) auf „<question>“: …“ on the item (other notes from
   [Journal] start „Jochen im Journal“ and answer nothing). At every check each
@@ -378,7 +379,7 @@ Start with `CronList` on every load,
 including when resuming a session. This skill's jobs are those whose prompt
 starts with `Periodic coordinator check (coordinator-start)`, including the old
 unversioned prompt. The current prompt is the Stamm prompt below for the Stamm,
-the journal prompt in the `journal` skill (section 5) for `journal`, and the
+the journal prompt in the `journal` skill (section 6) for `journal`, and the
 topic prompt for every other topic (after a rollback: the Stamm's v1.1 prompt
 in `file-flow.md`); a job whose first two lines differ from the
 current prompt's first two lines (version, topic, session, fence) is stale.

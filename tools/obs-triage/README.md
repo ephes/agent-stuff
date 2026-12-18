@@ -221,7 +221,8 @@ the previous day's `obs-triage` items, add `--no-findings-push` to the
 chezmoi source for the Studio LaunchAgent (both 07:30 and 10:30 are in the
 same plist) and apply it. Routine digests generated after the switch will
 reach macmini with an empty message. Work items, run history, receipts and
-Nyxmon freshness continue. Failed or incomplete investigations and findings
+Nyxmon freshness continue. High-severity findings still get a same-day push.
+Failed or incomplete investigations and findings
 without a confirmed Work App item still produce their existing notices.
 
 When Claude cannot run in any round (missing binary, an error result or

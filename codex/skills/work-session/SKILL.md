@@ -123,7 +123,7 @@ Leave something out of the work app only after asking the owner. Unchanged:
 
    `--project` is the topic (a coordination slug from the private topic list
    `~/.config/agent-stuff/topics.md`, or `work coord list`; e.g. `podcast`,
-   `buero-haushalt`, `auto`; `inbox` when unclear, a mail item `journal`)
+   `buero-haushalt`, `auto`; use project and owner `journal` when unclear)
    for a life item, the
    repository for a software item. Optional `--due-on YYYY-MM-DD
    --due-source "<where the deadline comes from>"` (a proposal until the
@@ -141,9 +141,9 @@ Leave something out of the work app only after asking the owner. Unchanged:
    daybook's mail check make the same item:
    - Create with `--campaign mail` as well. `--project` is the key of a
      coordination with a registered lead (`work coord list`); when the topic
-     is unclear or its coordination has no lead, `journal` (not `inbox`), with
+     is unclear or its coordination has no lead, use `journal` with
      `--owner journal`: [Journal] asks the owner where it belongs (`journal`
-     skill, section 3, **Mail unklar**).
+     skill, section 3, **Eingang unklar**).
    - Right after `created`, the first note is the hash note, exactly this
      line with the full SHA-256 (64 hex digits) of the first `Message-ID`:
      `work note <key> "Mail-Thread sha256:<64 hex>"`

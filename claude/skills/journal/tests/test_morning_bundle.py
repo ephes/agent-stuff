@@ -10,9 +10,9 @@ class MorningBundleTest(unittest.TestCase):
 
         def call(*args):
             queries = {
-                ("daily", "show", "--day", "2026-12-18"): {"selections": []},
+                ("daily", "show", "--day", "2026-12-18"): {"selections": [{"note": None}]},
                 ("daily", "show", "--day", "2026-12-17"): {
-                    "selections": [{"note": "Morgenbündel bis 2026-12-17T08:27:00+01:00"}],
+                    "selections": [{"note": "Morgenbündel bis 2026-12-17T07:27:00Z"}],
                 },
                 ("items", "--project", "journal", "--campaign", "buendel"): {"items": [
                     {"slug": "buendel-feed-2026-12-17", "stage": "done"},
@@ -21,7 +21,7 @@ class MorningBundleTest(unittest.TestCase):
                 ]},
                 ("notes", "buendel-feed-2026-12-17"): {"notes": [
                     {"created_at": "2026-12-17T07:26:00+00:00", "text": "Lesenswert · old\nold\nlink"},
-                    {"created_at": "2026-12-17T07:28:00+00:00", "text": "Lesenswert · New\nNews.\nhttps://example.test/"},
+                    {"created_at": "2026-12-17T07:28:00Z", "text": "Lesenswert · New\nNews.\nhttps://example.test/"},
                 ]},
                 ("notes", "buendel-mail-2026-12-18"): {"notes": [
                     {"created_at": "2026-12-17T23:15:00+00:00", "text": "Hinweis · Mail\nAntworten offen.\nhttps://example.test/"},

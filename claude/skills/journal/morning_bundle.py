@@ -18,11 +18,16 @@ def work(*args: str) -> dict:
     return json.loads(process.stdout)
 
 
+def timestamp(value: str) -> datetime:
+    # Apple's Python 3.9 expects an explicit offset; the Work App can use Z.
+    return datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+
+
 def marker_time(selection: dict) -> datetime | None:
-    note = selection["note"]
-    if note.startswith(MARKER):
+    note = selection.get("note")
+    if isinstance(note, str) and note.startswith(MARKER):
         try:
-            cutoff = datetime.fromisoformat(note.removeprefix(MARKER))
+            cutoff = timestamp(note.removeprefix(MARKER))
         except ValueError:
             return None
         if cutoff.utcoffset() is not None:
@@ -53,7 +58,7 @@ def collect(now: datetime, call: Callable[..., dict] = work) -> dict:
         if item.get("merged_into") or item.get("stage") == "dropped":
             continue
         for note in call("notes", slug)["notes"]:
-            if not start < datetime.fromisoformat(note["created_at"]) <= now:
+            if not start < timestamp(note["created_at"]) <= now:
                 continue
             lines = note["text"].splitlines()
             if len(lines) != 3:

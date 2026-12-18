@@ -307,6 +307,15 @@ class RunTests(unittest.TestCase):
         self.assertEqual(result["message"], "")
         self.assertEqual([item["slug"] for item in result["new_items"]], [f"obs-{TODAY}-1"])
 
+    def test_journal_cutover_keeps_same_day_high_findings(self) -> None:
+        stubs = Stubs(self.root, answer={"findings": [
+            finding("invented-medium"), finding("invented-high", severity="high")], "known": []})
+        self.assertEqual(self.run_with(stubs, "--no-findings-push"), 0)
+        result = stubs.delivered()
+        self.assertEqual(len(result["new_items"]), 2)
+        self.assertIn("[high]", result["message"])
+        self.assertNotIn("[medium]", result["message"])
+
     def test_journal_cutover_preserves_notices_for_findings_without_an_item(self) -> None:
         stubs = Stubs(self.root, answer={"findings": [finding("Bad Slug")], "known": []})
         self.assertEqual(self.run_with(stubs, "--no-findings-push"), 0)

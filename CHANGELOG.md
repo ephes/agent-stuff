@@ -9,7 +9,8 @@ harnesses with their own changelog record their changes there.
   obs-triage findings. It puts hints before reading picks, gives unclear
   intake to-dos a routing question and records the morning once in the
   Work App. Resume the registered Journal session with `coordinator-start
-  journal` to replace the v3 recurring job.
+  journal` to replace the v3 recurring job. New unclear session to-dos
+  are created at Journal.
 
 - `after-reboot` adds the Work App's coordination register to the post-login checklist and
   `reboot-resilience` note. It queues `coordinator-start <topic>` in eligible existing local Happy
