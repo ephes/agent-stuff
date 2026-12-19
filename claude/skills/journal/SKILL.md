@@ -259,11 +259,12 @@ owner the selection:
   „<question as shown>“: <answer>" --handover --reason decision
   --idempotency-key <key-for-this-note> --coordination journal@<version>`.
   Keep the prefix for older checks. Give each new answer its own key.
+  The receiving coordination acts at its next check (`coordinator-start`
+  section 5). On other topics' items Journal intervenes only to reopen a
+  mail item closed on an agent's text, as above.
   For an item that stays in `journal` and needs only Journal's own action,
-  omit `--handover --reason decision` and record the outcome directly. The
-  coordination reads it at its next check (`coordinator-start` section 7)
-  and acts; [Journal] does not act on other topics' items itself (one
-  exception: reopening a mail item closed on an agent's text, above).
+  omit `--handover --reason decision`. Act in this conversation and record
+  the outcome immediately.
 
 **Urgent with no session open**: the owner wants Telegram for this (16.12.).
 The existing Telegram route (Nyxmon on macmini) only carries fixed digests of
