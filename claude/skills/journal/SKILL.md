@@ -258,7 +258,9 @@ owner the selection:
   notes: `work note <slug> "Antwort von Jochen (Journal, <date>) auf
   „<question as shown>“: <answer>" --handover --reason decision
   --idempotency-key <key-for-this-note> --coordination journal@<version>`.
-  Keep the prefix for older checks. Give each new answer its own key. The
+  Keep the prefix for older checks. Give each new answer its own key.
+  For an item that stays in `journal` and needs only Journal's own action,
+  omit `--handover --reason decision` and record the outcome directly. The
   coordination reads it at its next check (`coordinator-start` section 7)
   and acts; [Journal] does not act on other topics' items itself (one
   exception: reopening a mail item closed on an agent's text, above).
@@ -325,7 +327,8 @@ Fence: journal@<version> session <session id> (<client> <host> <user> <folder>);
    work inbox --coordination journal --json (coordinator-start
    section 5). Read the exact notes and current items, including closed ones. Retry incomplete reads before acting.
    Recheck work inbox --item <slug> before acting. Respect stops, check prior effects and leave conflicts open.
-   Handle only your part and prepare any nomination and state changes for this check.
+   Handle Journal's own intake and selection changes. For an answer already applied here, verify the outcome
+   and cite its note id in the receipt. Leave unclear routing open until resolved.
 1. Daily note: nothing to do unless an approved entry is waiting because the note was busy: python3
    ~/.claude/skills/journal/journal_note.py add --date <the date fixed at approval> again (journal section 2);
    never write without the owner's OK.

@@ -70,6 +70,8 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
 - **Hand over** a correction, decision, stop or result when another
   coordination must act or verify. Add `--handover` to `work note`, optionally
   `--reason correction|decision|stop|result`. The app routes by project.
+  Named topics without a registered lead go to the `stamm` inbox. Stale
+  leads keep their entries. Unclear new items use project `journal`.
   `--to <topic>` adds one explicit second recipient. The retry key covers
   both choices. Routine updates stay quiet. `work inbox --coordination
   <topic> --json` returns open `entries`. Match `note` to `work notes <slug>

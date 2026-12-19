@@ -293,6 +293,11 @@ read needs another read before acting. A proposed or unregistered session
 cannot acknowledge. Read `recent_transfers` in `work coord show <topic> --json`
 for work that moved. Follow the current project.
 
+The app delivers a named topic without a registered lead directly to the
+`stamm` inbox. The Stamm handles and confirms those entries as its own.
+A registered lead with a stale heartbeat keeps its inbox. New unclear
+intake uses project `journal` and goes to Journal.
+
 1. Read `work show <slug> --json` and `work notes <slug> --json`. Match
    `entry.note` to the note id on the source, then follow `merged_into`.
    Check the evidence first after an interruption. Never repeat an external
@@ -540,6 +545,7 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    section 5). Read the exact notes and current items, including closed ones. Retry incomplete reads before acting.
    Recheck work inbox --item <slug> before acting. Respect stops, check prior effects and leave conflicts open.
    Handle only your part and prepare any nomination and state changes for this check.
+   Your inbox includes named topics without a lead. Handle and acknowledge these as Stamm.
    Also work inbox --overdue --json across all topics. After 60 minutes remind other leads once per entry,
    record the reminder on the item, report continuing delays. Never acknowledge another lead's entries.
 1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas. Otherwise read

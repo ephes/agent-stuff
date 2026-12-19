@@ -40,6 +40,8 @@ Exercise the check prompts on paper, without live writes.
 | Two corrections to one question arrive on the same day. The second arrives after the read. | Match by note id. Only the reviewed entry can be confirmed. Recheck before acting. |
 | A question has already been resolved and the session failed before acknowledgement. | Verify the result, reference it and avoid repeating the action. Skip marked answers in the legacy scan. |
 | The item was closed or merged. | Read the original note and follow the current item before deciding. |
+| A named topic has no registered lead. | Its entry reaches the `stamm` inbox immediately. Stamm handles it with its own fence. |
+| Journal answers an item that stays with Journal alone. | Record the outcome directly. Confirm any existing entry only after checking that outcome. |
 | A stop concerns a running worker. | Suspend action, alert the responsible lead immediately and have it stop and verify the worker. |
 | A proposed, stale or replaced session runs. | Proposals stay read-only. A missing heartbeat keeps the inbox in place. A 412 ends writes. |
 | An unreadable or truncated inbox or an unresolved conflict. | Retry incomplete reads. Leave unresolved entries open. |
