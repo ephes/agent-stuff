@@ -48,7 +48,7 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   or waits on them. `work items --commit <prefix>` (4-40 hex, also matches
   stored abbreviated commits) and `--branch <name>` (exact) search the item's
   own fields, not notes, evidence or a request's CI target. `work items`,
-  `work notes` and `work responses` fetch every page; `--json` carries
+  `work notes`, `work inbox` and `work responses` fetch every page; `--json` carries
   `count`, `truncated` and `next_cursor: null`. A stderr warning (`showing N
   of M`, or a server without totals) or `truncated: true` is an incomplete
   read: read again before concluding that something does not exist.
@@ -67,6 +67,16 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   and `ask`, `--idempotency-key KEY` (e.g. `uuidgen`, one per intended write)
   makes a retry after a lost answer safe: repeat the exact command with the
   same key and nothing is added twice.
+- **Hand over** a correction, decision, stop or result when another
+  coordination must act or verify. Add `--handover` to `work note`, optionally
+  `--reason correction|decision|stop|result`. The app routes by project.
+  `--to <topic>` adds one explicit second recipient. The retry key covers
+  both choices. Routine updates stay quiet. `work inbox --coordination
+  <topic> --json` returns open `entries`. Match `note` to `work notes <slug>
+  --json`, which also shows the receipts. After reconciling, use `work inbox
+  ack <entry-id> --result "<reference>" --coordination <topic>@<version>`
+  with the pinned version. A 412 ends the session's writes. See
+  `coordinator-start` section 5 for conflicts and overdue entries.
 - **Ask** (`work ask <slug> "<text>" --kind question|approval|acceptance`)
   only for C-class decisions (`multi-agent-coordination`, **Decision
   classes**) and the rare acceptance checks below. Unknown means investigate

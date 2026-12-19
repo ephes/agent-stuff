@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Coordination inboxes in Stamm v10, topic v5 and Journal v5. Reload all three
+  after the work app and CLI update. Each lead checks marked notes and confirms
+  results. The Stamm follows up on entries older than one hour.
+
 - Journal v4 (see the `journal` skill, section 6) presents the morning bundle.
   Journal handles routing for new unclear intake items. The Stamm continues
   to clear legacy items in `inbox`. Replace the stored Journal v3 job.

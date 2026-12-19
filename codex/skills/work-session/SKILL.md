@@ -240,6 +240,15 @@ note; coordinations pick their candidates for the owner's daily list from
 those decisions and deadlines, and [Journal] shows the list to the owner
 (`coordinator-start` section 7).
 
+Add `--handover` only when another coordination must check or change
+something because of a correction, decision, stop or result. Routine notes
+for a future session stay quiet. Use one `--idempotency-key` per note.
+`--to <topic>` adds a second recipient only when explicitly involved.
+For a stop or imminent deadline alert the lead immediately by reference.
+Before resuming or taking a consequential step, re-read item, notes and
+`work inbox --item <key> --json`. Wait on a stop. The responsible lead
+handles running workers and confirms the outcome.
+
 **Taking over or resuming** an item: read `work show <key>`, `work notes
 <key>` (the newest "Übergabe" first) and its open decisions; `work daily show
 --item <key>` says what the owner was already shown. Read the earlier

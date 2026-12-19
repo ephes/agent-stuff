@@ -12,10 +12,10 @@ Skills for the Codex coding agent.
 | `implement-handoff` | Generate an implementation prompt for a second agent |
 | `claude-review-loop` | Run the supervised, fail-closed Claude review gate with a configurable model (Opus 5.5 at medium effort by default) |
 | `review-handoff` | Generate a code review prompt for a second agent |
-| `work-ledger` | Read and update the work app via its CLI/API; one agent-neutral copy shared with Claude and Pi |
+| `work-ledger` | Read and update the work app via its CLI/API, including [coordination inboxes](../docs/coordination-inbox.md); one agent-neutral copy shared with Claude and Pi |
 | `multi-agent-coordination` | Coordinator playbook for running many workers; one agent-neutral copy shared with Claude and Pi |
-| `work-session` | Per-session routine for the work app (search, fixed key, create or return, executing session, handover note, close with evidence, "done myself"); one agent-neutral copy shared with Claude and Pi |
-| `coordinator-start` | `coordinator-start <topic>`: (re)start a topic coordinator or the Stamm (key `stamm`) in Claude Desktop or Happy (register, version fence, `coord-<topic>` heartbeat, handover with the owner's confirmation; topic coordinators and the Stamm nominate, [Journal] shows the daily selection); lives here with the shared coordination skills, installed for Claude (also inside Happy) and Codex |
+| `work-session` | Per-session routine for the work app (search, fixed key, create or return, executing session, handover note and targeted delivery, close with evidence, "done myself"); one agent-neutral copy shared with Claude and Pi |
+| `coordinator-start` | `coordinator-start <topic>`: (re)start a topic coordinator or the Stamm (key `stamm`) in Claude Desktop or Happy (register, version fence, `coord-<topic>` heartbeat, inbox checks and receipts, handover with the owner's confirmation; topic coordinators and the Stamm nominate, [Journal] shows the daily selection); lives here with the shared coordination skills, installed for Claude (also inside Happy) and Codex |
 | `parity-improve` | pipy only: turn captured parity-loop lessons into gated edits |
 | `pipy-parity-loop` | pipy only: drive one pi-mono parity gap end to end |
 | `workspace-wrap-up` | Wrap up a multi-repo workspace: validate, commit per repo, sync/promote, report pushed refs |

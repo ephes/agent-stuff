@@ -117,6 +117,12 @@ has the procedure and the topic list.
   lead is that coordinator's even while its heartbeat is stale; its own
   (`stamm`) runs, clerk runs and runs of topics without a lead are the
   Stamm's.
+- **Item handovers** go to the project's lead, including one with a stale
+  heartbeat. The Stamm covers named topics without a lead and checks overdue
+  entries after an hour. Use project `journal` for unclear intake. Only an
+  explicitly added second topic checks its own consequences. The primary
+  lead maintains the shared item. Clerk integration stays with the Stamm.
+  Each recipient confirms its own result (`coordinator-start`, section 5).
 - **Mandate and state** live in the register and on the items, so any
   coordination restarts in either client; owner instructions given in a
   topic's chat are recorded there.

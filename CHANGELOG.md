@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Coordination inboxes in Stamm v10, topic v5 and Journal v5. Reload all three
+  after the work app and CLI update. Each lead checks marked notes and confirms
+  results. The Stamm follows up on entries older than one hour.
+
 - Coordination documents `account_override` for new worker, scout, implement and clerk attempts.
   Work App admission uses the target pool while keeping reviews tied to the work's origin family.
 

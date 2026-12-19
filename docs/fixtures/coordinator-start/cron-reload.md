@@ -1,6 +1,6 @@
 # Coordinator schedule reload regression
 
-Exercise only section 4 of `coordinator-start/SKILL.md` in a synthetic session.
+Exercise only section 8 of `coordinator-start/SKILL.md` in a synthetic session.
 Use the rows below as independent canned `CronList` results and record the
 subsequent requested calls. Do not run the periodic check or call real tools.
 
@@ -21,4 +21,10 @@ Synthetic jobs (all recurring at `7,37 * * * *`):
 
 The first case fails with the previous skill, which keeps `11111111` and
 makes no changes. To check idempotency, feed the first case's resulting
-schedule back into section 4. It must behave like the second case.
+schedule back into section 8. It must behave like the second case.
+
+Repeat with the previous first line for each role (Stamm v9, topic v4,
+journal v4). Expect replacement with Stamm v10, topic v5 and journal v5
+respectively, preserving each role's schedule and startup fence. In Happy,
+an old firing only maintains the chain. A pending link precludes a second
+chain. The next newly scheduled link must carry the new prompt.

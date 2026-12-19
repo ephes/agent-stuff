@@ -284,6 +284,41 @@ place and version, mandate and its limits, what runs, bottlenecks (blocked
 items, open owner questions, merge backlog, paused dispatch), and your next
 steps; the Stamm adds quota per pool.
 
+### Coordination inbox
+
+On startup and every check, immediately after a successful fenced heartbeat,
+read `work inbox --coordination <topic> --json` (including `stamm` and
+`journal`). Group `entries` by item, even closed items. A failed or truncated
+read needs another read before acting. A proposed or unregistered session
+cannot acknowledge. Read `recent_transfers` in `work coord show <topic> --json`
+for work that moved. Follow the current project.
+
+1. Read `work show <slug> --json` and `work notes <slug> --json`. Match
+   `entry.note` to the note id on the source, then follow `merged_into`.
+   Check the evidence first after an interruption. Never repeat an external
+   action merely because its receipt is open. The owner's latest clear
+   instruction within the mandate wins. Record unresolved conflicts and
+   the next step on the item and leave the receipt open.
+2. Immediately before a consequential action recheck the item, notes and
+   `work inbox --item <slug> --json`. A stop suspends the action. The lead
+   responsible for a running worker also stops it and verifies the outcome.
+   Only the primary lead updates the shared item (`--expect-updated-at`,
+   re-read on 409). An `additional` recipient checks only its own consequences.
+   Leave a result reference. Update affected subjects with sources and check
+   date, remove settled nominations in the single state update of this check.
+3. Only after the changes succeeded, confirm each reviewed **entry id** with
+   `work inbox ack <id> --coordination <topic>@<version> --result "<reference>"`.
+   Use the version pinned at startup. On 412 stop as in section 3. On 409
+   re-read the item and inbox. A project change can transfer a receipt.
+   Never acknowledge a later correction by association. Keep `work consume`
+   for app responses and `work run ack` for runs.
+
+The Stamm also reads `work inbox --overdue --json` across all topics.
+For entries older than 60 minutes, handle its own and remind each other lead
+once per entry by reference. Check the notes for an earlier reminder and
+record delivery with the entry id in a quiet note. If the delay continues,
+report the failure even with a fresh heartbeat. Section 6 governs takeovers.
+
 ## 6. Handover only with the owner's confirmation
 
 - The lead moves only by a proposal (`work coord propose`) that the owner
@@ -314,9 +349,11 @@ steps; the Stamm adds quota per pool.
   `work daily record` (note „Tagesauswahl …“ or „Dringend …“). Journal also
   reads the morning bundle and asks routing questions in sections 3 and 5
   of its skill.
-- The owner's answers given in [Journal] arrive as notes „Antwort von Jochen
-  (Journal, <date>) auf „<question>“: …“ on the item (other notes from
-  [Journal] start „Jochen im Journal“ and answer nothing). At every check each
+- Handle marked corrections and answers through the inbox (section 5),
+  including free text and multiple answers on one day. Skip all marked
+  notes in the legacy text check, even after acknowledgement. For older
+  unmarked „Antwort von Jochen (Journal, <date>) auf „<question>“: …“
+  notes, first check whether the result already exists. At every check each
   coordination reads the notes of its items that are in its `Für Jochen:`
   lines or in a daily selection of the last 7 days (`work daily show --day
   <day>`); an answer is new while no note „Antwort bearbeitet …“ names it by
@@ -346,8 +383,7 @@ in its periodic check with its other items (`work items --project <topic>
   deadline or a decision of the owner's is due; the rest waits on the item.
   An „Antwort von Jochen (Journal, …)“ note on a mail to-do (the answer that
   moved it here from `journal`, with what else the owner said) is handled
-  like the answers of section 7, whatever its age: act on it and note
-  „Antwort bearbeitet …“;
+  under section 5 if marked, otherwise under section 7 regardless of age.
 - **writes no draft and no mail text** until the owner asks for one in that
   matter, and sends nothing (`work-session` section 0: an agent's text is
   not an answer). A draft or reading the mail itself needs the interactive
@@ -479,7 +515,7 @@ handle worker results; scheduled checks fire between turns.
 ## Periodic check prompt (Stamm, work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v9 (work app, Stamm stamm).
+Periodic coordinator check (coordinator-start) v10 (work app, Stamm stamm).
 Fence: stamm@<version> session <session id> (<client> <host> <user> <folder>); "unregistered" before registration.
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
@@ -499,6 +535,13 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    launch). Pool claude-katharina is disabled by the owner (work app, since 2026-12-17): while it stays disabled,
    ignore its pacing lines and start nothing on it. Every write of this check carries --coordination stamm@<version>; agent-run does not send it, so
    run agent-run only after this step succeeded.
+   A failed heartbeat permits only schedule maintenance and read-only checks. On success, before any action,
+   work inbox --coordination stamm --json (coordinator-start
+   section 5). Read the exact notes and current items, including closed ones. Retry incomplete reads before acting.
+   Recheck work inbox --item <slug> before acting. Respect stops, check prior effects and leave conflicts open.
+   Handle only your part and prepare any nomination and state changes for this check.
+   Also work inbox --overdue --json across all topics. After 60 minutes remind other leads once per entry,
+   record the reminder on the item, report continuing delays. Never acknowledge another lead's entries.
 1. Usage: work usage status --max-age 30m --provider claude. usage-collect runs on studio and atlas. Otherwise read
    ~/.local/state/usage-collect/latest.txt on the host ("stale" = /usage printed no windows, e.g. HTTP 429, and the
    cached reading was sent with its older observed_at, or not sent when no newer) and report by hand from this
@@ -513,10 +556,11 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    a registered lead, agenten included while it has none, items the mandate names), record the outcome, then
    work consume <id>. Leave responses that belong to a topic with a registered lead unconsumed. [Journal]
    answers: for the Stamm's items in its "Für Jochen:" lines or in a daily selection of the last 7 days (work daily
-   show --day <day>): work notes <slug>; each note "Antwort von Jochen (Journal, <date>) auf „<question>“" that no
+   show --day <day>): work notes <slug> --json. Skip marked notes and prior results.
+   Each legacy note "Antwort von Jochen (Journal, <date>) auf „<question>“" that no
    "Antwort bearbeitet ..." note names by date and question is new: act on it, note "Antwort bearbeitet (stamm,
    <date>) zur Antwort vom <date> auf „<question>“: ...", drop only the line it settles (coordinator-start
-   section 7). Inbox: work items --project inbox (open stages): for each to-do, work show <slug> --json; still
+   section 7). Legacy intake: work items --project inbox (open stages): for each to-do, work show <slug> --json; still
    open and still in inbox: work upsert <slug> --project <topic> --expect-updated-at <updated_at> --checked-at
    now (a 409: read again and decide anew), or keep it with the Stamm when no topic fits.
 3. herdr --machine claascraft workspace list (look only; never type into panes from this check).
@@ -577,6 +621,9 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 6. Coordinations: work coord list. An open handover waits for the owner: remind the owner once in chat. A coordination
    whose sign of life is stale (or a coord-stale note on coord-watchdog): offer it in chat ("Soll ich sie hier
    übernehmen, oder startest du sie neu?"), never take it over unasked (coordinator-start section 6).
+   Update state and nominations once if needed (work coord update stamm --version <version> --state "...").
+   After all affected updates succeed, work inbox ack <entry-id> --coordination stamm@<version>
+   --result "<result reference>" for each reviewed entry only. Use the pinned version. Stop on 412.
 7. Report briefly in German in chat only when something changed (finished runs, merges, pauses, failures,
    owner questions). Record owner instructions and outcomes in the work app (state, item notes). Read an old
    session transcript only for a concrete gap, only the passages needed (coordinator-start section 4).
@@ -585,7 +632,7 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 ## Periodic check prompt (topic)
 
 ```text
-Periodic coordinator check (coordinator-start) topic v4 (<topic>).
+Periodic coordinator check (coordinator-start) topic v5 (<topic>).
 Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show <topic> --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only: no write of any step, report in chat only.
@@ -597,10 +644,16 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    (HTTP 412): the owner handed <topic> to another session; send nothing more, CronDelete this job (Happy: plan no
    next check) and say so in chat. Every write
    for <topic> carries --coordination <topic>@<version>.
+   A failed heartbeat permits only schedule maintenance and read-only checks. On success, before any action,
+   work inbox --coordination <topic> --json (coordinator-start
+   section 5). Read the exact notes and current items, including closed ones. Retry incomplete reads before acting.
+   Recheck work inbox --item <slug> before acting. Respect stops, check prior effects and leave conflicts open.
+   Handle only your part and prepare any nomination and state changes for this check.
 1. work responses: act on the responses for items of <topic> (project <topic> or one of its projects), record the
    outcome, then work consume <id>. Leave all others unconsumed. [Journal] answers: for <topic>'s items in the
    state's "Für Jochen:" lines or in a daily selection of the last 7 days (work daily show --day <day>): work notes
-   <slug>; each note "Antwort von Jochen (Journal, <date>) auf „<question>“" that no "Antwort bearbeitet ..." note
+   <slug> --json. Skip marked notes and prior results.
+   Each legacy note "Antwort von Jochen (Journal, <date>) auf „<question>“" that no "Antwort bearbeitet ..." note
    names by date and question is new: act on it, note "Antwort bearbeitet (<topic>, <date>) zur Antwort vom <date>
    auf „<question>“: ...", drop only the line it settles (coordinator-start section 7).
 2. Items of <topic>: work items --project <topic> and --project <each project> (open stages): new ideas and to-dos
@@ -608,8 +661,8 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    dates within 7 days, blocked items. Act within the mandate; questions only the owner can decide become
    decisions on the item. Mail to-dos (work items --project <topic> --campaign mail --stage open,active,blocked;
    coordinator-start section 7, Mail to-dos): look at new or changed ones and nominate a "Für Jochen:" line only
-   where the owner must answer or decide; an "Antwort von Jochen (Journal, ...)" note on one is handled as in step 1,
-   whatever its age; no draft and no mail text until the owner asks, never send (work-session
+   where the owner must answer or decide. Marked answers use step 0, legacy answers use step 1,
+   regardless of age. No draft and no mail text until the owner asks, never send (work-session
    section 0); one whose next action or newest daybook note says „laut Mail-Prüfung erledigt“, with no later new
    mail and nothing else open and no agent's text as the only reply: note "Ergebnis: laut Mail-Prüfung erledigt
    (<date>)", then work upsert <slug> --stage done --expect-updated-at <updated_at> --checked-at now; one of
@@ -634,6 +687,8 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    scheduler, usage, watchdog and repos-sync stay with the Stamm.
 4. State: when something material changed, one work coord update <topic> --version <version> --state "..." (Ziel,
    Stand, Offen, Nächster Schritt, "Für Jochen:" lines for [Journal]'s daily selection; "dringend" for urgent ones).
+   After all affected updates succeed, work inbox ack <entry-id> --coordination <topic>@<version>
+   --result "<result reference>" for each reviewed entry only. Use the pinned version. Stop on 412.
 5. Report briefly in German in chat only when something changed. Record owner instructions in the state or on the
    items. Read an old session transcript only for a concrete gap, only the passages needed (coordinator-start
    section 4).

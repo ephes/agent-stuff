@@ -138,7 +138,14 @@ coordination of its topic sees it at its next round:
    `work today --all`, `work rejected --search`; the key
    `<topic>-<subject>[-<period>]`). An existing item gets a `work note
    <key> "Jochen im Journal, 17.12.: …" --coordination journal@<version>`
-   instead of a second item. A to-do about a mail: with the thread's first
+   instead of a second item. Follow `merged_into`. For a correction, decision,
+   stop or result another coordination must check, add `--handover` even
+   without a daily question. For example, use `work note <key> "<correction>"
+   --handover --reason correction --idempotency-key <key-for-this-note>
+   --coordination journal@<version>`. Reuse the key only on a retry. Add
+   `--to <topic>` only for an explicitly involved second topic. For a stop
+   or imminent deadline immediately alert the responsible session by
+   reference too. A to-do about a mail: with the thread's first
    `Message-ID` at hand, the mail key and marks of `work-session` section 1
    (**Mail items**: `mail-<8 hex>`, `--campaign mail`, the hash note);
    without it ([Journal] runs on studio, the mail is on atlas), an ordinary
@@ -183,6 +190,7 @@ back when something material changes.
   --checked-at now --coordination journal@<version>` and the answer note of
   section 4 (`work note <slug> "Antwort von Jochen (Journal, <date>) auf
   „<question as shown>“: <topic>, <anything else the owner said>"
+  --handover --reason decision --idempotency-key <key-for-this-note>
   --coordination journal@<version>`), so the coordination takes it up at its
   next check. A 409: read again; one moved meanwhile stays where it is.
 - The owner says nothing needs doing: `--stage done` with a note naming the
@@ -213,6 +221,10 @@ owner the selection:
   unchanged while its question, what happens if the owner waits, and the
   recommendation say the same; a worse consequence or another
   recommendation makes it new.
+- Before showing any point, including an urgent one, compare it with
+  `work show <slug> --json`, `work notes <slug> --json` and
+  `work inbox --item <slug> --json`. Skip outdated questions and unresolved
+  corrections. Keep earlier selections intact.
 - **Pick 0 to 5**: threatening deadlines, big consequences, blocked follow-up
   work, decisions only the owner can make; age alone is no reason. Each point:
   question, what happens if the owner waits, a recommendation, the link
@@ -229,7 +241,8 @@ owner the selection:
   [Journal] corrects itself: `work upsert <slug> --stage open --owner jochen
   --next-action "mit Jochen von vorn durchgehen" --expect-updated-at
   <updated_at> --checked-at now --coordination journal@<version>` and a `work
-  note` saying why. [Journal] writes no mail text unless the owner asks.
+  note <slug> "<why>" --handover --reason correction --idempotency-key <key-for-this-note>
+  --coordination journal@<version>`. [Journal] writes no mail text unless the owner asks.
 - **Record** exactly what was shown, also 0 points, right after showing it;
   the note starts with „Tagesauswahl“ (an urgent point's with „Dringend“):
 
@@ -243,7 +256,9 @@ owner the selection:
 - **Answers**: when the owner answers a point in the conversation, write it
   on the item, with this exact start so the coordination tells it from other
   notes: `work note <slug> "Antwort von Jochen (Journal, <date>) auf
-  „<question as shown>“: <answer>" --coordination journal@<version>`. The
+  „<question as shown>“: <answer>" --handover --reason decision
+  --idempotency-key <key-for-this-note> --coordination journal@<version>`.
+  Keep the prefix for older checks. Give each new answer its own key. The
   coordination reads it at its next check (`coordinator-start` section 7)
   and acts; [Journal] does not act on other topics' items itself (one
   exception: reopening a mail item closed on an agent's text, above).
@@ -295,7 +310,7 @@ the owner starts with another topic, bring the bundle at its end. On
 it is this prompt, schedule `27,57 * * * *`:
 
 ```text
-Periodic coordinator check (coordinator-start) journal v4 (journal).
+Periodic coordinator check (coordinator-start) journal v5 (journal).
 Fence: journal@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show journal --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only. Lead: work heartbeat coord-journal --version
@@ -306,13 +321,20 @@ Fence: journal@<version> session <session id> (<client> <host> <user> <folder>);
    (coordinator-start section 8, Happy). Exit 1 with coordination_replaced (HTTP 412): send nothing more,
    CronDelete this job (Happy: plan no next check) and say so in chat. Every write carries
    --coordination journal@<version>.
+   A failed heartbeat permits only schedule maintenance and read-only checks. On success, before any action,
+   work inbox --coordination journal --json (coordinator-start
+   section 5). Read the exact notes and current items, including closed ones. Retry incomplete reads before acting.
+   Recheck work inbox --item <slug> before acting. Respect stops, check prior effects and leave conflicts open.
+   Handle only your part and prepare any nomination and state changes for this check.
 1. Daily note: nothing to do unless an approved entry is waiting because the note was busy: python3
    ~/.claude/skills/journal/journal_note.py add --date <the date fixed at approval> again (journal section 2);
    never write without the owner's OK.
 2. Daily selection (journal section 4): the 0-5 points are picked fresh in the owner's next conversation; the check
    shows nothing for them. Only a "dringend" line in any coordination's state (work coord list --json) that is new:
    work daily show --item <slug> shows it on no day with the same question, consequence and recommendation (journal
-   section 4): show it in chat now with question, what happens if the owner waits, recommendation and link, then work daily record - --coordination journal@<version>
+   section 4). Verify against the item and open corrections first. If still current, show it in chat now
+   with question, what happens if the owner waits, recommendation and link, then work daily record -
+   --coordination journal@<version>
    with exactly that point and a note starting "Dringend".
 3. Morning bundle (journal section 5): from 07:00 Europe/Berlin run morning_bundle.py. If ready, present at most
    five lines (hints first, then reading); after presenting, record exactly the helper's record JSON, with
@@ -320,6 +342,8 @@ Fence: journal@<version> session <session id> (<client> <host> <user> <folder>);
    The owner conversation can take this step first. Stay quiet for already_shown, before_morning or an empty bundle.
 4. State: when something material changed, one work coord update journal --version <version> --state "..." (Ziel,
    Stand, Offen, Nächster Schritt; no content of the daily note).
+   After all affected updates succeed, work inbox ack <entry-id> --coordination journal@<version>
+   --result "<result reference>" for each reviewed entry only. Use the pinned version. Stop on 412.
 5. Report in chat only what steps 1-3 say; otherwise stay quiet.
 ```
 
