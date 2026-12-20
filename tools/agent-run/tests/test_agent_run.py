@@ -627,6 +627,13 @@ class RunTests(Base):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertNotIn("--effort", argv_file.read_text().splitlines())
 
+    def test_implementation_effort_defaults_to_high_unless_requested(self):
+        run = {"kind": "implement"}
+        self.assertEqual(("gpt-6.3-astra", "high"), launch.codex_model(run, {"effort": ""}))
+        run["brief"] = "codex-effort: medium\n"
+        self.assertEqual("medium", launch.codex_model(run, {})[1])
+        self.assertEqual("xhigh", launch.codex_model(run, {"effort": "xhigh"})[1])
+
     def test_codex_model_floor(self):
         self.assertEqual(("gpt-6.3-astra", "medium"), launch.codex_model({}, {}))
         with self.assertRaises(launch.LaunchRefused):

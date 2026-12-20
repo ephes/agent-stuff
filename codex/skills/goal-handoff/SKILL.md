@@ -137,12 +137,12 @@ A bounded objective, not a full prompt. Only:
 - blocking facts the next agent must not rediscover; decisions already made,
   not reopened.
 
-**Review gate.** Different-family review through the installed harness:
-Codex-authored work through `claude-review-loop` (the configured Claude
-reviewer), Claude-authored work through `codex-review-loop` (`gpt-6.2-sol`),
-or `pi-review-loop` with `openai-codex/gpt-6.2-sol` when Pi is requested; no
-other model or provider, and a missing Pi OpenAI Codex login or model is a
-blocked gate, reported. No commit until the `cross-agent-review-cycle` commit
+**Review gate.** Use `codex-review-loop` on the OpenAI subscription with
+`gpt-6.3-astra` at high effort for every implementer. Under agent-run use the
+relay with `--reviewer codex`. Claude requires an explicit owner request.
+If Pi is requested, use only `pi-review-loop` with `openai-codex/gpt-6.2-sol`.
+Report a missing login or model as blocked without substitution.
+No commit until the `cross-agent-review-cycle` commit
 gate holds; a fully adjudicated Suggestion-only result satisfies it (do not
 demand a literal `CLEAN`, which drives agreement-seeking rounds; Codex and Pi
 report a Suggestion-only round as exit `1`, so judge a completed round by its

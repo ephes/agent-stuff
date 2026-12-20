@@ -110,7 +110,8 @@ def brief_header(brief, key):
 def codex_model(run, dispatch):
     brief = run.get("brief", "")
     model = dispatch.get("model") or brief_header(brief, "codex-model") or "gpt-6.3-astra"
-    effort = dispatch.get("effort") or brief_header(brief, "codex-effort") or "medium"
+    default_effort = "high" if run.get("kind") == "implement" else "medium"
+    effort = dispatch.get("effort") or brief_header(brief, "codex-effort") or default_effort
     if model not in CODEX_MODELS:
         raise LaunchRefused(f"refused codex model {model!r} (only gpt-6.2-sol, gpt-6.2-astra or gpt-6.3-astra)", 2)
     if effort not in CODEX_EFFORTS:

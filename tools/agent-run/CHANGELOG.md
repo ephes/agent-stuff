@@ -5,7 +5,7 @@
 - Default the relay to Codex on GPT-6.3 Astra at high effort. Clerks require that reservation
   for either bundle origin. Updated clients refuse an older relay before submitting a Codex review.
   Claude reviews require an explicit owner request. Codex launches
-  without a model now use GPT-6.3 Astra.
+  without a model now use GPT-6.3 Astra. Implementation runs default to high effort.
 
 - The handoff secret check reports findings on added and changed lines against the merge base
   for every bundled commit. It uses existing private-key delimiters to catch changed key

@@ -87,8 +87,9 @@ pool stays on the attempt, and the runner logs the attempt's note, such as
 flag with `work flag clear account_override`.
 It fills gaps from `attempt`. For Codex, if both app fields for a setting are empty, the first
 15 lines of the brief can supply `codex-model: gpt-6.3-astra` or `codex-effort: high`.
-With no model specified the launcher uses GPT-6.3 Astra. For implementations request `--model gpt-6.3-astra --effort high` when creating
-the run and verify `codex model=gpt-6.3-astra effort=high` in the runner's start log.
+With no model specified the launcher uses GPT-6.3 Astra. Missing effort defaults to high
+for implementations and medium for other Codex jobs. Explicit values take precedence.
+For a default implementation verify `codex model=gpt-6.3-astra effort=high` in the runner's start log.
 The start log line names what was used, e.g. `claude pool=claude model=claude-opus-5-5
 effort=medium`; `effort=-` means no `--effort` was passed (the provider's default).
 
@@ -375,7 +376,14 @@ The start (server) moves the parent's handoff to `integrating` and reserves the 
 runner downloads the parent's bundle with the clerk's own attempt (hash checked against
 `X-Bundle-Sha256`) to `<attempt>/handoff.bundle` and appends a closing with bundle path,
 head/base, the implementer's pool and the reserved reviewer (Codex, GPT-6.3 Astra, high, for both
-origins). Missing or incompatible reservations block integration. A clerk running on Codex uses a fresh
+origins). Missing or incompatible reservations block integration.
+Roll out the matching Work App admission change and let repos-autosync update the runner
+and review harness before starting new clerks. Check the installed revision on the runner
+host. A running relay keeps its launch arguments until the next start. A Sol reservation
+from an old Work App cannot authorize an Astra review. Check the new attempt's `review`
+for provider `codex`, model `gpt-6.3-astra` and effort `high` before relying on the handoff.
+
+A clerk running on Codex uses a fresh
 clone and requests that reviewer through `agent-run review --reviewer codex`. The clerk calls `agent-run intent` before
 the push (journal line with fsync, then the work app; if the app does not take it, exit 1: do not
 push) and `agent-run integrated` after push and deploy. Only intents the work app accepted count
@@ -626,6 +634,12 @@ cd tools/agent-run && python3 -B -m unittest discover -s tests -t .
 
 The tests run the real CLI against an in-memory fake of the runs API (`tests/fake_server.py`)
 with fake `claude`/`codex` binaries and local bare git remotes.
+
+Before the local handoff test, run
+`just test tests/test_runs_handoff.py -k codex_made_bundle_gets_an_astra_reviewer`
+in the matching work-ledger checkout. This checks the actual reservation, including high
+effort. Keep the older Sol pool defaults in the local setup to exercise the admission
+override. A scripted merge alone does not verify reviewer selection.
 
 `tests/e2e_local.py` (not part of the unit run) drives the real CLI against a **local** dev
 instance of the work app started from a work-ledger checkout (SQLite in a scratch directory under

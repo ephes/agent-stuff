@@ -42,12 +42,13 @@ Their source is [cross-agent-review-cycle](../../../codex/skills/cross-agent-rev
   delta, unchanged invariants, the required reviewer/model/effort and pending
   checks. Re-review stays on that frozen baseline plus the delta (canonical
   expansion rules); unrelated discoveries are not repaired recursively.
-- **Reviewer.** Different family by default: Claude implementers get Codex
-  `gpt-6.2-sol` at high through `codex-review-loop`; Codex and Pi implementers
-  get Claude Opus 5.5 (`claude-opus-5-5`, medium) through `claude-review-loop`;
-  Pi reviews run only `openai-codex/gpt-6.2-sol` through `pi-review-loop`.
-  Carry explicit owner choices of model or effort unchanged. An unavailable
-  required reviewer, model or login blocks the gate; no fallback.
+- **Reviewer.** Default to `codex-review-loop` on the OpenAI subscription
+  with `gpt-6.3-astra` at high effort for every implementer. Under agent-run
+  use the relay with `--reviewer codex`. Carry explicit owner choices unchanged.
+  Claude requires an explicit owner request. Pi reviews use only
+  `openai-codex/gpt-6.2-sol` through `pi-review-loop`. If the required reviewer,
+  model or login is unavailable, report the blocked gate without substitution.
+  Failed attempts do not count as reviews.
 - **Status.** Implementation verification is reported separately from review
   status: not run, blocked/invalid, completed with findings, advisory closure,
   or clean within stated scope. Earlier open Critical/Warning findings survive

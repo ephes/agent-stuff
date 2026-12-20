@@ -53,12 +53,13 @@ adjudication, repairs, further rounds and commit authorization.
   fix; other concerns become follow-ups that the driver decides itself (no
   owner acceptance; a Critical is never deferred). Reopening the whole slice
   needs a recorded reason.
-- **Reviewer.** Carry explicit reviewer/model/effort choices; otherwise the
-  canonical selection: Claude through `claude-review-loop`, `claude-opus-5-5`
-  at medium; Pi only `openai-codex/gpt-6.2-sol` through its harness. An
-  unavailable required reviewer, model or login (including a harness that
-  rejects the model) is a blocked gate, reported without substitution; failed
-  attempts are not reviews.
+- **Reviewer.** Default to `codex-review-loop` on the OpenAI subscription
+  with `gpt-6.3-astra` at high effort for every implementer. Under agent-run
+  use the relay with `--reviewer codex`. Carry explicit owner choices unchanged.
+  Claude requires an explicit owner request. Pi reviews use only
+  `openai-codex/gpt-6.2-sol` through `pi-review-loop`. If the required reviewer,
+  model or login is unavailable, report the blocked gate without substitution.
+  Failed attempts do not count as reviews.
 - **Report.** This round's evidence and findings stay separate from the
   cumulative cycle status: unresolved items, advisory dispositions, limits, and
   whether another round would reduce demonstrated risk; the driver applies the
