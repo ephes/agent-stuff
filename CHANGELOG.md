@@ -5,6 +5,11 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Journal v6 reviews a Berlin day across the Work App and both Git hosts
+  with `day_review.py --date YYYY-MM-DD`. The note helper supports positioned
+  additions and exact single-bullet corrections with the existing sync checks.
+  Reload Journal so pending edits retry the original command.
+
 - Coordination inboxes in Stamm v10, topic v5 and Journal v5. Reload all three
   after the work app and CLI update. Each lead checks marked notes and confirms
   results. The Stamm follows up on entries older than one hour.

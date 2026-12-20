@@ -5,7 +5,7 @@ command before loading the new checks. Verify `work inbox --help` and
 `work inbox --coordination <topic> --json`. In each existing lead session
 reload `coordinator-start` (with the topic for topic leads and Journal).
 Section 8 replaces stale jobs and keeps one schedule per lead. Check the
-first two lines for Stamm v10, topic v5 or journal v5 and the original
+first two lines for Stamm v10, topic v5 or journal v6 and the original
 session fence. Run one check immediately. Keep earlier questions and
 unmarked answers in scope during the transition.
 

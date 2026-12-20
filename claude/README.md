@@ -7,7 +7,7 @@ Skills and command prompts for Claude Code.
 | Skill | Purpose |
 |-------|---------|
 | `cross-agent-review-cycle` (shared policy) | Canonical different-family review loop (fix and re-review only until returns diminish; no park, no owner question about rounds), loaded from `../codex/skills/cross-agent-review-cycle`; owns continuation, containment, and commit-gate rules |
-| `journal` | The owner's daily session [Journal] (`coordinator-start journal`): daily note in the Obsidian vault through `journal_note.py` (adds, never overwrites, waits while the note is being edited), tasks as life items and corrections as inbox entries for the responsible topic, the daily 0-5 points and `work daily record`; tests: `cd claude/skills/journal && python3 -m unittest discover -s tests` |
+| `journal` | The owner's daily session [Journal] (`coordinator-start journal`): read-only `day_review.py --date YYYY-MM-DD` for Work App and Git activity, chronological additions and single-line corrections in Obsidian through `journal_note.py` (waits while the note is being edited), tasks as life items and corrections as inbox entries for the responsible topic, the daily 0-5 points and `work daily record`; tests: `cd claude/skills/journal && python3 -m unittest discover -s tests` |
 | `goal-handoff` | Generate a compact goal condition for another agent session |
 | `handoff-impl` | Generate an implementation prompt for a second agent |
 | `handoff-review` | Generate a code review prompt for a second agent |

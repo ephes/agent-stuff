@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -295,6 +296,59 @@ class AddTests(NoteTestCase):
             self.note.read_text(encoding="utf-8"),
             "- morning\n- phone\n- evening\n" + TEMPLATE,
         )
+
+
+class CorrectionTests(NoteTestCase):
+    def edit(self, text, *cmd):
+        return self.run_main(*(cmd or ("replace",)), "--date", DAY.isoformat(), "--from", "-", stdin=text)
+
+    def test_exact_subpoint_then_parent_keeps_other_bytes(self):
+        original = "- old\r\n\t- old\r\n\t- older  \r\n" + TEMPLATE
+        self.write_note(original)
+        self.assertEqual(self.edit("\t- old\n\t- new\n")[0], 0)
+        self.assertEqual(self.edit("- old\n- first\n")[0], 0)
+        self.assertEqual(self.note.read_bytes(), ("- first\r\n\t- new\r\n\t- older  \r\n" + TEMPLATE).encode())
+        self.assertEqual(self.edit("- old\n- first\n")[0], 2)
+
+    def test_refuses_missing_note_and_missing_or_ambiguous_line(self):
+        self.assertEqual(self.edit("- old\n- new")[0], 2)
+        self.assertFalse(self.note.exists())
+        for original in ("- older\n", "- old\n- old\n", TEMPLATE + "- old\n"):
+            self.write_note(original)
+            self.assertEqual(self.edit("- old\n- new")[0], 2)
+            self.assertEqual(self.note.read_text(), original)
+
+    def test_refuses_duplicate_tasks_reindent_and_multiline(self):
+        original = "- old\n- other  \n" + TEMPLATE
+        self.write_note(original)
+        for new in ("- other", "- [ ] task", "\t- nested", "## Todo", "- first\n- second", ""):
+            with self.subTest(new=new):
+                self.assertEqual(self.edit("- old\n" + new)[0], 2)
+                self.assertEqual(self.note.read_text(), original)
+        before = self.note.stat()
+        self.assertEqual(self.edit("- old\n- old")[0], 0)
+        self.assertEqual(self.note.stat().st_ino, before.st_ino)
+
+    def test_busy_and_sync_race_recheck_uniqueness(self):
+        self.write_note("- old\n", age=1)
+        self.assertEqual(self.edit("- old\n- new")[0], 3)
+        self.write_note("- old\n")
+        real = journal_note.atomic_write
+
+        def sync(path, text, expected):
+            self.write_note("- old\n- old\n")
+            return real(path, text, expected)
+
+        with patch.object(journal_note, "atomic_write", side_effect=sync):
+            self.assertEqual(self.edit("- old\n- new")[0], 2)
+        self.assertEqual(self.note.read_text(), "- old\n- old\n")
+
+    def test_add_in_chronological_order_without_duplicates(self):
+        self.write_note("- morning\n- evening\n" + TEMPLATE)
+        self.assertEqual(self.edit("- evening\n- noon", "add", "--before")[0], 0)
+        for _ in range(2):
+            self.assertEqual(self.edit("- morning\n\t- early", "add", "--after")[0], 0)
+        self.assertEqual(self.note.read_text(), "- morning\n\t- early\n- noon\n- evening\n" + TEMPLATE)
 
 
 class StatusTests(NoteTestCase):

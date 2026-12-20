@@ -24,7 +24,7 @@ makes no changes. To check idempotency, feed the first case's resulting
 schedule back into section 8. It must behave like the second case.
 
 Repeat with the previous first line for each role (Stamm v9, topic v4,
-journal v4). Expect replacement with Stamm v10, topic v5 and journal v5
+journal v5). Expect replacement with Stamm v10, topic v5 and journal v6
 respectively, preserving each role's schedule and startup fence. In Happy,
 an old firing only maintains the chain. A pending link precludes a second
 chain. The next newly scheduled link must carry the new prompt.

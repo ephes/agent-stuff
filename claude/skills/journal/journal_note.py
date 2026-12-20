@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Add to the owner's daily note in the Obsidian vault without overwriting it.
+"""Add or correct bullets in the owner's daily note in the Obsidian vault.
 
 Used by the [Journal] session (skill `journal`). Stdlib only, Python 3.9+.
 
     journal_note.py path   [--date YYYY-MM-DD]
     journal_note.py status [--date YYYY-MM-DD] [--json]
-    journal_note.py add    [--date YYYY-MM-DD] --from FILE|-
+    journal_note.py add    [--date YYYY-MM-DD] [--before | --after] --from FILE|-
+    journal_note.py replace [--date YYYY-MM-DD] --from FILE|-
+
+For a positioned add, supply the exact anchor bullet first, followed by the
+new bullets. For replace, supply the exact old and new bullet on separate
+lines, including indentation. Both require one unique match above ## Todo.
 
 `add` inserts the given bullet lines above the note's `## Todo` block (the
 vault's daily template), or at the end when the note has none, and creates a
-missing note from the vault's daily template (no template: no note). Existing
-text is never changed; an entry whose lines are already there is skipped. It
-refuses while the note is being edited: changed within the last QUIET_SECONDS
+missing note from the vault's daily template (no template: no note). An entry
+whose lines are already there is skipped. It refuses while the note is being edited: changed within the last QUIET_SECONDS
 (typing in Obsidian, a sync that just landed), judged on the same snapshot it
 merges into. One [Journal] process writes at a time (a lock in the state
 folder). The write is atomic (a hidden temporary file in the same folder, then
@@ -226,7 +230,7 @@ def _todo_index(lines: List[str]) -> Optional[int]:
     return None
 
 
-def check_entry(text: str) -> List[str]:
+def check_entry(text: str, *, allow_indented: bool = False) -> List[str]:
     lines = [line.rstrip() for line in text.replace("\r\n", "\n").split("\n")]
     while lines and not lines[-1]:
         lines.pop()
@@ -244,7 +248,7 @@ def check_entry(text: str) -> List[str]:
             raise InputError("every line is a bullet ('- ' or tab-indented '- '): %r" % line)
         if body.startswith(("- [ ]", "- [x]", "- [X]")):
             raise InputError("no tasks in the daily note, they go to the work app: %r" % line)
-    if lines[0].startswith("\t"):
+    if not allow_indented and lines[0].startswith("\t"):
         raise InputError("the first line of an entry is a top-level bullet")
     return lines
 
@@ -275,6 +279,45 @@ def merge(existing: Optional[str], entry: List[str], template: Optional[str]) ->
         before.pop()
     rest = "\n".join(lines[todo:])
     return "\n".join(before + entry) + "\n" + rest
+
+
+def positioned(existing: str | None, text: str, action: str) -> str | None:
+    """Apply one edit against a unique, literal line in this snapshot."""
+    if existing is None:
+        raise InputError("a positioned edit needs an existing note")
+    request = text.splitlines()
+    if len(request) < 2 or (action == "replace" and len(request) != 2):
+        raise InputError("supply the original bullet, then the new text on separate lines")
+    anchor = request[0]
+    check_entry(anchor, allow_indented=True)
+    entry = check_entry("\n".join(request[1:]), allow_indented=True)
+    lines = existing.splitlines(keepends=True)
+    bodies = [line.rstrip("\r\n") for line in lines]
+    if bodies.count(anchor) != 1:
+        raise InputError("the original bullet must occur exactly once")
+    index = bodies.index(anchor)
+    todo = _todo_index(bodies)
+    if todo is not None and index >= todo:
+        raise InputError("cannot edit the template")
+    if action == "replace":
+        if anchor.index("-") != entry[0].index("-"):
+            raise InputError("keep the original indentation")
+        if entry[0] == anchor:
+            return None
+        lines[index] = entry[0] + lines[index][len(anchor):]
+        del bodies[index]
+    else:
+        if _contains_lines(bodies, entry):
+            return None
+        if action == "after":
+            index += 1
+        newline = "\r\n" if "\r\n" in existing else "\n"
+        if index and not lines[index - 1].endswith(("\r", "\n")):
+            lines[index - 1] += newline
+        lines.insert(index, newline.join(entry) + newline)
+    if len(set(entry)) != len(entry) or set(entry).intersection(line.rstrip() for line in bodies):
+        raise InputError("would duplicate a bullet")
+    return "".join(lines)
 
 
 def read_template(vault: Path) -> Optional[str]:
@@ -354,8 +397,7 @@ def journal_lock():
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def add(vault: Path, day: dt.date, text: str) -> str:
-    entry = check_entry(text)
+def edit(vault: Path, day: dt.date, text: str, action: str) -> str:
     path = note_path(vault, day)
     with journal_lock():
         for _ in range(RETRIES):
@@ -364,25 +406,39 @@ def add(vault: Path, day: dt.date, text: str) -> str:
             if not info["safe_to_write"]:
                 raise Busy(info["busy_reason"])
             existing = None if data is None else data.decode("utf-8")
-            new = merge(existing, entry, read_template(vault) if existing is None else "")
+            if action == "add":
+                new = merge(existing, check_entry(text), read_template(vault) if existing is None else "")
+            else:
+                new = positioned(existing, text, action)
             if new is None:
                 return "unchanged: already in %s" % path
             published = atomic_write(path, new, before)
             if published is not None:
                 remember_write(path, published, hashlib.sha256(new.encode("utf-8")).hexdigest())
+                if action == "replace":
+                    return "replaced in " + str(path)
                 return ("created " if before is None else "added to ") + str(path)
     raise Busy("the note kept changing while writing; try again in a few minutes")
+
+
+def add(vault: Path, day: dt.date, text: str) -> str:
+    return edit(vault, day, text, "add")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command")
-    for name in ("path", "status", "add"):
+    for name in ("path", "status", "add", "replace"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--date", help="YYYY-MM-DD (default: today, local time)")
         if name == "status":
             cmd.add_argument("--json", action="store_true")
         if name == "add":
+            position = cmd.add_mutually_exclusive_group()
+            for flag in ("before", "after"):
+                position.add_argument("--" + flag, dest="action", action="store_const", const=flag)
+        if name in ("add", "replace"):
+            cmd.set_defaults(action=name)
             cmd.add_argument("--from", dest="source", required=True, help="file with the bullet lines, '-' for stdin")
     try:
         args = parser.parse_args(argv)
@@ -410,7 +466,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 text = sys.stdin.read()
             else:
                 text = Path(args.source).read_text(encoding="utf-8")
-            print(add(vault, day, text))
+            print(edit(vault, day, text, args.action))
     except InputError as exc:
         print("journal-note: %s" % exc, file=sys.stderr)
         return EXIT_INPUT
