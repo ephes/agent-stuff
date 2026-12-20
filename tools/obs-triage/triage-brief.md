@@ -131,7 +131,9 @@ what you need, leave `queries` empty and give the final answer.
 - `next_action`: German, the first concrete step to investigate or fix.
 - `note`: two or three sentences on the overall picture of the day (English
   is fine): what you read, what looked healthy, which parts of the pack were
-  missing or broken.
+  missing or broken. If the review itself could not finish, start the note
+  with `INCOMPLETE:`. A final answer without any findings or known matches
+  will be retried. Never invent a match to avoid a retry.
 
 Secrets in logs are a finding (severity `high`). When you report one, never
 copy the value: write a marker `[secret:<type> <first characters>…(<length>)]`

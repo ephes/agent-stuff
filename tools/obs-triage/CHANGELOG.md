@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Skip empty and explicitly interrupted final answers. Keep the report and
+  daily baseline for the catch-up and send a fixed warning in the digest.
+
 - `run --no-findings-push` leaves an ordinary successful digest to the
   Journal round once its findings are in the Work App. macmini still
   records the result for Nyxmon freshness. High-severity findings, pending

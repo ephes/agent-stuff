@@ -28,6 +28,9 @@ def script(path: Path, body: str) -> str:
     return str(path)
 
 
+KNOWN = [{"slug": "old-thing", "observation": "same"}]
+
+
 class Stubs:
     """Stub programs in a temporary directory, wired through the OBS_TRIAGE_* variables."""
 
@@ -47,7 +50,7 @@ class Stubs:
                 }
             )
         )
-        (root / "answer.json").write_text(json.dumps(answer or {"findings": [], "known": [], "note": "quiet"}))
+        (root / "answer.json").write_text(json.dumps(answer or {"findings": [], "known": KNOWN, "note": "quiet"}))
         (root / "query-out.json").write_text(json.dumps({"results": [{"id": 1, "lines": ["10:00:00Z web/app info hello"]}]}))
         self.env = {
             "OBS_TRIAGE_STATE": str(root / "state"),
@@ -134,6 +137,34 @@ class RunTests(unittest.TestCase):
         self.assertEqual(day.read_text(), existing)
         self.assertEqual(outbox.read_text(), '{"waiting":[]}')
 
+    def test_empty_final_answer_is_skipped_and_catch_up_can_finish(self) -> None:
+        stubs = Stubs(self.root, answer={"findings": [], "known": [], "note": "quiet"})
+        self.assertEqual(self.run_with(stubs, "--unless-done", "--no-findings-push"), 0)
+        result = stubs.delivered()
+        self.assertEqual(result["status"], "skipped")
+        self.assertIn("keine neuen oder bekannten Befunde", result["message"])
+        self.assertFalse((self.root / "state/launchd-daily.json").exists())
+        stubs = Stubs(self.root, answer={"findings": [], "known": KNOWN, "note": "Service stopped and restarted"})
+        self.assertEqual(self.run_with(stubs, "--unless-done"), 0)
+        self.assertEqual(stubs.delivered()["status"], "ok")
+        self.assertEqual((self.root / "rounds").read_text().strip(), "2")
+
+    def test_stopped_review_skips_even_with_partial_findings(self) -> None:
+        for field, text in (("notes", "Review stopped after round 2: the round-3 response was blocked"),
+                            ("note", "Do not read the empty result as a clean day"),
+                            ("note", "Die Untersuchung wurde abgebrochen.")):
+            with self.subTest(field=field, text=text):
+                answer = {"findings": [finding("one")], "known": KNOWN, field: text}
+                stubs = Stubs(self.root, answer=answer)
+                self.assertEqual(self.run_with(stubs), 0)
+                result = stubs.delivered()
+                self.assertEqual(result["status"], "skipped")
+                self.assertIn("Untersuchung abgebrochen", result["message"])
+                self.assertNotIn(text, result["message"])
+                self.assertFalse((self.root / "upserts.log").exists())
+                self.assertFalse((self.root / "state/launchd-daily.json").exists())
+                self.assertIn(answer, [r["answer"] for r in ot.day_attempts(self.root / "state/runs", TODAY)])
+
     def test_a_quiet_day_sends_nothing_but_records_the_triage(self) -> None:
         stubs = Stubs(self.root)
 
@@ -216,7 +247,7 @@ class RunTests(unittest.TestCase):
         original = {"epoch": 123, "runs": {"worker": 3, "unsampled": 4}}
         baseline.write_text(json.dumps(original))
         job = {"label": "worker", "runs": 8, "last_exit": "0"}
-        answer = {"findings": [], "known": [], "note": ""}
+        answer = {"findings": [], "known": KNOWN, "note": ""}
         with mock.patch.object(ot, "launchd_jobs", return_value=[job]), mock.patch.object(ot, "run_model") as model:
             for outcome, status in [(ot.Skipped("quota"), "skipped"), (RuntimeError("aborted"), "failed"),
                                     ({**answer, "queries": [{"id": 1}]}, "failed")]:
@@ -250,7 +281,7 @@ class RunTests(unittest.TestCase):
         (state / "launchd-daily.json").write_text(json.dumps({"epoch": 123, "runs": {"reset": 50}}))
         jobs = [{"label": "new", "runs": 10, "last_exit": "1"}, {"label": "reset", "runs": 5, "last_exit": "0"}]
         with mock.patch.object(ot, "launchd_jobs", return_value=jobs), mock.patch.object(ot, "run_model") as model:
-            model.side_effect = [ot.Skipped("quota"), {"findings": [], "known": []}]
+            model.side_effect = [ot.Skipped("quota"), {"findings": [], "known": KNOWN}]
             for new_count, reset_count in [(10, 5), (300, 12)]:
                 jobs[0]["runs"], jobs[1]["runs"] = new_count, reset_count
                 self.assertEqual(self.run_with(stubs), 0)

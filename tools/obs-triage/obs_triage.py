@@ -942,7 +942,11 @@ DAY_FORMAT = 2
 # result, e.g. one written by another version, is replaced before it reaches Telegram.
 _DATE = r"[0-9]{2}\.[0-9]{2}\.[0-9]{4}"
 _EXC = r"[A-Za-z]{2,40}(?:Error|Exception|Expired)"
+_ABORTED = "Untersuchung abgebrochen"
+_EMPTY = "keine neuen oder bekannten Befunde zugeordnet"
 _SKIP_REASONS = (
+    _ABORTED,
+    _EMPTY,
     rf"Claude startete nicht \({_EXC}\)",
     r"Claude brauchte für eine Runde länger als [0-9]{1,3} Minuten",
     r"Claude endete mit exit -?[0-9]{1,3}",
@@ -1176,6 +1180,24 @@ def day_attempts(runs: Path, today: str) -> list[dict[str, Any]]:
     return reports
 
 
+# Match the review's own status, not incidents like a stopped service or a blocked request.
+_UNFINISHED = re.compile(
+    r"(?im)^\s*(?:incomplete|abgebrochen|unvollständig)\b"
+    r"|\b(?:review|triage|investigation|untersuchung|prüfung)\s+"
+    r"(?:(?:was|is|has been|wurde|ist)\s+)?"
+    r"(?:stopped|aborted|interrupted|incomplete|not completed|abgebrochen|unvollständig|nicht abgeschlossen)\b"
+    r"|\b(?:could not|couldn't|unable to) (?:finish|complete) (?:the )?(?:review|triage|investigation)\b"
+    r"|\b(?:round[- ]\d+ response was blocked|do not read the empty result as a clean day)\b"
+)
+
+
+def check_final_answer(answer: dict[str, Any]) -> None:
+    if any(_UNFINISHED.search(str(answer.get(key, ""))) for key in ("note", "notes")):
+        raise Skipped(_ABORTED)
+    if not answer["findings"] and not answer["known"]:
+        raise Skipped(_EMPTY)
+
+
 def day_done(reports: list[dict[str, Any]]) -> bool:
     return any(isinstance(r.get("result"), dict) and r["result"].get("status") == "ok" for r in reports)
 
@@ -1235,7 +1257,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             items = work_items()
             launchd, sample = launchd_window(launchd_jobs(), baseline_path, now)
             answer = investigate(prompt(pack, known_items(items, now), launchd, compact), report, compact)
-            if not answer.get("incomplete"):
+            report["answer"] = answer
+            if not answer.get("incomplete"):  # unanswered final queries keep the existing failure path
+                check_final_answer(answer)
                 completed_sample = sample
         except Skipped as reason:
             if isinstance(reason, Refused) and not args.dry_run:
@@ -1278,7 +1302,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         for f in findings if "hint" not in f]  # fmt: skip
             over_limit += len(findings) - len(numbered)
             findings = numbered
-            report.update(answer=answer, dropped=dropped)
+            report["dropped"] = dropped
             # The full answer is on disk before any ledger item or digest refers to it.
             write_atomic(state / "runs" / report_name, json.dumps(report, ensure_ascii=False, indent=1))
             if not args.dry_run and findings:
