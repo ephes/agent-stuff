@@ -307,10 +307,14 @@ def positioned(existing: str | None, text: str, action: str) -> str | None:
         lines[index] = entry[0] + lines[index][len(anchor):]
         del bodies[index]
     else:
-        if _contains_lines(bodies, entry):
-            return None
+        # A retry succeeds only next to the anchor, on the requested side.
         if action == "after":
             index += 1
+            adjacent = bodies[index : index + len(entry)]
+        else:
+            adjacent = bodies[max(0, index - len(entry)) : index]
+        if [line.rstrip() for line in adjacent] == entry:
+            return None
         newline = "\r\n" if "\r\n" in existing else "\n"
         if index and not lines[index - 1].endswith(("\r", "\n")):
             lines[index - 1] += newline

@@ -108,13 +108,17 @@ EOF
   the scratchpad or `$TMPDIR`, never into `JOURNAL_DIR` or another
   repository.
 
-- For a new note or the last entry, use `add`. It inserts above `## Todo`
+- For a new note or a final **top-level** entry, use plain `add`. It
+  requires a top-level first line and inserts above `## Todo`
   or at the end if absent. A new note requires the vault template. An
   entry already present in order is unchanged.
-- For an earlier point, use `add --before` or `add --after`. The first
-  stdin line is the exact existing bullet to position against, followed
-  by the new lines. Pick the adjacent line so the new points stay with
-  their parent. Check the result in the note.
+- To append a sub-point to an existing block, **including the final
+  block**, use `add --after` with its last sub-point or the parent bullet
+  if it has no children. For earlier points use `add --before` or
+  `add --after` with an adjacent bullet. The first stdin line is the exact
+  anchor, followed by the new lines. An exact retry is unchanged only
+  at that position. A duplicate elsewhere is a conflict. Check the result
+  in the note.
 - For a correction approved by the owner, use `replace`. Give exactly two
   lines on stdin, the original bullet and its replacement, including the
   same tab indentation. This also works for a single sub-point.

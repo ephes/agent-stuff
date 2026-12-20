@@ -343,6 +343,15 @@ class CorrectionTests(NoteTestCase):
             self.assertEqual(self.edit("- old\n- new")[0], 2)
         self.assertEqual(self.note.read_text(), "- old\n- old\n")
 
+    def test_positioned_retry_checks_the_requested_side_and_block(self):
+        original = "- first\n\t- detail\n- second\n" + TEMPLATE
+        self.write_note(original)
+        self.assertEqual(self.edit("- second\n\t- detail", "add", "--after")[0], 2)
+        self.assertEqual(self.edit("- second\n\t- detail", "add", "--before")[0], 0)
+        self.assertEqual(self.note.read_text(), original)
+        self.assertEqual(self.edit("- second\n\t- last", "add", "--after")[0], 0)
+        self.assertEqual(self.note.read_text(), "- first\n\t- detail\n- second\n\t- last\n" + TEMPLATE)
+
     def test_add_in_chronological_order_without_duplicates(self):
         self.write_note("- morning\n- evening\n" + TEMPLATE)
         self.assertEqual(self.edit("- evening\n- noon", "add", "--before")[0], 0)
