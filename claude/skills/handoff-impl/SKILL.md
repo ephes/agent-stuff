@@ -44,8 +44,9 @@ Their source is [cross-agent-review-cycle](../../../codex/skills/cross-agent-rev
   checks. Re-review stays on that frozen baseline plus the delta (canonical
   expansion rules); unrelated discoveries are not repaired recursively.
 - **Reviewer.** Default to `codex-review-loop` on the OpenAI subscription
-  with `gpt-6.3-astra` at high effort for every implementer. Under agent-run
-  use the relay with `--reviewer codex`. Carry explicit owner choices unchanged.
+  with `gpt-6.3-astra` at high effort for every implementer.
+  Only Codex workers under agent-run use the relay with `--reviewer codex`.
+  Other drivers, including Claude workers, use the standalone harness. Carry explicit owner choices unchanged.
   Claude requires an explicit owner request. Pi reviews use only
   `openai-codex/gpt-6.2-sol` through `pi-review-loop`. If the required reviewer,
   model or login is unavailable, report the blocked gate without substitution.

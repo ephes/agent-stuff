@@ -89,7 +89,9 @@ It fills gaps from `attempt`. For Codex, if both app fields for a setting are em
 15 lines of the brief can supply `codex-model: gpt-6.3-astra` or `codex-effort: high`.
 With no model specified the launcher uses GPT-6.3 Astra. Missing effort defaults to high
 for implementations and medium for other Codex jobs. Explicit values take precedence.
-For a default implementation verify `codex model=gpt-6.3-astra effort=high` in the runner's start log.
+Use `--model gpt-6.3-astra --effort high` to request both explicitly for an implementation.
+Verify `codex model=gpt-6.3-astra effort=high` in its start log. An older Work App can
+still admit a pool's Sol default for an unpinned run. The admitted model wins.
 The start log line names what was used, e.g. `claude pool=claude model=claude-opus-5-5
 effort=medium`; `effort=-` means no `--effort` was passed (the provider's default).
 
@@ -377,11 +379,16 @@ runner downloads the parent's bundle with the clerk's own attempt (hash checked 
 `X-Bundle-Sha256`) to `<attempt>/handoff.bundle` and appends a closing with bundle path,
 head/base, the implementer's pool and the reserved reviewer (Codex, GPT-6.3 Astra, high, for both
 origins). Missing or incompatible reservations block integration.
-Roll out the matching Work App admission change and let repos-autosync update the runner
-and review harness before starting new clerks. Check the installed revision on the runner
-host. A running relay keeps its launch arguments until the next start. A Sol reservation
-from an old Work App cannot authorize an Astra review. Check the new attempt's `review`
-for provider `codex`, model `gpt-6.3-astra` and effort `high` before relying on the handoff.
+
+For a coordinated rollout, have the authorized coordinator pause dispatch
+(`dispatch_paused`) and drain active clerks first. The scheduler runs every minute.
+Wait for repos-autosync to update the runner and harness on all eligible hosts and verify
+the installed revisions. A running relay keeps its launch arguments until the next start.
+An old relay can still use Sol despite an Astra reservation. A new runner refuses a Sol
+reservation. Deploy the matching Work App and verify the review model with
+`work usage recommend --kind review --implementer-pool codex --task-hours 1 --dry-run --json`.
+Resume dispatch only after the versions match. The coordinator clears only its own pause.
+Confirm the next clerk's `review` has provider `codex`, model `gpt-6.3-astra` and effort `high`.
 
 A clerk running on Codex uses a fresh
 clone and requests that reviewer through `agent-run review --reviewer codex`. The clerk calls `agent-run intent` before

@@ -138,8 +138,9 @@ A bounded objective, not a full prompt. Only:
   not reopened.
 
 **Review gate.** Use `codex-review-loop` on the OpenAI subscription with
-`gpt-6.3-astra` at high effort for every implementer. Under agent-run use the
-relay with `--reviewer codex`. Claude requires an explicit owner request.
+`gpt-6.3-astra` at high effort for every implementer.
+Only Codex workers under agent-run use the relay with `--reviewer codex`.
+Other drivers, including Claude workers, use the standalone harness. Claude requires an explicit owner request.
 If Pi is requested, use only `pi-review-loop` with `openai-codex/gpt-6.2-sol`.
 Report a missing login or model as blocked without substitution.
 No commit until the `cross-agent-review-cycle` commit
