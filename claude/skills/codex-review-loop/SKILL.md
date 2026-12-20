@@ -1,11 +1,11 @@
 ---
 name: codex-review-loop
-description: "Use when a change needs a fresh-context review by GPT-6.2 Sol before committing — runs `gpt-6.2-sol` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue program with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds). Triggers: \"have sol review this\", \"gpt-6.2-sol review\", \"codex review before commit\", \"run the codex review loop\"."
+description: "Use when a change needs a fresh-context review by GPT-6.3 Astra before committing — runs `gpt-6.3-astra` at high (or, on request, medium) reasoning through the Codex CLI as a supervised, fail-closed gate over the current git diff (a dedicated, explicitly requested security review may run OpenAI's Daybreak Blue program with `--cyber-access-program daybreak_blue`). Never falls back to another model, provider, or a self-review: a different model, a reroute, a capacity error, a crash, or a hang is a structured failure, never a verdict. Drives review → fix → re-review under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds). Triggers: \"have Astra review this\", \"gpt-6.3-astra review\", \"codex review before commit\", \"run the codex review loop\"."
 ---
 
 # Codex Review Loop
 
-The harness hands the current diff to `gpt-6.2-sol` through the Codex CLI as a
+The harness hands the current diff to `gpt-6.3-astra` through the Codex CLI as a
 fresh-context reviewer and returns a structured verdict. It owns Codex's whole
 lifecycle (own process group, observe, kill and reap), so you never poll a tmux
 pane or grep a log. It shares the repository copy, redacted bundle, baselines,
@@ -20,13 +20,11 @@ or exits with a one-line prerequisite error). Unit suites need Python 3.11+.
 
 ## When to use
 
-The default reviewer for a Claude-family implementer, and the only model this
-harness runs. `pi-review-loop` runs the same model through Pi; use it only when
-asked for Pi. The harness never substitutes Pi, Claude, another model or your
-own verdict. When the gate is blocked, the driver uses the alternative the
-brief or `multi-agent-coordination` (**Quota pacing**, rule 5) names, recorded
-as a same-family exception; with none it reports the gate as blocked and
-resumes when the reviewer is back (`cross-agent-review-cycle`).
+Use GPT-6.3 Astra on the OpenAI subscription for independent reviews of
+either family (owner, 2026-12-20). Codex workers request this through
+`agent-run review --reviewer codex`. Pi has its own model pin. If the
+reviewer is unavailable, report the gate as blocked and keep the commits
+local. Only an explicit owner request authorizes a Claude review.
 
 ## The loop around the harness
 
@@ -105,15 +103,14 @@ round (below).
 - `2` failed review (`INVALID`, `CRASHED`, `STALLED`, `PROVIDER_ERROR`), never a
   pass, refined by `failure_kind`:
   - `quota`: the Codex quota guard refused before Codex started (see below);
-    the driver switches to `claude-review-loop --model claude-opus-5-5
-    --effort high`, recorded as the same-family exception.
+    report a blocked review. Never switch model or subscription automatically.
   - `cyber_policy`: the provider's cyber filter refused the review; a blocked
     review, not a verdict (see **Security reviews**).
   - `ledger`: the review ran but its round could not be recorded under
     `--slice-id`; the findings stay in `items`, but a round missing from the
     history cannot close a cycle.
   - `provider`, `stall`: retried in a fresh `--run-dir` after 5, 15 and 45
-    minutes while the clock allows, then the documented fallback
+    minutes while the clock allows, then report the blocker
     (`cross-agent-review-cycle`, "Provider and stall failures").
   - `approval_policy`: a turn ran under an approval policy other than
     `never`, so `codex exec` rejected the reviewer's commands ("approval
@@ -156,10 +153,10 @@ threshold.
 
 ## Model, effort and proof
 
-- `gpt-6.2-sol` only; `--model` accepts nothing else except the Daybreak model
+- `gpt-6.3-astra` only; `--model` accepts nothing else except the Daybreak model
   (Daybreak: `gpt-6-sol`) of an explicit Daybreak `--cyber-access-program`. Effort `high` by default, `--effort
   medium` only when the user asked; nothing higher is offered (none is proven
-  for `gpt-6.2-sol` in the session record), and effort escalation raises the
+  for `gpt-6.3-astra` in the session record), and effort escalation raises the
   implementer, not this reviewer.
 - A verdict counts only when the process succeeded, the final message is
   exactly the `{"verdict", "findings"}` schema (CLEAN ⇔ no findings;
@@ -216,20 +213,20 @@ review of security-critical code (authentication, sandboxing, cryptography,
 permission boundaries, exploit-relevant parsing), add
 `--cyber-access-program daybreak_blue` and use a separate `--slice-id
 "<slice>-security"`. The program decides the model: OpenAI retired the
-Daybreak model aliases on 2026-12-18 and `gpt-6.2-sol` cannot serve Daybreak,
+Daybreak model aliases on 2026-12-18,
 so Daybreak runs `gpt-6-sol` with `-c daybreak=true` (an explicit
 `--model gpt-6-sol` under a Daybreak program is the same run) at the same
 `--effort`. It is the one exception to the GPT-6.2 floor and runs only under a
-Daybreak program: `gpt-6.2-sol` under a Daybreak program, or the Daybreak
+Daybreak program: `gpt-6.3-astra` under a Daybreak program, or the Daybreak
 model without one, is refused before Codex starts. The Daybreak model also
 runs without Daybreak, so the program is the proof: the session record must
 show every turn on that model, effort and `cyber_access_program`, else
-`model_mismatch`. `standard` keeps `gpt-6.2-sol` and proves the program;
+`model_mismatch`. `standard` keeps `gpt-6.3-astra` and proves the program;
 without the flag the server's default program is recorded, not judged.
 `daybreak_red` runs the same model and command, but no model serves Daybreak
 Red for this account: expect `PROVIDER_ERROR` ("requires a different Daybreak
 access program"). Daybreak is never a
-default, never for ordinary reviews, and never a fallback when `gpt-6.2-sol`
+default, never for ordinary reviews, and never a fallback when `gpt-6.3-astra`
 is unavailable. On a `cyber_policy` refusal, rerun with `daybreak_blue` only
 when the review is an explicitly requested security review; otherwise, and on
 a refusal under Daybreak itself, the review is blocked and reported.

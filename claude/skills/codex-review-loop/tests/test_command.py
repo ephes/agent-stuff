@@ -23,7 +23,7 @@ class TestModelFloor(unittest.TestCase):
     def test_every_pinned_model_meets_the_floor(self):
         self.assertEqual(command.MIN_GPT_VERSION, (6, 2))
         self.assertFalse(command.below_floor(command.REVIEW_MODEL))
-        self.assertEqual(command.gpt_version(command.REVIEW_MODEL), (6, 2))
+        self.assertEqual(command.gpt_version(command.REVIEW_MODEL), (6, 3))
         # The Daybreak model is the one exception, and only under its program.
         for program, model in command.PROGRAM_MODELS.items():
             self.assertEqual(model, command.DAYBREAK_MODEL)
@@ -50,7 +50,7 @@ class TestModelFloor(unittest.TestCase):
                 command.check_floor(old)
 
     def test_current_and_unnumbered_ids_are_not(self):
-        for model in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.10-sol", "gpt-7",
+        for model in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.10-sol", "gpt-7",
                       "codex-auto-review"):
             self.assertFalse(command.below_floor(model), model)
             command.check_floor(model)
@@ -174,7 +174,7 @@ class TestCommand(unittest.TestCase):
     def test_pins_model_effort_profile_and_stdin(self):
         c = self.cmd
         self.assertEqual(c[:2], ["codex", "exec"])
-        self.assertEqual(c[c.index("-m") + 1], "gpt-6.2-sol")
+        self.assertEqual(c[c.index("-m") + 1], "gpt-6.3-astra")
         self.assertEqual(c[-1], "-")
         self.assertIn('model_reasoning_effort="high"', self.overrides())
         self.assertIn(f'default_permissions="{command.PROFILE_NAME}"', self.overrides())
@@ -226,11 +226,11 @@ class TestCommand(unittest.TestCase):
             self.assertEqual(cmd[-1], "-")
         for program in (None, "standard"):
             cmd = command.codex_cmd(access_program=program, **kw)
-            self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-6.2-sol")
+            self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-6.3-astra")
             self.assertFalse(any("daybreak" in a for a in cmd), cmd)
         with self.assertRaises(ValueError):
             command.codex_cmd(access_program="daybreak_blue",
-                              model="gpt-6.2-sol", **kw)
+                              model="gpt-6.3-astra", **kw)
         for program in (None, "standard"):
             with self.subTest(program=program), self.assertRaises(ValueError):
                 command.codex_cmd(model=command.DAYBREAK_MODEL,
@@ -239,8 +239,8 @@ class TestCommand(unittest.TestCase):
             command.codex_cmd(access_program="daybreak", **kw)
 
     def test_each_program_has_exactly_one_model(self):
-        self.assertEqual(command.model_for(None), "gpt-6.2-sol")
-        self.assertEqual(command.model_for("standard"), "gpt-6.2-sol")
+        self.assertEqual(command.model_for(None), "gpt-6.3-astra")
+        self.assertEqual(command.model_for("standard"), "gpt-6.3-astra")
         self.assertEqual(command.model_for("daybreak_blue"),
                          command.DAYBREAK_MODEL)
         self.assertEqual(command.model_for("daybreak_red"),

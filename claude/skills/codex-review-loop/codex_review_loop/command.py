@@ -67,7 +67,7 @@ import re
 import shutil
 import sys
 
-REVIEW_MODEL = "gpt-6.2-sol"
+REVIEW_MODEL = "gpt-6.3-astra"
 #: The oldest GPT generation any review may run on (owner, 2026-11-18: no
 #: model below 6.2). Checked on top of the single-model pin, so a future edit
 #: of `REVIEW_MODEL` back to an older id fails the suite and every run.
@@ -148,7 +148,7 @@ def check_floor(model, access_program=None):
 
 def model_for(access_program):
     """The only model a review under `access_program` may run on: the
-    program's Daybreak model, or `gpt-6.2-sol` for none or `standard`."""
+    program's Daybreak model, or `gpt-6.3-astra` for none or `standard`."""
     if access_program is not None and access_program not in ACCESS_PROGRAMS:
         raise ValueError(f"access program {access_program!r} is not one of "
                          f"{ACCESS_PROGRAMS}")

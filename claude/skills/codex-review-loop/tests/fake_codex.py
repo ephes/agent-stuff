@@ -44,7 +44,7 @@ import sys
 import time
 import uuid
 
-MODEL, EFFORT = "gpt-6.2-sol", "high"
+MODEL, EFFORT = "gpt-6.3-astra", "high"
 CYBER_REFUSAL = (
     "This content was flagged for possible cybersecurity risk. If this seems "
     "wrong, try rephrasing your request. Otherwise, confirm that the "

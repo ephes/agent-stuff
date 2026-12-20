@@ -6,9 +6,8 @@ sandbox of their own, and macOS refuses a sandbox inside the Codex Seatbelt sand
 runner reviews for the worker: the worker drops a request into ``<attempt>/logs/review-relay/``
 (writable for it) with ``agent-run review``; a thread of the runner reviews the requested commits
 and writes the result to ``<attempt>/relay/`` (readable, not writable for the worker, so the
-verdict cannot be edited). Reviewer, model and effort are the runner's: claude-review-loop
-(Claude Opus 5.5, high; the other family) by default, or codex-review-loop (GPT-6.2 Sol, high) as
-the documented same-family exception.
+verdict cannot be edited). The runner fixes the model and effort: Codex on the OpenAI subscription
+(GPT-6.3 Astra, high) by default. Claude requires an explicit owner request.
 
 The runner never runs git in the worker's clone: its configuration is the worker's to write, and
 git started outside the sandbox could be made to run a program from it. The relay fetches the
@@ -39,9 +38,9 @@ REVIEWERS = {
     "claude": (AGENT_STUFF / "codex/skills/claude-review-loop/bin/claude-review-loop",
                "AGENT_RUN_RELAY_CLAUDE_REVIEW", ["--model", "claude-opus-5-5", "--effort", "high"]),
     "codex": (AGENT_STUFF / "claude/skills/codex-review-loop/bin/codex-review-loop",
-              "AGENT_RUN_RELAY_CODEX_REVIEW", ["--model", "gpt-6.2-sol", "--effort", "high"]),
+              "AGENT_RUN_RELAY_CODEX_REVIEW", ["--model", launch.REVIEW_MODEL, "--effort", "high"]),
 }
-DEFAULT_REVIEWER = "claude"
+DEFAULT_REVIEWER = "codex"
 REQUESTS = "review-relay"   # under <attempt>/logs (the worker's writable log directory)
 RESULTS = "relay"           # under <attempt> (outside the sandbox's writable paths)
 MAX_REQUESTS = 40           # per attempt
@@ -186,9 +185,9 @@ def harness_env(reviewer, adir, claude_pool=None):
     the clerk's reserved pool or ``AGENT_RUN_RELAY_CLAUDE_POOL`` (default ``claude``)."""
     env = {k: v for k, v in _git_env().items()
            if not k.startswith(("AGENT_RUN_DIR", "AGENT_RUN_ATTEMPT", "AGENT_RUN_NAME"))}
+    for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        env.pop(key, None)
     if reviewer == "claude":
-        for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
-            env.pop(key, None)
         env = launch.claude_env(claude_pool or env.get("AGENT_RUN_RELAY_CLAUDE_POOL") or "claude", adir, env)
     return env
 
@@ -238,8 +237,9 @@ class Relay:
     def start(self):
         store.ensure_dir(requests_dir(self.adir))
         store.ensure_dir(results_dir(self.adir))
-        store.write_json(results_dir(self.adir) / "ready.json", {"pid": os.getpid(),
-                                                                 "at": store.iso()})
+        store.write_json(results_dir(self.adir) / "ready.json", {
+            "pid": os.getpid(), "at": store.iso(), "codex_args": REVIEWERS["codex"][2],
+        })
         self.thread = threading.Thread(target=self._loop, name="review-relay", daemon=True)
         self.thread.start()
         return self
@@ -459,6 +459,16 @@ def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, t
                   " Codex run under agent-run); nothing was reviewed", file=err)
             return 2
         sleep(1)
+    # Autosync can update the client while the runner still holds an older model pin.
+    if fields["reviewer"] == "codex":
+        try:
+            ready = store.read_json(results_dir(adir) / "ready.json")
+        except (OSError, ValueError):
+            ready = None
+        if not isinstance(ready, dict) or ready.get("codex_args") != REVIEWERS["codex"][2]:
+            print(f"agent-run review: running relay does not confirm {launch.REVIEW_MODEL} high;"
+                  " nothing was reviewed", file=err)
+            return 2
     req_file = qdir / f"{rid}.json"
     try:
         qdir.mkdir(parents=True, exist_ok=True)

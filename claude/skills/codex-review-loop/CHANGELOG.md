@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin ordinary reviews to GPT-6.3 Astra at high effort. Refuse other models and reroutes.
+
 - Findings must state a concrete normal-use trigger to qualify as Critical or
   Warning. Round 3 now requires a recorded accepted Critical or Warning from
   round 2, or a reason describing new behaviour introduced by a repair.

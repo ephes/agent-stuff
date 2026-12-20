@@ -10,6 +10,9 @@ harnesses with their own changelog record their changes there.
   additions and exact single-bullet corrections with the existing sync checks.
   Reload Journal so pending edits retry the original command.
 
+- Use GPT-6.3 Astra on the OpenAI subscription for implementations and independent reviews.
+  The owner authorized same-family reviews on 2026-12-20. Quota exhaustion blocks the gate.
+
 - Coordination inboxes in Stamm v10, topic v5 and Journal v5. Reload all three
   after the work app and CLI update. Each lead checks marked notes and confirms
   results. The Stamm follows up on entries older than one hour.

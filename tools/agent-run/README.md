@@ -80,14 +80,14 @@ before the start; 75 lock held or start blocked; 78 local precheck failed.
 The work app chooses pool, account, model and effort at `start`. The runner takes each model
 and effort value from `dispatch` first, even if the `attempt` or brief specifies another value.
 An active `work flag set account_override codex --reason "use Codex"` sends new worker, scout,
-implement and clerk attempts to the named pool at admission. Its worker model and high effort
-apply, subject to host availability and quota. The requested pool stays on the run, the selected
+implement and clerk attempts to the named pool at admission. The Codex override defaults to GPT-6.3 Astra at high
+effort. A requested model of the target provider keeps its effort. Host and quota limits apply. The requested pool stays on the run, the selected
 pool stays on the attempt, and the runner logs the attempt's note, such as
 `account_override: claude → codex`. Active attempts keep their recorded dispatch. Clear the
 flag with `work flag clear account_override`.
 It fills gaps from `attempt`. For Codex, if both app fields for a setting are empty, the first
 15 lines of the brief can supply `codex-model: gpt-6.3-astra` or `codex-effort: high`.
-To opt in to Astra for hard work, request `--model gpt-6.3-astra --effort high` when creating
+With no model specified the launcher uses GPT-6.3 Astra. For implementations request `--model gpt-6.3-astra --effort high` when creating
 the run and verify `codex model=gpt-6.3-astra effort=high` in the runner's start log.
 The start log line names what was used, e.g. `claude pool=claude model=claude-opus-5-5
 effort=medium`; `effort=-` means no `--effort` was passed (the provider's default).
@@ -265,9 +265,12 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   review of those fixed commits may still run and its result still lands there.
 - A thread of the runner (started for every Codex attempt, stopped when the worker's group ends)
   serves the requests one at a time. Reviewer, model and effort are fixed:
-  `claude` = `codex/skills/claude-review-loop` `--model claude-opus-5-5 --effort high` (default,
-  the other family), `codex` = `claude/skills/codex-review-loop` `--model gpt-6.2-sol --effort
-  high` (the documented same-family exception when the Claude reviewer cannot run); always
+  `codex` (default) runs `claude/skills/codex-review-loop --model gpt-6.3-astra --effort high`
+  on the OpenAI subscription. Same-family reviews are authorized (owner, 2026-12-20).
+  The client checks the running relay's fixed Codex arguments in `ready.json` before submitting.
+  After autosync, an attempt started by an older runner needs a new attempt to use the new pin.
+  On failure keep the commits local. Only on explicit owner request use `--reviewer claude`
+  (`claude-opus-5-5`, high). Both use
   `--record-baseline`; `codex` also gets `--source-path=<the worker's clone>`, so the Codex session
   transcript names the reviewed checkout rather than only the snapshot's copy (daybook keeps reviews
   of excluded workspaces out of the session store by it). Run directory `<attempt>/relay/<id>/run` and ledger
@@ -371,9 +374,9 @@ After the worker exits:
 The start (server) moves the parent's handoff to `integrating` and reserves the reviewer. The
 runner downloads the parent's bundle with the clerk's own attempt (hash checked against
 `X-Bundle-Sha256`) to `<attempt>/handoff.bundle` and appends a closing with bundle path,
-head/base, the implementer's pool and the reserved reviewer (other family; Claude reviewing
-Claude work is labelled as the documented exception). A clerk running on Codex uses a fresh
-clone and requests that reviewer through `agent-run review`. The clerk calls `agent-run intent` before
+head/base, the implementer's pool and the reserved reviewer (Codex, GPT-6.3 Astra, high, for both
+origins). Missing or incompatible reservations block integration. A clerk running on Codex uses a fresh
+clone and requests that reviewer through `agent-run review --reviewer codex`. The clerk calls `agent-run intent` before
 the push (journal line with fsync, then the work app; if the app does not take it, exit 1: do not
 push) and `agent-run integrated` after push and deploy. Only intents the work app accepted count
 (the journal gets an `intent_accepted` line after its answer); `integrated` must name one of them,

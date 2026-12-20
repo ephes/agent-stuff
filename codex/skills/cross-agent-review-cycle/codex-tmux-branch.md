@@ -2,7 +2,7 @@
 
 Supporting file of `cross-agent-review-cycle`. Use this branch only for an
 explicitly chosen Codex review model at GPT-6.2 or newer other than the one
-`codex-review-loop` pins. The default `gpt-6.2-sol` review and every Daybreak
+`codex-review-loop` pins. The default `gpt-6.3-astra` review and every Daybreak
 security review run through `codex-review-loop`, never here. The runner refuses
 Astra and every id older than GPT-6.2. All policy (rounds, clean, scope, commit
 gate) is in `SKILL.md`.

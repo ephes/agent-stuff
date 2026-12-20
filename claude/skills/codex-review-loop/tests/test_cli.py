@@ -69,7 +69,7 @@ class TestCliVerdicts(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("REVIEW: CLEAN", proc.stdout)
         self.assertEqual(result["state"], "CLEAN")
-        self.assertEqual(result["observed_models"], ["gpt-6.2-sol"])
+        self.assertEqual(result["observed_models"], ["gpt-6.3-astra"])
         self.assertEqual(result["observed_efforts"], ["high"])
         self.assertIsNone(result["failure_kind"])
 
@@ -98,7 +98,7 @@ class TestCliVerdicts(unittest.TestCase):
         self.assertEqual(argv[-1], "-")
         self.assertIn("review-bundle.md", stdin)
         self.assertNotIn(stdin.strip(), " ".join(argv))
-        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.2-sol")
+        self.assertEqual(argv[argv.index("-m") + 1], "gpt-6.3-astra")
 
     def test_inherited_codex_home_is_not_used(self):
         stray = os.path.join(self.fx.root, "stray-home")
@@ -276,7 +276,7 @@ class TestMalformedAudit(unittest.TestCase):
             self.assertIn('collaboration.spawn_agent', receipt['forbidden_tool_uses'])
             self.assertTrue(receipt['thread_id'])
             self.assertTrue(receipt['session_record'])
-            self.assertEqual(receipt['observed_models'], ['gpt-6.2-sol'])
+            self.assertEqual(receipt['observed_models'], ['gpt-6.3-astra'])
         finally:
             fx.cleanup()
 
@@ -342,12 +342,17 @@ class TestCliPreflight(unittest.TestCase):
                 self.assertFalse(os.path.exists(
                     os.path.join(self.fx.home, "last-argv.json")))
 
-    def test_astra_is_refused_before_anything_runs(self):
-        for model in ("gpt-6.2-astra", "gpt-6.3-astra"):
+    def test_explicit_astra_is_proven(self):
+        proc, result, _ = self.fx.run("clean", "--model", "gpt-6.3-astra", "--effort", "high")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(result["observed_models"], ["gpt-6.3-astra"])
+
+    def test_other_standard_models_are_refused_before_anything_runs(self):
+        for model in ("gpt-6.2-astra", "gpt-6.2-sol"):
             with self.subTest(model=model):
                 proc, result, _ = self.fx.run("clean", "--model", model)
                 self.assertEqual(proc.returncode, 2)
-                self.assertIn("only gpt-6.2-sol", proc.stderr)
+                self.assertIn("only gpt-6.3-astra", proc.stderr)
                 self.assertEqual(result["state"], "INVALID")
                 self.assertFalse(os.path.exists(os.path.join(self.fx.home, "last-argv.json")))
 
@@ -403,7 +408,7 @@ class TestCliPreflight(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual((result["state"], result["failure_kind"]),
                          ("INVALID", "preflight"))
-        self.assertIn("only gpt-6.2-sol", result["error"])
+        self.assertIn("only gpt-6.3-astra", result["error"])
 
     def test_an_invalid_slot_limit_in_the_environment_leaves_a_result(self):
         proc, result, _ = self.fx.run(

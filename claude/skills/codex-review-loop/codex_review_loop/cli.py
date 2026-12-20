@@ -154,7 +154,7 @@ def _resolve_model(args, parser):
 
 def _build_parser():
     p = _Parser(
-        prog=PROG, description="Run one pinned gpt-6.2-sol review over a git diff "
+        prog=PROG, description="Run one pinned gpt-6.3-astra review over a git diff "
                     "(a Daybreak model only under its --cyber-access-program).")
     env_limit = os.environ.get("CODEX_REVIEW_MAX_CONCURRENT")
     default_limit = DEFAULT_MAX_CONCURRENT

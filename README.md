@@ -12,14 +12,14 @@ for affected run kinds and review behavior.
 | Agent | Skill | Purpose |
 |-------|-------|---------|
 | Codex | `commit-workflow` | Inspect, validate within the test budget (static checks and affected tests), and commit changes with docs sync |
-| Codex, Claude | `cross-agent-review-cycle` | Canonical different-family review loop: fix and re-review only until returns diminish (two rounds by default, with a third for a confirmed normal-use defect or a repair that introduces behaviour needing review), never park, never ask the owner about rounds (owner 2026-12-09), a round 4 or later only after a Critical or a failed repair and with raised effort and a simpler design; owns reviewer selection, models and effort, effort escalation, hard-case escalation (Claude Fable 5.2 on the second Claude account, only for disputes, non-converging loops and hard problems), scope containment, the commit gate and the implementer's test budget in short. The rarely used Codex tmux branch is in `codex-tmux-branch.md`. One shared copy under `codex/skills/`, symlinked for both agents |
+| Codex, Claude | `cross-agent-review-cycle` | Canonical independent review loop: fix and re-review only until returns diminish (two rounds by default, with a third for a confirmed normal-use defect or a repair that introduces behaviour needing review), never park, never ask the owner about rounds (owner 2026-12-09), a round 4 or later only after a Critical or a failed repair and with raised effort and a simpler design; owns reviewer selection, models and effort, effort escalation, hard-case escalation (Claude Fable 5.2 on the second Claude account, only for disputes, non-converging loops and hard problems), scope containment, the commit gate and the implementer's test budget in short. The rarely used Codex tmux branch is in `codex-tmux-branch.md`. One shared copy under `codex/skills/`, symlinked for both agents |
 | Codex, Claude, Pi | `work-ledger` | How coordinators read and update the work app through its `work` CLI/API (on the Studio and atlas via the chezmoi-managed `work` command, which loads the token without echoing it): stage ladder, verify-before-write, progress notes, inbox receipts, agent attribution and the lost-update guard, C-class owner requests and responses (no routine acceptance asks), usage reports, runs (since the 2026-12-03 cutover the queued work-app runs are the dispatch list; the file flow only after a rollback); check the owner's rejections with `work rejected` before proposing work. Agent-neutral like `cross-agent-review-cycle`: one copy under `codex/skills/`, symlinked for every agent |
 | Codex, Claude, Pi | `multi-agent-coordination` | How a coordinator runs many workers on the work app: roles (Codex implements, reviews through the relay, pushes the integration branch and deploys as briefed; Claude clerks deliver stored bundles; scouts), campaign overrides (never the review rule), A/B/C decision classes, quota pacing, brief checklist with the coordinator's test-budget rules (suites only where named, no browser/simulator/database suites for Codex, long-runner lane, `heavy-slot --stats`), herdr and handoffs; the owner's chat instructions and delegated mandate are authoritative; no re-proposing rejected ideas; an agent whose requested way fails says so at once instead of switching silently (owner 2026-12-17). The pre-cutover file flow only after a rollback (`file-flow.md`). Agent-neutral; one copy under `codex/skills/`, symlinked for every agent |
 | Codex, Claude, Pi | `work-session` | What every interactive session (Claude Desktop, Happy, Codex, Pi) does with the work app (work-ledger `98a18ca`): when an item exists (concept section 4), search, a fixed key per matter (`buchhaltung-2026-12`, `mail-<thread hash>`; mail items get `campaign=mail`, a hash note with the full thread hash, 12 digits on a collision, `journal` when unclear, the same key as daybook's mail check), create or return (`work upsert --create-only`), the executing session on the item (`work session`; a session still running elsewhere is taken over only after asking the owner "dort weiter / hier übernehmen / getrennt"), a handover note at every essential decision and `--handover` for another coordination, close with result and evidence, "done myself" with the real date (`work done`), targeted transcript reading for gaps; the session names itself after the item key (owner 2026-12-17); a requested way that fails is reported at once, never silently replaced; until a mail went out with a text the owner wrote or approved, a text or draft an agent wrote for it is neither done nor "draft ready" but "unbeantwortet, mit Jochen von vorn durchgehen", drafts only on the owner's explicit request (owner 2026-12-17); everything the work needs may go into the work app, never secrets, nothing private in repositories (owner 2026-12-16). Not for agent-run workers. One shared copy under `codex/skills/`, symlinked for every agent |
 | Claude, Codex | `coordinator-start` | `coordinator-start <topic>` for every topic of the topic tree, in Claude Desktop or Happy on studio (without a topic: the Stamm in `~/projects/matters`, registered under its own key `stamm`, no subject topic): loads `multi-agent-coordination`, `work-ledger` and `work-session`, names the session `[<Topic>]` (`[Stamm]`, `[Büro-Haushalt]`; owner 2026-12-17), takes the topic list from the private `~/.config/agent-stuff/topics.md` and the register, reads mandate and state from the work app's register of coordinations, registers or proposes this session as lead (handover only with the owner's confirmation; the version is the session's fence, 412 means replaced), sends `coord-<topic>` heartbeats with client, host and user, reads old transcripts only for concrete gaps, runs the periodic check (Stamm v10, topic v5, journal v6 in the `journal` skill, all with [coordination inboxes](docs/coordination-inbox.md)), reports in German and keeps exactly one recurring check (in Happy, where it runs as a task, never a thread, a chain of `schedule_message` to itself whose pending link the heartbeat note records); mail to-dos (`campaign=mail`) are looked at, nominated only where the owner must answer, closed when the mail check reports them done, never drafted unasked; topic coordinators and the Stamm nominate, [Journal] presents the owner's daily 0-5 points and records them (`work daily record`). File-flow prompt only after a rollback (`file-flow.md`). One copy under `codex/skills/`, symlinked into `~/.claude/skills` and `~/.codex/skills` |
 | Codex | `goal-handoff` | Generate a compact goal condition for another agent session |
 | Codex | `implement-handoff` | Generate an implementation prompt for a second agent |
-| Codex | `claude-review-loop` | Supervised, fail-closed Claude review gate (Opus 5.5 at medium by default; `CLAUDE_CONFIG_DIR` selects the account) in a sandboxed throwaway copy; a Suggestion-only round exits `0` as `SUGGESTIONS_ONLY`; describes the copy, bundle, baselines, ledger and slot pool shared by all three review harnesses (details in `reference.md`); default reviewer for Codex and Pi implementers |
+| Codex | `claude-review-loop` | Supervised, fail-closed Claude review gate (Opus 5.5 at medium by default; `CLAUDE_CONFIG_DIR` selects the account) in a sandboxed throwaway copy; a Suggestion-only round exits `0` as `SUGGESTIONS_ONLY`; describes the copy, bundle, baselines, ledger and slot pool shared by all three review harnesses (details in `reference.md`); only on explicit owner request |
 | Codex | `review-handoff` | Generate a code review prompt for a second agent |
 | Codex | `parity-improve` | pipy only: turn captured parity-loop lessons into gated edits to skills, docs, tests or the harness |
 | Codex | `pipy-parity-loop` | pipy only: drive one pi-mono parity gap end to end (select, plan, different-family review, implement, docs, review until returns diminish, commit) |
@@ -31,7 +31,7 @@ for affected run kinds and review behavior.
 | Claude | `handoff-impl` | Generate an implementation prompt for a second agent |
 | Claude | `handoff-review` | Generate a code review prompt for a second agent |
 | Claude | `pi-review-loop` | Fail-closed Pi gate pinned to `openai-codex/gpt-6.2-sol` at medium (high on request), unsandboxed throwaway copy; uses claude-review-loop's shared bundle and ledger; Pi failure classification and the quota-guard fallback |
-| Claude | `codex-review-loop` | Default reviewer for Claude implementers: fail-closed Codex gate pinned to `gpt-6.2-sol` at high (medium on request), model proven from Codex's session record, sandboxed throwaway copy, quota guard before every run; Daybreak Blue (`--cyber-access-program daybreak_blue`) only for explicitly requested security reviews; details in `reference.md` |
+| Claude | `codex-review-loop` | Default reviewer on the OpenAI subscription: fail-closed Codex gate pinned to `gpt-6.3-astra` at high (medium on request), model proven from Codex's session record, sandboxed throwaway copy, quota guard before every run; Daybreak Blue (`--cyber-access-program daybreak_blue`) only for explicitly requested security reviews; details in `reference.md` |
 | Claude | `claude-review-loop` (shared dependency) | Supervised gate provided by the sibling Codex skill |
 | Claude | `cmsg` (command) | Commit with a clean message, no self-references |
 | Pi | `commit-ready` | Assess commit readiness within the test budget without creating a commit |
@@ -258,25 +258,21 @@ Synthetic behavioral forward checks are in
 [docs/fixtures/handoff-review/requests.md](docs/fixtures/handoff-review/requests.md).
 
 The canonical policy, handoffs and `pi-review-loop` all require Pi
-`openai-codex/gpt-6.2-sol`, the model pinned for both review harnesses since
-2026-11-18. A required Pi gate needs Pi's OpenAI Codex subscription login and
+`openai-codex/gpt-6.2-sol`. A required Pi gate needs Pi's OpenAI Codex subscription login and
 a Pi model catalog that lists `gpt-6.2-sol`; when either is missing the gate
-is blocked, without a model/provider substitution. Codex implementers run
-`gpt-6.2-sol` at medium for routine worker runs. `gpt-6.3-astra` at high is
-the preferred opt-in for hard implementation work.
+is blocked, without a model/provider substitution.
 
 ## OpenAI model floor
 
 Owner rule (2026-11-18): no OpenAI model older than GPT-6.2 is used anywhere
-in the agent tooling. The default Codex reviewer is `gpt-6.2-sol` at high.
-Routine Codex implementation and scout runs use `gpt-6.2-sol` at medium.
-For design or architecture, hard debugging, difficult implementations or
-escalation after repeated Criticals, opt in per job to `gpt-6.3-astra` at high
-(owner 2026-12-14). Use `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
+in the agent tooling. Since 2026-12-20 the default review runs on the OpenAI
+subscription with `gpt-6.3-astra` at high effort, including same-family work.
+Use Claude only on explicit owner request. For implementations use
+`codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
 or request `--model gpt-6.3-astra --effort high` when creating a work-app run.
 For a work-app run, verify the admitted model and effort in the start log.
 See the [launch reference](tools/agent-run/README.md#launch-as-katharinarunsh-and-codexrunsh-did).
-The worker launcher also accepts `gpt-6.2-astra`. All review paths refuse Astra.
+The worker launcher also accepts `gpt-6.2-astra`. Pi keeps its separate model pin.
 `codex-review-loop` and `pi-review-loop` refuse every id below 6.2 before
 anything runs, with one exception: OpenAI retired the Daybreak model aliases
 on 2026-12-18 and serves Daybreak on no model from 6.2 up, so an explicitly

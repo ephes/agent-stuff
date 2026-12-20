@@ -15,6 +15,7 @@ from pathlib import Path
 from . import problems, rules, store, vibe
 
 CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}
+REVIEW_MODEL = "gpt-6.3-astra"
 CODEX_EFFORTS = {"medium", "high", "xhigh"}
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 HEAVY_SLOT_BIN = Path(__file__).resolve().parents[2] / "heavy-slot" / "bin"
@@ -108,7 +109,7 @@ def brief_header(brief, key):
 
 def codex_model(run, dispatch):
     brief = run.get("brief", "")
-    model = dispatch.get("model") or brief_header(brief, "codex-model") or "gpt-6.2-sol"
+    model = dispatch.get("model") or brief_header(brief, "codex-model") or "gpt-6.3-astra"
     effort = dispatch.get("effort") or brief_header(brief, "codex-effort") or "medium"
     if model not in CODEX_MODELS:
         raise LaunchRefused(f"refused codex model {model!r} (only gpt-6.2-sol, gpt-6.2-astra or gpt-6.3-astra)", 2)
@@ -164,7 +165,7 @@ def clerk_closing(run, bundle, meta, review, prior, *, provider="claude"):
         f"- Bundle branch: impl/{job}  head {meta.get('head')}  base {meta.get('base')}",
         f"- Implementer: run {job} on pool {meta.get('origin_pool') or 'unknown'}"
         f" (its report: `work run show {job}`).",
-        f"- Reviewer: {reviewer_note(review, meta.get('origin_pool'), via_relay=provider == 'codex')}",
+        f"- Reviewer: {reviewer_note(review, via_relay=provider == 'codex')}",
         "- `agent-run intent --sha <merge sha> --branch <integration branch> --deploy-target"
         " <service|none>` BEFORE the push, `agent-run integrated --sha <merge sha> --deploy"
         " ok|none|failed|unclear` after push and deploy. A failed `intent` means: do not push.",
@@ -206,37 +207,17 @@ def clerk_overrides(run, provider):
             " the loop ended.")
 
 
-def reviewer_note(review, origin_pool, *, via_relay=False):
-    """The reviewer the work app reserved for this clerk (other family preferred)."""
-    review = review or {}
-    provider, model = review.get("provider"), review.get("model")
-    effort = review.get("effort") or "high"
-    if via_relay and provider in ("codex", "claude"):
-        note = (f"`agent-run review --repo <clone> --base <rebased base> --slice-id <slice>"
-                f" --reviewer {provider}`. The relay uses the reserved provider family for the bundle"
-                " and its fixed review model and effort. This overrides the default review gate's"
-                " reviewer selection for this clerk.")
-        if provider == "codex":
-            note += (" On `PROVIDER_ERROR` with `failure_kind` `quota`, request `--reviewer claude`"
-                     " and record the documented same-family exception for the bundle.")
-        elif provider_of(origin_pool) == "claude":
-            note += " Record the documented same-family exception for the bundle."
-        return note
-    if provider == "codex":
-        return (f"codex-review-loop ({model or 'gpt-6.2-sol'}, {effort}); it checks the Codex quota of"
-                " its own review account before every round. Only if a round ends `PROVIDER_ERROR`"
-                " with `failure_kind` `quota` (that limit used up; Codex never runs past it), review"
-                " with ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop"
-                " --model claude-opus-5-5 --effort high instead and record it as the documented"
-                " same-family exception (multi-agent-coordination, Quota pacing rule 5).")
-    if provider == "claude":
-        note = (f"~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop"
-                f" --model {model or 'claude-opus-5-5'} --effort {effort}")
-        if provider_of(origin_pool) == "claude":
-            note += (" — same-family review: the work app admitted no GPT-6.2 Sol review now;"
-                     " record it as the documented exception.")
-        return note
-    return "none reserved: do not integrate; report that the reviewer is missing."
+def reviewer_note(review, *, via_relay=False):
+    """Only a matching reservation authorizes the clerk to spend review quota."""
+    if not review:
+        return "none reserved: do not integrate; report that the reviewer is missing."
+    if (review.get("provider"), review.get("model"), review.get("effort")) != (
+            "codex", REVIEW_MODEL, "high"):
+        return "incompatible reservation: do not integrate; report the blocked review."
+    command = ("agent-run review --repo <clone> --base <rebased base> --slice-id <slice> --reviewer codex"
+               if via_relay else f"codex-review-loop --model {REVIEW_MODEL} --effort high")
+    return (f"`{command}` on the OpenAI subscription ({REVIEW_MODEL}, high) for every round."
+            " Same-family review is authorized. No fallback: if blocked, do not integrate.")
 
 
 def clock(started=None):

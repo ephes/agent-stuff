@@ -1,6 +1,6 @@
 ---
 name: cross-agent-review-cycle
-description: Use before committing an implementation slice when a configurable different-family reviewer should inspect the slice, or when coordinating fix/re-review cycles with Claude, Codex, or Pi that run only until returns diminish (no park, no owner question about rounds). Claude and Pi reviews use their supervised review harnesses.
+description: Use before committing an implementation slice when an independent reviewer should inspect the slice, or when coordinating fix/re-review cycles with Claude, Codex, or Pi that run only until returns diminish (no park, no owner question about rounds). Claude and Pi reviews use their supervised review harnesses.
 ---
 
 # Cross-Agent Review Cycle
@@ -15,18 +15,12 @@ behind these rules are in agent-stuff
 
 ## Reviewer selection
 
-- Default to a different model family. An explicit user or brief choice
-  overrides the default without asking again; record a same-family review as
-  such. Never substitute a reviewer silently: if the requested reviewer or
-  model is unavailable, report the blocker (alternatives: **Review Until
-  Diminishing Returns**, blocked gate).
-- `REVIEWER_AGENT` (`auto`, `claude`, `codex`, `pi`; the legacy `claude-plan`
-  and `claude-no-tools` are aliases for `claude`) and `REVIEWER_MODEL` override
-  the defaults. With `auto` or unset:
-  - Claude-family implementer: `codex-review-loop`, `gpt-6.2-sol` at `high`.
-  - Codex/GPT-family implementer, Pi included: `claude-review-loop` with
-    `REVIEWER_MODEL="${REVIEWER_MODEL:-claude-opus-5-5}"` at `medium` (the
-    harness default for that model).
+- Use an independent fresh-context review on the OpenAI subscription through
+  `codex-review-loop`, `gpt-6.3-astra` at high effort, for every implementation
+  family and every round. The owner authorized same-family review on 2026-12-20.
+- `REVIEWER_AGENT` (unset or `auto` means `codex`) and `REVIEWER_MODEL` must
+  reflect the owner's choice. Claude reviews require an explicit owner request.
+  Unavailability, quota and pacing never authorize a model or provider switch.
 - Claude-family reviews run only through `claude-review-loop`: no direct plan
   mode, tool-disabled mode, tmux wrapper or Bash allowlist, because the harness
   owns isolation, exact context, structured output, supervision and fail-closed
@@ -41,7 +35,7 @@ behind these rules are in agent-stuff
   runs Daybreak on `gpt-6-sol` with `-c daybreak=true`) only for a security review of
   security-critical code that the user or coordinator explicitly requested.
   Never a default, never for an ordinary slice, and never a fallback when
-  `gpt-6.2-sol` is unavailable or a normal review hits the cyber filter
+  `gpt-6.3-astra` is unavailable or a normal review hits the cyber filter
   (`failure_kind` `cyber_policy`): that review is blocked and reported.
 - No `--max-budget-usd`, `--dangerously-skip-permissions` or similar budget or
   permission-bypass flags on review commands; subscription use is not a per-run
@@ -53,12 +47,10 @@ with its own OS sandbox, the Codex sandbox refuses a nested one
 from there revokes the owner's Claude login. A Codex worker started by
 `agent-run` commits and then runs the review relay:
 `~/projects/agent-stuff/tools/agent-run/bin/agent-run review --repo <clone>
---base <start commit> --slice-id <id> [--baseline-ref <previous
-baseline_commit>]`. It runs `claude-review-loop` (Opus 5.5, high) outside the
-sandbox on a runner-owned snapshot of the commits, prints the output and exits
-with its status; `--reviewer codex` (`codex-review-loop`) is the documented
-same-family exception when the Claude reviewer cannot run. The runner fixes
-model, effort and run directory, and only committed work is reviewed; every
+--base <start commit> --slice-id <id> --reviewer codex [--baseline-ref <previous
+baseline_commit>]`. It runs the default review outside the sandbox on a
+runner-owned snapshot of the commits and returns the verdict and exit status.
+The runner fixes model, effort and run directory, and only committed work is reviewed; every
 other rule here applies unchanged. A Codex session without that runner has no
 reviewer in the sandbox: its coordinator or clerk reviews outside it.
 
@@ -70,23 +62,18 @@ first review verdict) and stay cheap where the work is mechanical.
 | Role | Default | Step up when |
 |------|---------|--------------|
 | Orchestrator / plan | the session's own model | the design is open and a wrong shape costs a rewrite |
-| Implementer | `gpt-6.2-sol` at `medium`, `sonnet` or `opus` | two consecutive rounds produced no working repair and the failure is reasoning, not missing context (raise effort first: **Effort escalation**) |
-| Reviewer, first round | `claude-opus-5-5` (Claude) / `gpt-6.2-sol` (Codex, Pi) | never; this is already the primary reviewer |
-| Reviewer, delta rounds | one tier below the primary is allowed | the round verifies a Critical repair, or the cheaper tier's findings cannot be adjudicated |
-| Escalation model | `claude-fable-5-2` at `high`, only on a **Hard-case escalation** trigger | never; last step |
-| Hard-problem implementer (Codex) | `gpt-6.3-astra` at `high`, for design or architecture, difficult implementations, a component that keeps producing new Criticals after the effort step, or a defect whose cause a real attempt did not find | never; next is **Hard-case escalation** |
+| Implementer | `gpt-6.3-astra` at high | simplify the design if repairs fail |
+| Reviewer, all rounds | `gpt-6.3-astra` at high | keep the same reviewer for the repair |
 
 - `REVIEWER_MODEL` is read by this skill. `ORCHESTRATOR_MODEL`,
   `IMPLEMENTER_MODEL`, `REVIEWER_MODEL_DELTA`, `ESCALATION_MODEL` and
   `ESCALATION_CONFIG_DIR` are conventions the driver applies when it builds
   commands; a campaign brief may set them.
-- Top tiers (Claude Fable, Astra) are opt-in per run, chosen
-  deliberately and recorded, never a resting default. Astra for a Codex
-  implementer uses `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
+- A Codex implementer uses `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
   or requests `--model gpt-6.3-astra --effort high` on `work run create`. The
   runner uses the work app's admitted values. Verify `codex model=gpt-6.3-astra
   effort=high` in the start log. The brief headers `codex-model: gpt-6.3-astra`
-  and `codex-effort: high` supply settings omitted by the app. Astra never reviews.
+  and `codex-effort: high` supply settings omitted by the app.
 - OpenAI model floor (owner 2026-11-18): no OpenAI model older than GPT-6.2 in
   any role. The harnesses refuse such ids before anything runs;
   `tools/model-floor` reports any left in active configuration. The one
@@ -94,14 +81,6 @@ first review verdict) and stay cheap where the work is mechanical.
   `gpt-6-sol` with `-c daybreak=true`, only under a Daybreak
   `--cyber-access-program`; owner brief 2026-12-15), because no model from
   6.2 up serves Daybreak.
-- Effort is a separate axis that follows the model generation, not the price:
-  `gpt-6.2-sol` reviews at `high` (`medium` only on request) and implements at
-  `medium`; Opus 5.5 reviews at `medium`, `high` only on request. Do not raise
-  effort because a model is expensive, and a request for a stronger model does
-  not change effort as well.
-- A cheaper delta re-review is safe only on a scoped round (`--baseline-ref`
-  for Claude/Pi/Codex harnesses, an explicit delta prompt otherwise); keep the
-  primary reviewer for an unscoped whole-slice round.
 - Record the model each role actually used from the invocation; a reviewer's
   self-reported identity is not evidence.
 
@@ -120,10 +99,7 @@ another round" rule.
 **Valid review.** One that completed with a parseable verdict from the selected
 reviewer. Harness, tooling and lifecycle failures (exit `2`) reviewed nothing:
 they are neither clean nor findings. Retry in a fresh run directory. If the
-reviewer stays unavailable, use the alternative the brief or
-`multi-agent-coordination` (**Quota pacing**, rule 5: Opus 5.5 high when Codex
-ends `failure_kind` `quota`) names; with none, report the gate as blocked and
-resume when the reviewer is back. A blocked gate pauses on tooling; it is never
+reviewer stays unavailable, report the gate as blocked and resume when the reviewer is back. A blocked gate pauses on tooling; it is never
 a reason to park the slice or to ask the owner.
 
 **Provider and stall failures: retry after 5, 15 and 45 minutes** (scout G
@@ -139,10 +115,8 @@ the end of your run: the `Clock:` line of the brief plus your time limit
 `sleep 300`, or, where your harness refuses a foreground sleep (Claude Code
 does), a background `sleep 300` that notifies you or the `Monitor` tool with an
 until-loop; never a polling loop. A quota failure
-(`failure_kind` `quota`, the quota guard) does not wait; it takes its
-alternative at once. After the third failed retry, or when the clock leaves
-no room, the documented fallback above applies (the brief's alternative, else
-a blocked gate). Every other exit `2` (an invalid invocation, an oversized
+(`failure_kind` `quota`, the quota guard) blocks the gate immediately. Report the blocker
+after the last retry or when the clock leaves no room. Every other exit `2` (an invalid invocation, an oversized
 bundle, a crash) is fixed by its cause and retried once, without waiting.
 
 **Clean.** A round is clean when no Critical or Warning of the whole gate is
@@ -245,7 +219,7 @@ findings are resolved.
 
 **B-class pre-action check** (`multi-agent-coordination`, **Decision
 classes**): before a new deploy path, migration, shared-service change or
-retirement, the same harnesses give a different-family reviewer with fresh
+retirement, the same harnesses give an independent reviewer with fresh
 context the plan, the evidence and the recovery path as context files and ask
 "why could this be wrong even if implemented correctly?". The loop applies
 with one difference: the bar does not rise after round 3. A behaviour finding
@@ -283,12 +257,14 @@ expensive.
   changed design. None of this is an owner ask or a park.
 - De-escalate at the slice boundary.
 - Reviewer effort does not escalate: `codex-review-loop` already runs
-  `gpt-6.2-sol` at `high`, the highest level its session-record check proves;
+  `gpt-6.3-astra` at `high`, the highest level its session-record check proves;
   `claude-review-loop` and `pi-review-loop` stay at their defaults or the
   campaign's value. For a Critical repair the lever is keeping the primary
   reviewer on the delta round.
 
 ### Hard-case escalation
+
+Claude escalation requires explicit owner authorization.
 
 A third role beside implementer and reviewer for tricky cases, not a second
 reviewer and not a way to end a loop. Call it only on one of these triggers:
@@ -489,8 +465,8 @@ a network failure, a completed listing without the model is model availability;
 only an actual authentication failure warrants a login repair. A failed
 invocation is not a review result.
 
-**Codex**: `codex-review-loop` (Claude implementers' default). It pins
-`gpt-6.2-sol`, proves the model from Codex's session record, confines the
+**Codex**: `codex-review-loop` (default for all implementers). It pins
+`gpt-6.3-astra`, proves the model from Codex's session record, confines the
 reviewer to a sandboxed copy at the reviewed state, owns the lifecycle and
 returns the same result file and exit codes; Daybreak runs through it too. Only
 an explicitly chosen other Codex review model at GPT-6.2 or newer (never Astra)

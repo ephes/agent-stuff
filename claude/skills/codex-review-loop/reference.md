@@ -21,7 +21,7 @@ ledger, slot pool and receipts are the shared implementation described in
 - **The model is proven, not assumed.** `codex exec --json` does not say which
   model answered, so the harness reads Codex's session record
   (`$CODEX_HOME/sessions/.../rollout-*-<thread>.jsonl`, copied to
-  `session.jsonl`). Every turn must name `gpt-6.2-sol` (or, under a Daybreak
+  `session.jsonl`). Every turn must name `gpt-6.3-astra` (or, under a Daybreak
   `--cyber-access-program`, the Daybreak model `gpt-6-sol`, run with
   `-c daybreak=true`) at the requested effort and, when requested, under that
   `cyber_access_program`, with no model-reroute entry (`model_mismatch`). For

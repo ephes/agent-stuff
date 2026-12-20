@@ -28,7 +28,7 @@ class State:
         self.cancel = set()        # run names with cancel_requested
         self.dispatch = {"pool": "claude-katharina", "provider": "claude",
                          "model": "claude-opus-5-5", "effort": "high"}
-        self.review = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
+        self.review = {"pool": "codex", "provider": "codex", "model": "gpt-6.3-astra",
                        "effort": "high"}
         self.finish_bodies = []
         self.restarts = []         # run names restarted

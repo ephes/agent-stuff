@@ -628,6 +628,7 @@ class RunTests(Base):
         self.assertNotIn("--effort", argv_file.read_text().splitlines())
 
     def test_codex_model_floor(self):
+        self.assertEqual(("gpt-6.3-astra", "medium"), launch.codex_model({}, {}))
         with self.assertRaises(launch.LaunchRefused):
             launch.codex_model({"brief": "codex-model: other-model\n"}, {})
         for model in ("gpt-6.2-astra", "gpt-6.3-astra"):
@@ -1982,7 +1983,7 @@ class ClerkTests(Base):
         journal = store.read_journal(adir / "journal.jsonl")
         self.assertEqual(["intent", "intent_accepted", "integrated"], [j["type"] for j in journal])
         brief = (adir / "brief.md").read_text()
-        self.assertIn("codex-review-loop", brief)  # Claude work: GPT-6.2 Sol reviews
+        self.assertIn("codex-review-loop", brief)  # Claude work: Astra reviews
         self.assertIn(str(adir / "handoff.bundle"), brief)
 
     def test_clerk_without_push_is_failed_and_keeps_handoff(self):
@@ -2150,20 +2151,15 @@ class ClerkTests(Base):
                            AGENT_RUN_DIR=str(adir), AGENT_RUN_ATTEMPT=adir.name)
         self.assertEqual(1, r.returncode)
 
-    def test_review_note_by_family(self):
-        self.assertIn("claude-review-loop", launch.reviewer_note(
-            {"provider": "claude", "model": "claude-opus-5-5"}, "codex"))
-        self.assertNotIn("exception", launch.reviewer_note(
-            {"provider": "claude", "model": "claude-opus-5-5"}, "codex"))
-        self.assertIn("exception", launch.reviewer_note(
-            {"provider": "claude", "model": "claude-opus-5-5"}, "claude-katharina"))
-        note = launch.reviewer_note({"provider": "codex", "model": "gpt-6.2-sol"}, "claude")
-        self.assertIn("codex-review-loop", note)
-        # A refusing quota guard sends the clerk to the documented Opus exception, not to a stop.
-        self.assertIn("claude-review-loop --model claude-opus-5-5 --effort high", note)
-        self.assertIn("`failure_kind` `quota`", note)
-        self.assertNotIn("no fallback", note)
-        self.assertIn("do not integrate", launch.reviewer_note(None, "claude"))
+    def test_review_note_requires_the_reserved_astra_review(self):
+        review = {"provider": "codex", "model": "gpt-6.3-astra", "effort": "high"}
+        self.assertIn("codex-review-loop --model gpt-6.3-astra --effort high", launch.reviewer_note(review))
+        for via_relay in (True, False):
+            for bad in (None, dict(review, provider="claude", model="claude-opus-5-5"),
+                        dict(review, model="gpt-6.2-sol"), dict(review, effort="medium")):
+                note = launch.reviewer_note(bad, via_relay=via_relay)
+                self.assertIn("do not integrate", note)
+                self.assertNotIn("--reviewer", note)
 
     def test_clerk_closing_overrides_worktree_and_review_rules(self):
         run = {"name": "merge-impl-r1-demo", "parent": "impl-r1-demo", "repo": "ephes/demo"}
@@ -2190,17 +2186,19 @@ class ClerkTests(Base):
         for old in ("clean review round", "last round is clean", "clean last round", "last clean round"):
             self.assertNotIn(old, brief)
 
-    def test_codex_clerk_reviews_each_bundle_with_its_reserved_family_through_the_relay(self):
+    def test_codex_clerk_reviews_both_families_with_astra_through_the_relay(self):
         run = {"name": "merge-demo", "kind": "clerk", "parent": "demo", "repo": "ephes/demo"}
-        for origin, reviewer in (("codex", "claude"), ("claude", "codex")):
+        for origin in ("codex", "claude"):
             with self.subTest(origin=origin):
                 brief = launch.compose_brief(
                     run, "codex", Path("/ws"), Path("/logs"),
                     clerk={"bundle": "/b/demo.bundle", "prior": [], "meta": {"origin_pool": origin},
-                           "review": {"provider": reviewer}})
+                           "review": {"provider": "codex", "model": "gpt-6.3-astra", "effort": "high"}})
                 closing = brief.split("## Closing (runner)")[-1]
                 self.assertIn("git clone git@github.com:ephes/demo.git", closing)
-                self.assertIn(f"--reviewer {reviewer}", closing)
+                self.assertIn("--reviewer codex", closing)
+                self.assertNotIn("--reviewer claude", closing)
+                self.assertIn("gpt-6.3-astra", closing)
                 self.assertIn("agent-run review --repo", closing)
                 self.assertIn("agent-run intent", closing)
 
