@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Skip empty and explicitly interrupted final answers. Keep the report and
+- Skip empty and explicitly interrupted final answers. A leading
+  `INCOMPLETE:` also stops filing when the final round asks for more data. Keep the report and
   daily baseline for the catch-up and send a fixed warning in the digest.
 
 - `run --no-findings-push` leaves an ordinary successful digest to the

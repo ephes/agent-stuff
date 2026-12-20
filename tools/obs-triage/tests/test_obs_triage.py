@@ -149,6 +149,22 @@ class RunTests(unittest.TestCase):
         self.assertEqual(stubs.delivered()["status"], "ok")
         self.assertEqual((self.root / "rounds").read_text().strip(), "2")
 
+    def test_completed_day_can_report_an_interrupted_weekly_review(self) -> None:
+        answer = {"findings": [finding("one")], "known": [], "note": "The weekly review was interrupted."}
+        stubs = Stubs(self.root, answer=answer)
+        self.assertEqual(self.run_with(stubs), 0)
+        self.assertEqual(stubs.delivered()["status"], "ok")
+        self.assertTrue((self.root / "upserts.log").exists())
+
+    def test_explicit_stop_precedes_unanswered_final_queries(self) -> None:
+        answer = {"findings": [finding("one")], "known": [], "note": "INCOMPLETE: blocked", "queries": [{"id": 1}]}
+        stubs = Stubs(self.root, answer=answer)
+        with mock.patch.object(ot, "MAX_ROUNDS", 1):
+            self.assertEqual(self.run_with(stubs), 0)
+        self.assertEqual(stubs.delivered()["status"], "skipped")
+        self.assertFalse((self.root / "upserts.log").exists())
+        self.assertFalse((self.root / "state/launchd-daily.json").exists())
+
     def test_stopped_review_skips_even_with_partial_findings(self) -> None:
         for field, text in (("notes", "Review stopped after round 2: the round-3 response was blocked"),
                             ("note", "Do not read the empty result as a clean day"),

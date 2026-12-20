@@ -1180,21 +1180,20 @@ def day_attempts(runs: Path, today: str) -> list[dict[str, Any]]:
     return reports
 
 
-# Match the review's own status, not incidents like a stopped service or a blocked request.
-_UNFINISHED = re.compile(
-    r"(?im)^\s*(?:incomplete|abgebrochen|unvollständig)\b"
-    r"|\b(?:review|triage|investigation|untersuchung|prüfung)\s+"
-    r"(?:(?:was|is|has been|wurde|ist)\s+)?"
-    r"(?:stopped|aborted|interrupted|incomplete|not completed|abgebrochen|unvollständig|nicht abgeschlossen)\b"
-    r"|\b(?:could not|couldn't|unable to) (?:finish|complete) (?:the )?(?:review|triage|investigation)\b"
-    r"|\b(?:round[- ]\d+ response was blocked|do not read the empty result as a clean day)\b"
+# The current brief requests INCOMPLETE:. Keep the older status prefixes, including
+# the blocked December 8 response. Incident descriptions elsewhere are observations.
+_ABORT_PREFIXES = (
+    "incomplete:",
+    "review stopped after round ",
+    "do not read the empty result as a clean day",
+    "die untersuchung wurde abgebrochen",
 )
 
 
 def check_final_answer(answer: dict[str, Any]) -> None:
-    if any(_UNFINISHED.search(str(answer.get(key, ""))) for key in ("note", "notes")):
+    if any(str(answer.get(key, "")).lstrip().casefold().startswith(_ABORT_PREFIXES) for key in ("note", "notes")):
         raise Skipped(_ABORTED)
-    if not answer["findings"] and not answer["known"]:
+    if not answer.get("incomplete") and not answer["findings"] and not answer["known"]:
         raise Skipped(_EMPTY)
 
 
@@ -1258,8 +1257,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             launchd, sample = launchd_window(launchd_jobs(), baseline_path, now)
             answer = investigate(prompt(pack, known_items(items, now), launchd, compact), report, compact)
             report["answer"] = answer
-            if not answer.get("incomplete"):  # unanswered final queries keep the existing failure path
-                check_final_answer(answer)
+            check_final_answer(answer)
+            if not answer.get("incomplete"):
                 completed_sample = sample
         except Skipped as reason:
             if isinstance(reason, Refused) and not args.dry_run:

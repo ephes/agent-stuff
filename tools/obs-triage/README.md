@@ -97,8 +97,10 @@ manual `run` without the option always runs.
    and a round is never started with less than a minute left (the day is
    then `skipped`). A last round that still asks for queries is filed but
    reported as `failed` ("Untersuchung nicht abgeschlossen").
-   A final answer with neither findings nor known matches, or a statement in
-   `note` or `notes` that the review stopped, is `skipped`. The digest gives a
+   An explicit `INCOMPLETE:` prefix in `note` or `notes` takes precedence even
+   with outstanding queries. This and a final answer with neither findings nor
+   known matches are `skipped`. Only status prefixes are checked so that a report
+   about another interrupted job can still be filed. The digest gives a
    fixed reason. The local report retains the answer, no partial items are
    filed and the daily counter baseline stays available for `--unless-done`.
    The answer is the result event's `structured_output` and must have the
