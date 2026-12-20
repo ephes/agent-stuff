@@ -381,7 +381,10 @@ head/base, the implementer's pool and the reserved reviewer (Codex, GPT-6.3 Astr
 origins). Missing or incompatible reservations block integration.
 
 For a coordinated rollout, have the authorized coordinator pause dispatch
-(`dispatch_paused`) and drain active clerks first. The scheduler runs every minute.
+(`dispatch_paused`) and drain active clerks and implementations using the relay
+before autosync. The scheduler runs every minute. If an updated client refuses a
+still-running relay (exit 2), preserve the commits and resume the review in a
+new attempt with the updated runner. No review took place on that refusal.
 Wait for repos-autosync to update the runner and harness on all eligible hosts and verify
 the installed revisions. A running relay keeps its launch arguments until the next start.
 An old relay can still use Sol despite an Astra reservation. A new runner refuses a Sol

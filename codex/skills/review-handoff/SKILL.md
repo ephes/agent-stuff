@@ -51,7 +51,10 @@ owns adjudication, repairs, further rounds and commit authorization.
 - **Reviewer.** Default to `codex-review-loop` on the OpenAI subscription
   with `gpt-6.3-astra` at high effort for every implementer.
   Only Codex workers under agent-run use the relay with `--reviewer codex`.
-  Other drivers, including Claude workers, use the standalone harness. Carry explicit owner choices unchanged.
+  Without a relay, a sandboxed Codex session leaves review to its
+  coordinator or clerk outside the sandbox. Only drivers outside the
+  Codex sandbox use the standalone harness.
+  Carry explicit owner choices unchanged.
   Claude requires an explicit owner request. Pi reviews use only
   `openai-codex/gpt-6.2-sol` through `pi-review-loop`. If the required reviewer,
   model or login is unavailable, report the blocked gate without substitution.
