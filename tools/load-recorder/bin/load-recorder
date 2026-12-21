@@ -1,0 +1,34 @@
+#!/bin/sh
+# Write a process snapshot when the 1-minute load is above the threshold
+# (argument, default 64). See ../README.md.
+set -eu
+export LC_ALL=C
+umask 077
+
+threshold="${1:-64}"
+dir="$HOME/.local/state/load-recorder"
+
+load="$(sysctl -n vm.loadavg)" # { 1.68 1.32 1.16 }
+echo "$load" | awk -v max="$threshold" '{ exit !($2 > max + 0) }' || exit 0
+
+mkdir -p "$dir"
+# At most one snapshot in 10 minutes.
+[ -z "$(find "$dir" -name 'load-*.txt' -mmin -10)" ] || exit 0
+
+# Renamed when complete: after a failed ps the next run tries again.
+# ucomm is the kernel's program name; comm and args can show argument text.
+{
+    echo "time: $(date '+%Y-%m-%d %H:%M:%S %z')"
+    echo "load: $load (threshold $threshold)"
+    echo "swap: $(sysctl -n vm.swapusage)"
+    echo
+    ps -axr -o pid,ppid,stat,%cpu,rss,etime,time,ucomm
+} >"$dir/partial"
+mv "$dir/partial" "$dir/load-$(date -u +%Y%m%dT%H%M%SZ).txt"
+
+# The names sort by time: drop the oldest beyond 50.
+set -- "$dir"/load-*.txt
+while [ $# -gt 50 ]; do
+    rm -f "$1"
+    shift
+done

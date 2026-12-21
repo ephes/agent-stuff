@@ -5,6 +5,9 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `load-recorder` writes a process snapshot when the 1-minute load of a Mac is above 64,
+  at most one in 10 minutes, and keeps the 50 newest. A LaunchAgent in the dotfiles runs it on atlas.
+
 - Journal v6 reviews a Berlin day across the Work App and both Git hosts
   with `day_review.py --date YYYY-MM-DD`. The note helper supports positioned
   additions and exact single-bullet corrections with the existing sync checks.

@@ -72,6 +72,9 @@ jobs:
           - name: agent-auth
             dir: tools/agent-auth
             args: discover -s tests -t .
+          - name: load-recorder
+            dir: tools/load-recorder
+            args: discover -s tests -t .
           - name: journal
             dir: claude/skills/journal
             args: discover -s tests
