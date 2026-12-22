@@ -316,7 +316,9 @@ says `workapp`, `OBS_TRIAGE_COORD_SOURCE` overrides it, missing = file) `weekly`
 `~/.local/state/obs-triage/obs-weekly-<date>.md` (rules reference:
 `~/projects/agent-stuff/coordination/rules/common.md`), creates the run `obs-weekly-<date>`
 (`work run create … --kind weekly --item obs-weekly --account claude --campaign obs-weekly`, the
-owner's main account) and starts it with `agent-run obs-weekly-<date>` (6-hour limit). Its report
+owner's main account) and starts it with `agent-run obs-weekly-<date>` (6-hour limit). When the
+start is blocked (exit 75: usage limit, pause, host load) it tries again every 15 minutes for six
+hours, because nothing else starts a queued weekly run; then it gives up with a log line. Its report
 is in the work app (`work run show obs-weekly-<date>`); the coordinator acknowledges it like any run.
 The item `obs-weekly` must exist (`OBS_TRIAGE_WEEKLY_ITEM` names another).
 

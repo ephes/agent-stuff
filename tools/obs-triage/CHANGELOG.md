@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `weekly` tries a blocked start (`agent-run` exit 75: usage limit, pause, host load) again every
+  15 minutes for six hours. It used to log the refusal and leave the run queued, and no scheduler
+  picks up a weekly run, so that week's review was missing.
+
 - A closed item stays among the known items while its symptom is still reported: besides the
   open and recently changed items, the review gets every item that a live run of the last 21 days
   matched. Items closed in late November had dropped out in mid-December, and three findings

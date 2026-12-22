@@ -1461,6 +1461,9 @@ def cmd_login_check(args: argparse.Namespace) -> int:
 
 
 RULES_FILE = "~/projects/agent-stuff/coordination/rules/common.md"
+AGENT_RUN_BLOCKED = 75  # agent-run: the start was refused for now (limit, pause, host load); nothing ran
+WEEKLY_RETRY = 15 * 60
+WEEKLY_RETRY_FOR = 6 * 3600  # outlasts a 5-hour usage window
 
 
 def cmd_weekly_workapp(args: argparse.Namespace, today: str) -> int:
@@ -1484,8 +1487,18 @@ def cmd_weekly_workapp(args: argparse.Namespace, today: str) -> int:
         return 1
     agent_run = env("OBS_TRIAGE_AGENT_RUN", str(Path.home() / "projects/agent-stuff/tools/agent-run/bin/agent-run"))
     log(f"weekly review {today} starts as run {name} (agent-run, pool claude)")
-    done = subprocess.run([agent_run, name], check=False, timeout=6 * 3600)
-    log(f"weekly review {today} ended with exit {done.returncode}")
+    give_up = time.monotonic() + WEEKLY_RETRY_FOR
+    while True:
+        done = subprocess.run([agent_run, name], check=False, timeout=6 * 3600)
+        # Nothing else starts a queued weekly run (agent-run's scheduler takes clerk and implement runs only).
+        if done.returncode != AGENT_RUN_BLOCKED or time.monotonic() + WEEKLY_RETRY > give_up:
+            break
+        log(f"weekly review {today}: start blocked (exit {done.returncode}), next try in {WEEKLY_RETRY // 60} minutes")
+        time.sleep(WEEKLY_RETRY)
+    if done.returncode == AGENT_RUN_BLOCKED:
+        log(f"weekly review {today}: start still blocked, given up; `agent-run {name}` starts it by hand")
+    else:
+        log(f"weekly review {today} ended with exit {done.returncode}")
     return 0 if done.returncode == 0 else 1
 
 

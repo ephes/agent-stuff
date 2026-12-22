@@ -1136,6 +1136,32 @@ class UnitTests(unittest.TestCase):
                 self.assertEqual(ot.main(["weekly"]), 0)
             self.assertEqual(len((root / "calls").read_text().splitlines()), 4)
 
+    def test_a_blocked_weekly_start_is_tried_again(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script(root / "work", f'echo "work $*" >> {root}/calls\n')
+            environ = {"OBS_TRIAGE_COORD_SOURCE": "workapp", "OBS_TRIAGE_WORK_BIN": str(root / "work"),
+                       "OBS_TRIAGE_AGENT_RUN": str(root / "agent-run"), "OBS_TRIAGE_STATE": str(root / "state")}
+
+            def weekly(starts: str, takes: float = 0) -> tuple[int, int, int]:
+                (root / "calls").unlink(missing_ok=True)
+                clock = [0.0]
+                script(root / "agent-run", f'echo "agent-run $*" >> {root}/calls\n'
+                       f'n=$(grep -c ^agent-run {root}/calls)\n{starts}\n')
+                with mock.patch.dict(os.environ, environ), \
+                        mock.patch.object(ot, "time", mock.Mock(
+                            wraps=ot.time, monotonic=lambda: clock[0],
+                            sleep=lambda s: clock.__setitem__(0, clock[0] + s + takes))):
+                    code = ot.main(["weekly"])
+                calls = (root / "calls").read_text().splitlines()
+                return code, sum(c.startswith("work run create") for c in calls), \
+                    sum(c == f"agent-run obs-weekly-{TODAY}" for c in calls)
+
+            self.assertEqual(weekly("[ $n -lt 3 ] && exit 75; exit 0"), (0, 1, 3))
+            self.assertEqual(weekly("exit 75"), (1, 1, 1 + 6 * 4))  # every 15 minutes for six hours
+            self.assertEqual(weekly("exit 75", takes=60), (1, 1, 1 + 22))  # no try begins after the six hours
+            self.assertEqual(weekly("exit 1"), (1, 1, 1))  # a run that started and failed is not repeated
+
 
 
 
