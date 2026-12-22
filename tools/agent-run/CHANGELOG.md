@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- An orderly shutdown or a logout no longer loses runs. SIGTERM/SIGHUP to the runner ends the attempt
+  `failed` instead of `cancelled` and marks it in `rebooted.json`; `after-boot` restarts it once after
+  the next login, whether or not the report was delivered before the host went down. `cancelled` now
+  always means a cancel in the work app (or Ctrl-C) and is never restarted, also when the request came
+  shortly before the shutdown. `after-boot` leaves acknowledged and released runs alone, starts a run
+  whose restart answer was lost, and keeps its outcomes when the work app goes away in between. A
+  runner ended by hand in a login session that goes on stays with the coordinator. Runners started
+  before this version still end as `cancelled`.
+
 - Default the relay to Codex on GPT-6.3 Astra at high effort. Clerks require that reservation
   for either bundle origin. Updated clients refuse an older relay before submitting a Codex review.
   Claude reviews require an explicit owner request. Codex launches

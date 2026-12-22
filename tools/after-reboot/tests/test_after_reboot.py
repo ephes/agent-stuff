@@ -42,6 +42,7 @@ class FakeHost:
     def __init__(self, now=BOOT + 300, login=BOOT + 60):
         self.t = now
         self.login = login
+        self.console = login
         self.jobs_ = {ar.SSH_ADD: {"pid": None, "last_exit": 1},
                       RELAY: {"pid": None, "last_exit": 1},
                       ar.PACSERVER: {"pid": 900, "last_exit": None},
@@ -61,6 +62,9 @@ class FakeHost:
 
     def boot_time(self):
         return BOOT
+
+    def console_login(self):
+        return self.console
 
     def processes(self):
         return self.procs
@@ -226,6 +230,102 @@ class AfterRebootTests(unittest.TestCase):
         text = (self.tmp / "latest.txt").read_text()
         self.assertIn("[Hinweis] agent-run: refused w1 – w1: HTTP 409: handoff merged", text)
         self.assertIn("refused w1", self.notifications(host)[0][-1])
+
+    def after_boots(self, host):
+        return sum("after-boot" in cmd for cmd in host.cmds)
+
+    def test_a_login_after_a_logout_names_the_runs_it_restarted(self):
+        host = FakeHost()
+        host.coords = [coordination("example", "claude", "session-1")]
+        ar.main([], host)
+        self.assertEqual((1, 1), (self.after_boots(host), len(self.notes(host))))
+        host.t += 7200
+        ar.main([], host)  # the same session: nothing to do
+        self.assertEqual(1, self.after_boots(host))
+        host.console = host.t - 30
+        host.agent_run_out = (0, json.dumps({"runs": [{"run": "a", "attempt": "x", "outcome": "restarted", "detail": ""}]}), "")
+        self.assertEqual(0, ar.main([], host))
+        text = (self.tmp / "latest.txt").read_text()
+        self.assertIn(f"Nach Abmeldung {HOST}", text)
+        self.assertIn("[ok] agent-run: restarted a", text)
+        self.assertNotIn("session-1", text)  # the coordinations belong to the boot
+        self.assertEqual(2, len(self.notes(host)))
+        ar.main([], host)
+        self.assertEqual((2, 2), (self.after_boots(host), len(self.notes(host))))
+
+    def test_a_login_after_a_logout_that_ended_no_run_keeps_the_checklist(self):
+        host = FakeHost()
+        ar.main([], host)
+        text = (self.tmp / "latest.txt").read_text()
+        host.t += 7200
+        host.console = host.t - 30
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual(2, self.after_boots(host))
+        self.assertIn("kein Lauf von der Abmeldung betroffen", self.stdout.getvalue())
+        self.assertEqual(text, (self.tmp / "latest.txt").read_text())
+        self.assertEqual(1, len(self.notes(host)))
+
+    def test_a_logout_during_the_boot_check_goes_on_with_the_whole_check(self):
+        host = FakeHost()
+        host.tunnel_after = 99
+        host.jobs_[ar.SSH_ADD]["last_exit"] = 0
+        ar.main(["--once"], host)
+        self.assertEqual(1, self.after_boots(host))
+        self.assertEqual("running", self.state()["boots"][str(int(BOOT))]["status"])
+        host.console = host.t + 60
+        host.t += 90
+        host.tunnel_after = 0
+        ar.main([], host)
+        self.assertEqual(2, self.after_boots(host))
+        self.assertIn(f"Nach Neustart {HOST}", (self.tmp / "latest.txt").read_text())
+
+    def test_a_boot_handled_by_an_older_version_is_not_checked_again(self):
+        host = FakeHost()
+        ar.main([], host)
+        state = self.state()  # no field of the new version is needed
+        state["boots"][str(int(BOOT))] = {k: state["boots"][str(int(BOOT))][k] for k in ("status", "first_run")}
+        (self.tmp / "state.json").write_text(json.dumps(state))
+        ar.main([], host)
+        self.assertEqual(1, self.after_boots(host))
+        host.console = host.t + 60
+        host.t += 90
+        ar.main([], host)
+        self.assertEqual(2, self.after_boots(host))
+
+    def test_a_run_restarted_in_an_earlier_pass_stays_in_the_checklist(self):
+        host = FakeHost()
+        run, answers = host.run, [
+            {"runs": [{"run": "a", "outcome": "restarted"}, {"run": "b", "outcome": "pending"}]},
+            {"runs": [{"run": "b", "outcome": "restarted"}]}]
+
+        def after_boot(cmd, timeout=600):
+            if "after-boot" in cmd:
+                host.jobs_[ar.AGENT_RUN] = None  # launchctl gives no answer from now on
+            return (0, json.dumps(answers.pop(0)), "") if "after-boot" in cmd else run(cmd, timeout)
+
+        host.run = after_boot
+        self.assertEqual(0, ar.main([], host))
+        self.assertIn("agent-run: restarted a, b", (self.tmp / "latest.txt").read_text())
+
+    def test_a_run_restarted_before_the_deadline_is_named_although_another_stays_pending(self):
+        host = FakeHost()
+        run, answers = host.run, [
+            (0, json.dumps({"runs": [{"run": "a", "outcome": "restarted"}, {"run": "b", "outcome": "pending"}]}), "")]
+
+        def after_boot(cmd, timeout=600):
+            if "after-boot" not in cmd:
+                return run(cmd, timeout)
+            return answers.pop(0) if answers else (ar.EX_NOAPP, "", "")
+
+        host.run = after_boot
+        self.assertEqual(1, ar.main([], host))
+        self.assertIn("restarted a", (self.tmp / "latest.txt").read_text())
+
+    def test_console_login_from_who(self):
+        now = ar.time.mktime((2027, 1, 2, 12, 0, 0, 0, 0, -1))
+        text = "me  console  Dec 31 08:15 \nme  ttys001  Jan  2 11:00 \nother  console  Jan  2 10:00 \n"
+        self.assertEqual(ar.time.mktime((2026, 12, 31, 8, 15, 0, 0, 0, -1)), ar.parse_who(text, "me", now))
+        self.assertIsNone(ar.parse_who("", "me", now))
 
     def test_runs_wait_for_the_ssh_keys(self):
         host = FakeHost()

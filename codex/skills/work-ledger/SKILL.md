@@ -346,7 +346,7 @@ work run create NAME --kind worker|scout|implement|clerk|weekly --item SLUG --br
 work run list [--state S] [--kind K] [--item SLUG] [--unacknowledged] [--active] [--since ISO] [--json]
 work run show NAME [--json]            # report, attempts, handoff, cleanup
 work run ack NAME --attempt UUID       # after handling a finished attempt (attempt-exact)
-work run restart|cancel NAME           # coordinator; nothing restarts by itself, except runs a host reboot killed (agent-run after-boot)
+work run restart|cancel NAME           # coordinator; nothing restarts by itself, except runs a shutdown, reboot or logout killed (agent-run after-boot; not cancelled or acknowledged ones)
 work run release NAME --reason "dropped <why>"
 work run resolve-intent NAME --note TEXT
 work flag list | set NAME VALUE --reason R [--expires-at ISO] | clear NAME

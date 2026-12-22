@@ -22,7 +22,7 @@ A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
 $A <name>                 # one attempt of a queued run (same as: $A run <name>)
 $A <name> --run-as vibe   # the same, the worker as the agent account (read-only Codex scouts)
 $A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
-$A after-boot             # after a reboot: restart and start the runs it killed (coordinator token)
+$A after-boot             # after a reboot or a new login: restart and start the runs it killed (coordinator token)
 $A schedule               # planner tick, only on the scheduler_host (every minute)
 $A plan-round scout250    # one implement run per repo of a finished scout run (--dry-run)
 $A resync                 # after a work-app restore, while dispatch is paused (work-ledger docs/runs-restore.md)
@@ -65,8 +65,13 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
    reported, the worker never runs.
 6. Heartbeat every 60 s with a progress text (`cpu=<group CPU seconds> log=<bytes> out=<bytes>`;
    the CPU time moves also for `claude -p`, which prints only at the end). A heartbeat answer
-   with `cancel_requested`, or SIGTERM/SIGINT/SIGHUP to the runner, stops the whole group (TERM,
-   KILL after 30 s) and the attempt ends `cancelled`. A failed heartbeat never stops the worker.
+   with `cancel_requested`, or Ctrl-C, stops the whole group (TERM, KILL after 30 s) and the attempt
+   ends `cancelled`. SIGTERM/SIGHUP to the runner stops the group too, but ends the attempt `failed`:
+   a shutdown or a logout ends every process this way, a cancel never does. The signal handler writes
+   `rebooted.json` for `after-boot` at once, because the kill may follow before the result is written.
+   Under `nohup` SIGHUP stays ignored.
+   A worker that fails up to 2 s (`AGENT_RUN_SIGNAL_LAG`) before the signal reaches the runner counts
+   as ended by it. A failed heartbeat never stops the worker.
 7. When the worker exits, the runner waits until the group is empty (children it left behind get
    5 min, then the group is stopped), writes `result.json` atomically and then calls `finish`.
    If the work app is away, `result.json` (and a bundle) stay as the spool for `deliver`.
@@ -457,13 +462,15 @@ still stops the pass.
   list prevents the runner from reading assigned runs, `deliver` repeats the lookup once immediately.
   Each lookup may itself restart once if the list changes. If both lookups fail, assigned runs
   wait for a later tick.
+  Before the `finish` of an attempt that a reboot or a signal ended, `deliver` and the runner ask the
+  work app whether a cancel was requested that no heartbeat saw; then the attempt ends `cancelled`.
 - `after-boot [--dry-run] [--json] [--env-file ~/.config/work/env]` (run by the after-reboot
   LaunchAgent, tools/after-reboot, right after the login): settles dead attempts as `deliver`
   does (without starting anything), then for every attempt marked `rebooted.json` and delivered
   it restarts the run with the coordinator token, the same call as `work run restart` (the work
   app keeps its rules: no active attempt, no final handoff), but only when the run is still
-  `unknown` or `failed` and that attempt is still its newest (a run the coordinator already
-  restarted, cancelled or acknowledged into another state is left alone), and starts it here
+  `unknown` or `failed` and that attempt is still its newest and neither acknowledged nor released
+  (what the coordinator already restarted, cancelled, acknowledged or released is left alone), and starts it here
   detached as the coordinator would (`agent-run <name>`; the work app may still block the start,
   e.g. `dispatch_paused` or host placement, and the normal ticks start it later; a run a local runner
   already holds is not started twice). Runs that ran or were started as `vibe` (`run_as`, the `requested_run_as` the runner
@@ -471,12 +478,19 @@ still stops the pass.
   owner. A run lock still busy after 30 s gives `queued` (restarted, not started here). Each marker is handled once; its outcome goes back into `rebooted.json`:
   `restarted` (and started here), `queued` (restarted, but its run lock stayed busy for 30 s; not
   retried, the after-reboot checklist names it for the coordinator), `refused`, `skipped`.
-  `restarting` is written between the restart and the start, so a cut-off call starts the run next
-  time without restarting it twice. An attempt from before this version that was cut off before its
+  `requested` is written before the restart and `restarting` between the restart and the start, so a
+  cut-off call or a lost answer starts the run next time without restarting it twice. When the work app
+  goes away in between, the outcomes so far are printed and the attempt in hand is `pending`. An attempt from before this version that was cut off before its
   start answer has no `requested_run_as`; its account is unknown and it is skipped. Attempts from before the boot that are not settled and delivered yet
   (the login's `deliver` holds them, the work app is away) are listed as `pending`, and the caller
   tries again.
-  This is the one exception to "nothing restarts by itself": only runs a reboot killed.
+  A marker of a signal (`signal`, `signal_at`) counts only when the signal came before the last boot
+  or before the current console login (`who`; `AGENT_RUN_LOGIN_TIME` overrides it) and ended the
+  worker. When the login session goes on for 15 minutes after the signal, somebody ended the runner by
+  hand: `deliver` closes the marker (`skipped`) and the coordinator decides. A runner ended by hand in
+  the last minutes before a shutdown or logout, or while nobody is logged in at the console, cannot be
+  told apart and is restarted; acknowledge the attempt to prevent that, or use `work run cancel`.
+  This is the one exception to "nothing restarts by itself": only runs a shutdown, reboot or logout killed.
 - `resync` (only in the restore window: the work app refuses it with 409 unless dispatch is paused,
   see work-ledger `docs/runs-restore.md`): for each local attempt of the last 14 days that the server had started, sends the run
   (the run record of the start answer; the server compares only kind and item of a run it still

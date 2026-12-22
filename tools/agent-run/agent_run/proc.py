@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import getpass
 import os
 import re
 import signal
@@ -50,6 +51,43 @@ def boot_time():
     except (OSError, ValueError, IndexError):
         pass
     return None
+
+
+def login_time():
+    """When the user's current session at the console began (epoch seconds, to the minute as ``who``
+    prints it), or None without one. ``AGENT_RUN_LOGIN_TIME`` (epoch seconds, empty: no session)
+    overrides it for tests."""
+    forced = os.environ.get("AGENT_RUN_LOGIN_TIME")
+    if forced is not None:
+        try:
+            return float(forced)
+        except ValueError:
+            return None
+    try:
+        out = subprocess.run(["who"], capture_output=True, text=True, timeout=10,
+                             env=dict(os.environ, LC_ALL="C")).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_who(out, getpass.getuser(), time.time())
+
+
+def parse_who(text, user, now):
+    """The newest console login of ``user`` in ``who`` output, which names no year."""
+    logins = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[:2] != [user, "console"]:
+            continue
+        year = time.localtime(now).tm_year
+        for y in (year, year - 1):  # a login of last December read in January
+            try:
+                at = time.mktime(time.strptime(f"{y} {' '.join(parts[2:5])}", "%Y %b %d %H:%M"))
+            except ValueError:
+                continue
+            if at <= now + 86400:
+                logins.append(at)
+                break
+    return max(logins, default=None)
 
 
 def alive(pid, started):

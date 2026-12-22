@@ -119,9 +119,12 @@ class Client:
         try:
             resp = self.opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
-            data = exc.read()
             if exc.code >= 500:
                 raise Unreachable(f"HTTP {exc.code}") from None
+            try:
+                data = exc.read()
+            except (OSError, http.client.HTTPException):
+                data = b""  # the status decides
             try:
                 parsed = json.loads(data or b"{}")
             except ValueError:
@@ -131,8 +134,11 @@ class Client:
             raise Unreachable(str(getattr(exc, "reason", exc))) from None
         if raw:
             return resp
-        with resp:
-            data = resp.read()
+        try:
+            with resp:
+                data = resp.read()
+        except (OSError, http.client.HTTPException) as exc:  # cut off or timed out within the body
+            raise Unreachable(f"response cut off ({exc})") from None
         try:
             return json.loads(data or b"{}")
         except ValueError:

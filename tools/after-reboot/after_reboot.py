@@ -4,13 +4,14 @@ Run by the LaunchAgent ``de.wersdoerfer.after-reboot`` (chezmoi; RunAtLoad, so i
 GUI login, and every 10 minutes after that, which returns at once once the boot is handled). For
 each boot it works once, for up to ``AR_DEADLINE_MIN`` minutes, every ``AR_INTERVAL_S`` seconds
 until every check passes (network, ssh-agent keys from the keychain, the SOCKS tunnel, the
-PAC server, the relay sync job, agent-run's killed runs, and the coordination register):
+PAC server, the relay sync job, agent-run's killed runs, and the coordination register). A later
+login in the same boot (after a logout) checks only the network, the keys and the killed runs:
 
 - ``ssh-add-keychain`` failed or loaded fewer keys than this host had before: kickstart it again
   (up to 5 times, 30 s apart);
 - the relay sync job (``AR_RELAY_SYNC``) failed: kickstart it once the tunnel on 127.0.0.1:21443 is
   up (up to 2 times);
-- runs this reboot killed: ``agent-run after-boot`` (restart with the coordinator token as
+- runs the shutdown, reboot or logout killed: ``agent-run after-boot`` (restart with the coordinator token as
   ``work run restart`` does, then start them here);
 - local coordination leads: send ``coordinator-start <topic>`` to eligible existing Happy
   sessions and report the remaining manual steps;
@@ -158,6 +159,25 @@ def parse_lstart(text):
         return None
 
 
+def parse_who(text, user, now):
+    """The newest console login of ``user`` in ``who`` output, which names no year (as agent-run's proc.py)."""
+    logins = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[:2] != [user, "console"]:
+            continue
+        year = time.localtime(now).tm_year
+        for y in (year, year - 1):  # a login of last December read in January
+            try:
+                at = time.mktime(time.strptime(f"{y} {' '.join(parts[2:5])}", "%Y %b %d %H:%M"))
+            except ValueError:
+                continue
+            if at <= now + 86400:
+                logins.append(at)
+                break
+    return max(logins, default=None)
+
+
 class HappyConnection(http.client.HTTPConnection):
     """Happy's standalone API serves HTTP over the current user's Unix socket."""
 
@@ -180,6 +200,10 @@ class Host:
             return float(out.split("sec = ", 1)[1].split(",", 1)[0])
         except (IndexError, ValueError):
             return None
+
+    def console_login(self):
+        """Start of this user's console session (epoch, to the minute), or None (``who``)."""
+        return parse_who(_run(["who"], 10)[1], getpass.getuser(), self.now())
 
     def processes(self):
         """(pid, user, start, command) of every process."""
@@ -410,12 +434,20 @@ def browser_hint(host, pac_job, p):
 def check_agent_run(host, mem, dry, ready, p, deadline):
     """``ready``: network and ssh keys are there (a restarted clerk fetches and pushes at once).
     ``agent-run after-boot`` starts only with a minute left before ``deadline`` and gets the rest."""
-    if host.job(AGENT_RUN) is None:
-        return p.add("runs", "skip", "agent-run nicht eingerichtet")
     if mem.get("runs_done"):
         return p.add(*mem["runs_done"])
-    left = mem.get("runs_left") or []
-    hints = (" – " + "; ".join(left)) if left else ""
+    if not mem.get("runs_seen") and host.job(AGENT_RUN) is None:
+        return p.add("runs", "skip", "agent-run nicht eingerichtet")
+    # agent-run reports each outcome only once, so they are kept across passes ("pending" comes again).
+    seen, left = mem.setdefault("runs_seen", []), mem.setdefault("runs_left", [])
+
+    def outcomes(rows=()):
+        names = {}
+        for outcome, run in seen + [[row.get("outcome"), row.get("run")] for row in rows]:
+            names.setdefault(outcome, []).append(run)
+        return "; ".join(f"{outcome} {', '.join(runs)}" for outcome, runs in sorted(names.items()))
+
+    hints = "".join(f" – {part}" for part in (outcomes(), "; ".join(left)) if part)
     if not ready:
         return p.add("runs", "wait", "agent-run: wartet auf Netz und SSH-Schlüssel" + hints)
     timeout = deadline - host.now()
@@ -432,17 +464,15 @@ def check_agent_run(host, mem, dry, ready, p, deadline):
     if rows is None:
         detail = " ".join((err or out).split())[:200]
         return p.add("runs", "wait", f"agent-run after-boot Exit {rc}: {detail}" + hints)
-    names = {}
-    for row in rows:
-        names.setdefault(row.get("outcome"), []).append(row.get("run"))
-    text = ("agent-run: kein Lauf vom Neustart betroffen" if not rows else "agent-run: " + "; ".join(
-        f"{outcome} {', '.join(runs)}" for outcome, runs in sorted(names.items())))
+    pending = [row for row in rows if row.get("outcome") == "pending"]
+    seen += [[row.get("outcome"), row.get("run")] for row in rows if row not in pending]
+    cause = "von der Abmeldung" if mem.get("relogin") else "vom Neustart"
+    text = "agent-run: " + (outcomes(pending) or f"kein Lauf {cause} betroffen")
     # Not restarted or not started here (refused by the work app, left to the coordinator, run lock
-    # busy): the owner hears of it. agent-run reports each only once, so they are kept across passes.
-    left = mem.setdefault("runs_left", [])
+    # busy): the owner hears of it.
     left += [f"{row.get('run')}: {row.get('detail')}" for row in rows
              if row.get("outcome") in ("refused", "skipped", "queued")]
-    if "pending" in names:
+    if pending:
         return p.add("runs", "wait", text + (" – " + "; ".join(left) if left else ""))
     result = ("hint", text + " – " + "; ".join(left) + " (work run show)") if left else ("ok", text)
     if not dry:
@@ -598,13 +628,17 @@ def one_pass(host, host_name, boot, mem, dry, deadline):
     net = host.network_ok(cfg("NET_HOST"))
     p.add("net", "ok" if net else "wait", "Netz und DNS ok" if net else f"Netz/DNS noch nicht da ({cfg('NET_HOST')})")
     check_ssh(host, mem, dry, p)
-    tunnel = check_tunnel(host, p)
-    check_relay(host, mem, dry, tunnel, p)
-    pac_job = check_pac(host, p)
+    pac_job = None
+    if not mem.get("relogin"):
+        tunnel = check_tunnel(host, p)
+        check_relay(host, mem, dry, tunnel, p)
+        pac_job = check_pac(host, p)
     ssh = next(c.status for c in p.checks if c.key == "ssh")
     # A skipped check (job not loaded, launchctl failed) proves nothing: then the agent must hold keys.
     ssh_ready = ssh in ("ok", "hint") or (ssh == "skip" and (host.ssh_keys() or 0) >= max(mem.get("expected_keys") or 0, 1))
     check_agent_run(host, mem, dry, net and (ssh_ready or dry), p, deadline)  # a dry run only lists
+    if mem.get("relogin"):
+        return p, None
     # After the worker restarts, whose last minute it must not use; an error here stays in this step.
     try:
         check_coordinations(host, host_name, boot, mem, dry, p, deadline)
@@ -616,9 +650,10 @@ def one_pass(host, host_name, boot, mem, dry, deadline):
 # ------------------------------------------------------------------ result
 
 
-def checklist(host_name, boot, login, status, p):
+def checklist(host_name, boot, login, status, p, relogin=False):
     head = {"ok": "alles ok", "open": "Handgriff nötig", "running": "läuft noch", "missed": "nicht geprüft"}
-    lines = [f"Nach Neustart {host_name}: Boot {hhmm(boot)}, Anmeldung {hhmm(login)} – {head.get(status, status)}"]
+    lines = [f"Nach {'Abmeldung' if relogin else 'Neustart'} {host_name}: Boot {hhmm(boot)}, Anmeldung {hhmm(login)}"
+             f" – {head.get(status, status)}"]
     mark = {"ok": "ok", "skip": "–", "hint": "Hinweis", "wait": "offen",
             "fail": "Handgriff nötig", "manual": "Handgriff nötig"}
     for c in p.checks:
@@ -714,7 +749,15 @@ def main(argv=None, host=None):
     host_name = socket.gethostname().split(".")[0]
     login = login_time(host) or boot
     mem = state.get("boots", {}).get(str(int(boot)), {})
-    if mem.get("status") in ("ok", "open", "missed") and not a.force:
+    handled = mem.get("status") in ("ok", "open", "missed")
+    console = host.console_login()
+    if mem and console and console > mem.get("first_run", console) and not a.force:
+        # A new login in a known boot: the logout may have ended runs. The rest of the checklist
+        # belongs to the boot; an unfinished one goes on with it.
+        mem = {k: v for k, v in mem.items() if k not in ("runs_done", "runs_left", "runs_seen", "ssh_kicks", "ssh_kick_at")}
+        mem.update(status="running", first_run=host.now(), relogin=handled or bool(mem.get("relogin")))
+        handled = False
+    if handled and not a.force:
         if not a.dry_run and (mem.get("note_pending") or mem.get("notify_pending")):
             send_pending(host, mem, boot)
             save_state(state_file, state)
@@ -733,6 +776,9 @@ def main(argv=None, host=None):
             save_state(state_file, state)
         report(host, state_dir, {"boot": boot, "login": login, "status": "missed"}, text, a.dry_run)
         return 0
+    relogin = bool(mem.get("relogin")) and not a.force
+    if relogin:
+        login = console or login
     if a.force:  # confirmed Happy sends of this boot stay sent
         mem = {"expected_keys": mem.get("expected_keys"), "coords_sent": mem.get("coords_sent") or {},
                "coords_tried": mem.get("coords_tried") or {}}
@@ -752,13 +798,14 @@ def main(argv=None, host=None):
             state.setdefault("boots", {})[str(int(boot))] = mem
             save_state(state_file, state)
         host.sleep(interval)
-    browser_hint(host, pac_job, p)
-    job_hints(host, p)
+    if not relogin:
+        browser_hint(host, pac_job, p)
+        job_hints(host, p)
     status = "ok" if p.done else ("running" if (a.once or a.dry_run) and host.now() + interval < deadline else "open")
     if status == "ok" and any(c.status == "manual" for c in p.checks):
         status = "open"
     mem["status"] = status
-    text = checklist(host_name, boot, login, status, p)
+    text = checklist(host_name, boot, login, status, p, relogin)
     record = {"boot": boot, "login": login, "host": host_name, "status": status,
               "checks": [asdict(c) for c in p.checks]}
     log_pass = Pass([c for c in p.checks if c.key != "coord"])
@@ -767,8 +814,10 @@ def main(argv=None, host=None):
     if coord_rows:
         log_pass.add("coord", "manual" if coord_attention else "ok",
                      f"Koordinationen: {coord_attention} von {len(coord_rows)} offen, siehe {state_dir / 'latest.txt'}")
-    report(host, state_dir, record, text, a.dry_run,
-           None if a.dry_run else checklist(host_name, boot, login, status, log_pass))
+    # A login after a logout that ended no run and left nothing to do keeps the boot's checklist.
+    quiet = relogin and not mem.get("runs_seen") and all(c.status in ("ok", "skip") for c in p.checks)
+    report(host, state_dir, record, text, a.dry_run or quiet,
+           None if a.dry_run else checklist(host_name, boot, login, status, log_pass, relogin))
     if a.dry_run:
         return 0 if p.done else 1
     if mem.get("expected_keys"):
@@ -777,13 +826,14 @@ def main(argv=None, host=None):
     elif mem.get("seen_keys") and status in ("ok", "open"):  # a hint's count: for the next boot only
         state["expected_keys"], state["expected_keys_from"] = mem["seen_keys"], int(boot)
     state["boots"] = {str(int(boot)): mem}  # only the current boot
-    if status in ("ok", "open"):
+    if status in ("ok", "open") and not quiet:
         # saved before the sends: an interrupted send is retried by the next interval, never re-checked
-        mem["note_pending"] = list(note_parts(text))
+        unsent = mem.get("note_pending") or []  # of the boot, when this is a later login
+        mem["note_pending"] = ([unsent] if isinstance(unsent, str) else unsent) + list(note_parts(text))
         attention = [c for c in log_pass.checks if c.status in ("wait", "fail", "hint", "manual")]
         if attention and cfg("NOTIFY") == "1":
             label = "Handgriff nötig" if status == "open" or coord_attention else "Hinweis"
-            mem["notify_pending"] = [f"{host_name} neu gestartet: {label}",
+            mem["notify_pending"] = [f"{host_name} neu {'angemeldet' if relogin else 'gestartet'}: {label}",
                                      "; ".join(c.text for c in attention)]
     save_state(state_file, state)
     if status in ("ok", "open"):

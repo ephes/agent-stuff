@@ -18,7 +18,44 @@ def _runner_dead(att):
     return not proc.alive(att.get("runner_pid"), att.get("runner_start"))
 
 
-REBOOTED = "rebooted.json"  # marker: settled because the host rebooted (agent-run after-boot)
+REBOOTED = runner.REBOOTED
+SESSION_GRACE_S = 900  # a logout can wait this long for an app after it ended the runner's parent
+
+
+def session_ended(marker, boot, login):
+    """The attempt ended with the host or with the user's login session: settled after a reboot, or
+    signalled before the last boot or the current console login (which ``who`` names to the minute)."""
+    if "signal" not in marker or "boot" in marker:
+        return True
+    at = store.parse_iso(marker.get("signal_at")).timestamp()
+    return (boot is not None and at < boot) or (login is not None and at < login + 60)
+
+
+def interrupted(adir, marker):
+    """False when the attempt ended by itself or by a cancel and the signal came on top."""
+    if "signal" not in marker or "boot" in marker:
+        return True
+    return (store.read_json(adir / "result.json") or {"interrupted": True}).get("interrupted") is True
+
+
+def drop_stray_signals():
+    """A signal in a login session that went on for SESSION_GRACE_S was no shutdown and no logout
+    (somebody ended the runner by hand): the coordinator decides about that run, not after-boot."""
+    boot = login = None
+    for name, aid, adir in store.attempts():
+        if not (adir / REBOOTED).exists():
+            continue
+        try:
+            marker = store.read_json(adir / REBOOTED) or {}
+            if "signal" not in marker or marker.get("restart") or store.age_s(marker.get("signal_at")) < SESSION_GRACE_S:
+                continue
+            boot, login = boot or proc.boot_time(), login or proc.login_time()
+            if login is None or session_ended(marker, boot, login):
+                continue
+            store.update_json(adir / REBOOTED, restart="skipped", handled_at=store.iso(),
+                              detail="the login session went on after the signal")
+        except (OSError, ValueError, AttributeError) as exc:
+            runner.log(f"{name}/{aid}: {REBOOTED}: {exc}")
 
 
 def before_boot(att, boot=None):
@@ -46,10 +83,13 @@ def dead_attempt_result(adir, att, model_ran=True, rebooted=None):
     time) names the host's reboot as the cause."""
     why = (f"host rebooted at {boot_iso(rebooted)} (the attempt started before the boot); "
            if rebooted else "")
+    # the marker: a reboot or a signal ended the runner (deliver then looks for a cancel first)
+    extra = {"interrupted": True} if (adir / REBOOTED).exists() else {}
     if att.get("phase") in ("starting", "started") or not model_ran:
         return runner.write_result(adir, runner.make_result(
             "failed", None, why + ("runner ended before the worker was launched; nothing ran"
-            if model_ran else "runner ended; the starter had refused the job before anything ran"), False))
+            if model_ran else "runner ended; the starter had refused the job before anything ran"), False,
+            **extra))
     report = (f"({why}runner ended without a result; state unknown)\n--- log tail ---\n"
               + problems.neutralize(store.tail(adir / "worker.log")))
     if att.get("run_as") == "vibe":
@@ -57,7 +97,7 @@ def dead_attempt_result(adir, att, model_ran=True, rebooted=None):
         if text.strip():
             report += "\n--- final message (from the starter) ---\n" + problems.neutralize(text)
     report += problems.section(adir)
-    return runner.write_result(adir, runner.make_result("unknown", None, report, True))
+    return runner.write_result(adir, runner.make_result("unknown", None, report, True, **extra))
 
 
 def spawn(name, log_dir=None):
@@ -199,7 +239,7 @@ def _deliver_attempt(client, adir):
             # A start answer may have been lost. A 404 settles the spool in that case.
             try:
                 if rebooted:
-                    store.write_json(adir / REBOOTED, {"boot": boot_iso(rebooted), "at": store.iso()})
+                    store.update_json(adir / REBOOTED, boot=boot_iso(rebooted), at=store.iso())
                 res = dead_attempt_result(adir, att, model_ran, rebooted)
                 if rebooted:
                     runner.log(f"{adir.parent.name}/{adir.name}: host rebooted after the start;"
@@ -214,6 +254,7 @@ def deliver(client, start_assigned=True):
     """One tick: deliver spooled results, settle dead attempts, start runs assigned to this host.
     Returns the number of attempts still pending."""
     pending = 0
+    drop_stray_signals()
     for name, aid, adir in store.attempts():
         try:
             if not _deliver_attempt(client, adir):

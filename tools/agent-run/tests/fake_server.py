@@ -133,7 +133,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(404, {"error": "unknown run"})
         run, action = st.runs[m.group(1)], m.group(2)
         if action is None and method == "GET":
-            return self._send(200, {"run": run})
+            current = run.get("current_attempt")
+            return self._send(200, {"run": dict(
+                run, cancel_requested=bool(current) and run["name"] in st.cancel,
+                current_attempt={"attempt_id": current} if current else None)})
         if action == "restart" and method == "POST":
             if run.get("current_attempt"):
                 return self._send(409, {"error": "active attempt"})
@@ -266,6 +269,7 @@ class Handler(BaseHTTPRequestHandler):
                      finished_at=datetime.datetime.now(datetime.timezone.utc).isoformat())
             a["state"] = {"finished": "done"}.get(state, state)
             run["state"], run["current_attempt"] = state, None
+            st.cancel.discard(run["name"])
             run["last_attempt"] = {"attempt_id": aid, "state": a["state"]}
             return self._send(200, {"state": state})
         return self._send(404, {"error": "no route"})

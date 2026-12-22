@@ -4,7 +4,7 @@ Runs right after the GUI login that follows a reboot of studio or atlas, checks 
 restarts what it can (owner 2026-12-16; analysis: ops-meta
 `reviews/reboot-resilienz-20261216.md`). Started by the chezmoi LaunchAgent
 `de.wersdoerfer.after-reboot` (RunAtLoad, so at every login, and every 10 minutes after that; a
-run for a boot already handled returns at once).
+run for a boot and login already handled returns at once).
 
 ## What it does
 
@@ -18,7 +18,7 @@ until every check passes:
 | tunnel | 127.0.0.1:`AR_TUNNEL_PORT` (21443) accepts, checked when one of the `AR_TUNNELS` jobs is loaded (default `de.wersdoerfer.staging-socks`; the site file adds studio's tunnel job) | waits (KeepAlive jobs) |
 | relay sync | the `AR_RELAY_SYNC` job's last exit is 0 (no job configured: skipped) | kickstarts it once the tunnel is open, up to 2 times |
 | PAC server | `AR_PAC_URL` answers 200 | waits (KeepAlive job) |
-| agent-run | `agent-run after-boot --json` exits 0 and nothing is pending | runs it once network and ssh keys are there (a restarted clerk fetches and pushes at once): attempts the reboot killed are settled, their runs restarted as `work run restart` would (coordinator token from `~/.config/work/env`) and started here; see the agent-run README. Runs it skipped (e.g. run as `vibe`) or the work app refused become a hint for the owner |
+| agent-run | `agent-run after-boot --json` exits 0 and nothing is pending | runs it once network and ssh keys are there (a restarted clerk fetches and pushes at once): attempts the shutdown, reboot or logout killed are settled, their runs restarted as `work run restart` would (coordinator token from `~/.config/work/env`) and started here; see the agent-run README. Runs it skipped (e.g. run as `vibe`) or the work app refused become a hint for the owner |
 | coordinations | active register read and any local Happy sends have an outcome | after the agent-run step: reads `work coord list --json` and sends `coordinator-start <topic>` to eligible existing Happy sessions. Shows the outcome and any manual steps in the checklist; malformed register rows are skipped, and an error in this step leaves the other checks alone |
 
 A check whose LaunchAgent is not loaded on the host is skipped. Hints, which do not block:
@@ -34,13 +34,21 @@ A boot first seen more than `AR_WINDOW_MIN` (60) minutes after the login (loginw
 example right after the agent was installed, is only recorded as `missed`: nothing is kickstarted,
 restarted or noted.
 
+## A login after a logout
+
+A logout ends runs too. A new console login (`who`) in a boot already handled therefore starts a
+short check: network, ssh-agent and agent-run, nothing else. Its checklist begins with "Nach
+Abmeldung", replaces the boot's `latest.txt` and goes out as a note of its own. When no run was
+affected and nothing is open, only the log gets a line. A login while the boot's check is still
+unfinished continues that check.
+
 ## Result
 
 - `~/.local/state/after-reboot/latest.txt`: German checklist (`ok`, `offen`, `Handgriff nötig`,
   `Hinweis`); `latest.json` the same as data; `state.json` the per-boot memory;
 - stdout, i.e. `~/Library/Logs/after-reboot.log`, with a count for coordinations;
 - a note on the work item `AR_WORK_ITEM` (`reboot-resilience`; set it empty to disable) once per
-  boot. The checklist is split into multiple notes at the Work App's 4000-character limit.
+  boot, and once more for a later login that has something to report. The checklist is split into multiple notes at the Work App's 4000-character limit.
   A note the work app refused is sent by a later LaunchAgent interval.
 - a macOS notification (`osascript`) when something is left or a hint applies (`AR_NOTIFY=0`
   disables).

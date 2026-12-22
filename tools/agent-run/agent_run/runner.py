@@ -18,6 +18,8 @@ HEARTBEAT_S = float(os.environ.get("AGENT_RUN_HEARTBEAT", "60"))
 START_DEADLINE_S = float(os.environ.get("AGENT_RUN_START_DEADLINE", "120"))
 START_LATE_S = float(os.environ.get("AGENT_RUN_START_LATE", "150"))
 GROUP_GRACE_S = float(os.environ.get("AGENT_RUN_GROUP_GRACE", "300"))
+# a shutdown signals worker and runner at the same time, in any order: how far they may be apart
+SIGNAL_LAG_S = float(os.environ.get("AGENT_RUN_SIGNAL_LAG", "2"))
 RETRY_DELAY_S = float(os.environ.get("AGENT_RUN_RETRY_DELAY", "5"))
 DELIVER_DEADLINE_S = float(os.environ.get("AGENT_RUN_DELIVER_DEADLINE", "60"))
 # a handoff whose upload/proof cannot run (network, restored app) stays pending this long
@@ -99,6 +101,39 @@ def make_result(state, exit_code, report, model_ran, **extra):
 def write_result(adir, result):
     store.write_json(Path(adir) / "result.json", result)
     return result
+
+
+REBOOTED = "rebooted.json"  # marker for `agent-run after-boot`: a reboot or a signal ended the attempt
+
+
+class Signals:
+    """SIGTERM/SIGHUP to the runner: a shutdown or a logout ends every process this way, a cancel in
+    the work app never does. The handler itself writes the marker, because the kill may follow
+    before anything else gets done; ``after-boot`` decides after the next login (ticks.py)."""
+
+    def __init__(self, adir):
+        self.adir, self.got, self.at, self.child, self.too_late = Path(adir), None, None, None, False
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(sig) != signal.SIG_IGN:  # nohup: the run outlives its terminal
+                signal.signal(sig, self._on)
+
+    def wait(self, child):
+        """The worker runs: from now on a signal stops its group instead of ending the runner."""
+        self.child = child
+        signal.signal(signal.SIGINT, self._on)
+
+    def _on(self, signum, _frame):
+        if self.got is None:
+            self.got, self.at = signal.Signals(signum).name, time.monotonic()
+            self.too_late = self.child is not None and self.child.poll() is not None
+            if signum != signal.SIGINT:  # Ctrl-C is a person's cancel
+                try:
+                    store.write_json(self.adir / REBOOTED, {"signal": self.got, "signal_at": store.iso()})
+                except OSError:
+                    pass  # nothing more to do in a handler; the attempt still ends as failed
+        if self.child is None:  # no worker runs yet: end at once, as without a handler
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
 
 
 # delivery ------------------------------------------------------------------------------------
@@ -235,9 +270,17 @@ def deliver_locked(client, adir, att, res, deadline=None):
         finally:
             proof_file.unlink(missing_ok=True)
         write_result(adir, res)
-    body = finish_payload(att, res)
+
+    def finish():
+        if res.get("interrupted") and res["state"] != "cancelled" and _cancel_requested(client, name, aid):
+            # Asked for before the shutdown, not seen by a heartbeat; `finish` clears the request.
+            res["state"] = "cancelled"
+            res["report"] += "\n\nRunner: a cancel was requested in the work app: cancelled, no restart.\n"
+            write_result(adir, res)
+        return client.finish(aid, finish_payload(att, res))
+
     try:
-        resp = api.retry(lambda: client.finish(aid, body), deadline, RETRY_DELAY_S)
+        resp = api.retry(finish, deadline, RETRY_DELAY_S)
         store.write_json(adir / "delivered.json", {"at": store.iso(), "state": res["state"],
                                                    "response_state": resp.get("state")})
     except api.ApiError as exc:
@@ -252,6 +295,14 @@ def deliver_locked(client, adir, att, res, deadline=None):
                                                    "refused": str(exc), "status": exc.status})
         log(f"{name}/{aid}: finish refused: {exc}")
     return True
+
+
+def _cancel_requested(client, name, aid):
+    try:
+        run = client.get_run(name)
+    except api.ApiError:
+        return False  # the finish meets the same refusal and records it
+    return bool(run.get("cancel_requested")) and (run.get("current_attempt") or {}).get("attempt_id") == aid
 
 
 def _handoff_pending(adir, res, why):
@@ -504,6 +555,7 @@ def run_attempt(name, client=None, run_as=None):
         "phase": "starting",
         # before the start call: after-boot must not restart a `--run-as vibe` start as the owner
         "requested_run_as": run_as or ""})
+    signals = Signals(adir)
     t0 = time.monotonic()
     try:
         resp = api.retry(lambda: client.start(name, aid, host, os.getpid()),
@@ -572,13 +624,13 @@ def run_attempt(name, client=None, run_as=None):
         claude_pool = reviewer.get("pool") if reviewer.get("provider") == "claude" else None
         review_relay = relay.Relay(adir, launch.workspace(run), claude_pool=claude_pool).start()
     try:
-        return _run_worker(client, run, name, aid, adir, spec, review_relay)
+        return _run_worker(client, run, name, aid, adir, spec, review_relay, signals)
     finally:
         if review_relay is not None:
             review_relay.stop()
 
 
-def _run_worker(client, run, name, aid, adir, spec, review_relay):
+def _run_worker(client, run, name, aid, adir, spec, review_relay, signals):
     with open(spec.brief_path, "rb") as stdin, open(spec.log_path, "ab") as logf, \
             open(spec.report_path, "wb") as outf:
         os.chmod(spec.log_path, 0o600)
@@ -599,10 +651,12 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
                                    f"process group not registered ({exc}); worker not started")
     proc.go(gate)
     store.update_json(adir / "attempt.json", phase="running")
-    rc, cancelled = _wait(name, aid, client, child, pgid, adir, spec.run_as)
+    rc, stopped_by = _wait(name, aid, client, child, pgid, adir, signals, spec.run_as)
 
     exit_code = rc if rc >= 0 else 128 - rc
-    state = "cancelled" if cancelled else ("finished" if rc == 0 else "failed")
+    interrupted = stopped_by == "interrupted"
+    state = ("cancelled" if stopped_by == "cancelled" else
+             "finished" if rc == 0 and not interrupted else "failed")
     model_ran, vibe_note = True, ""
     if spec.run_as == "vibe":
         # Only an explicit "no such attempt" from the starter means nothing ran; a final message
@@ -631,6 +685,11 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
         report = relay.neutralize(report) + relay.summary(adir)
     report += problems.section(adir) + vibe_note
     extra = {}
+    if interrupted:
+        extra["interrupted"] = True
+        report += (f"\n\nRunner: stopped by {signals.got}, not by a cancel in the work app. If a shutdown"
+                   " or logout sent it, `agent-run after-boot` restarts the run after the next login,"
+                   " unless it is cancelled or acknowledged.\n")
     if run.get("kind") == "implement":
         extra["handoff"], note = _finish_implement(run, adir, state, failed_push_head)
         report += note
@@ -644,33 +703,42 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay):
     write_result(adir, make_result(state, exit_code, report, model_ran, **extra))
     store.update_json(adir / "attempt.json", phase="ended")
     delivered = _try_deliver(client, adir)
+    state = store.read_json(adir / "result.json")["state"]  # a cancel found before the finish
     log(f"{name}/{aid}: {state} (exit {exit_code}){'' if delivered else ', delivery pending'}")
     return 0 if state == "finished" and delivered else 1
 
 
-def _wait(name, aid, client, child, pgid, adir, run_as="jochen"):
-    """Wait for the worker and then for its whole process group, with heartbeats; a cancel
-    (work app or a signal to the runner) stops the group. Returns (exit status, cancelled).
+def _stopped_by(cancelled, signals, rc, exited):
+    """What ended the worker: "cancelled" (the work app or Ctrl-C), "interrupted" (SIGTERM/SIGHUP)
+    or None (itself, also when a signal came later). ``exited``: when the runner noticed the exit."""
+    if cancelled or signals.got == "SIGINT":
+        return "cancelled"
+    if signals.got and (not signals.too_late or (rc != 0 and signals.at - exited <= SIGNAL_LAG_S)):
+        return "interrupted"
+    return None
+
+
+def _wait(name, aid, client, child, pgid, adir, signals, run_as="jochen"):
+    """Wait for the worker and then for its whole process group, with heartbeats; a cancel in the
+    work app or a signal to the runner stops the group. Returns (exit status, ``_stopped_by``).
     A worker that runs as the agent account is stopped through the starter first (the runner
     may not signal its processes) and reports its CPU time through it."""
-    cancel = {"requested": False}
-
-    def on_signal(signum, _frame):
-        cancel["requested"] = True
-
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, on_signal)
-    stopped, rc, grace_end = False, None, None
+    signals.wait(child)
+    cancelled, stopped, rc, exited, grace_end = False, False, None, None, None
     next_beat = time.monotonic() + HEARTBEAT_S
     while True:
         if rc is None:
             rc = child.poll()
             if rc is not None:
-                grace_end = time.monotonic() + GROUP_GRACE_S
+                exited = time.monotonic()
+                grace_end = exited + GROUP_GRACE_S
         if rc is not None and proc.group_empty(pgid):
-            return rc, cancel["requested"]
-        if not stopped and cancel["requested"]:
-            log(f"{name}/{aid}: cancel: stopping process group {pgid}")
+            if rc != 0 and not cancelled and not signals.got and time.monotonic() - exited < SIGNAL_LAG_S:
+                time.sleep(0.05)  # the signal that ended the worker may be about to reach the runner
+                continue
+            return rc, _stopped_by(cancelled, signals, rc, exited)
+        if not stopped and (cancelled or signals.got):
+            log(f"{name}/{aid}: {signals.got or 'cancel'}: stopping process group {pgid}")
             if run_as == "vibe" and not vibe.stop(aid):
                 log(f"{name}/{aid}: cancel: the starter did not confirm the stop")
             proc.stop_group(pgid, reap=child.poll)
@@ -684,7 +752,7 @@ def _wait(name, aid, client, child, pgid, adir, run_as="jochen"):
             try:
                 beat = progress(pgid, adir, aid if run_as == "vibe" else None)
                 if client.heartbeat(aid, beat).get("cancel_requested"):
-                    cancel["requested"] = True
+                    cancelled = True
             except (api.Unreachable, api.ApiError) as exc:
                 log(f"{name}/{aid}: heartbeat failed ({exc}); the worker keeps running")
             next_beat = time.monotonic() + HEARTBEAT_S

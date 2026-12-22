@@ -5,6 +5,11 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `after-reboot` also checks for ended runs after a login in the same boot (after a logout): network,
+  ssh keys and `agent-run after-boot`. The checklist starts with "Nach Abmeldung"; when no run was
+  affected and nothing is open, the boot's checklist stays and no note is sent. Runs restarted in an
+  earlier pass stay in the checklist. `agent-run` now restarts runs an orderly shutdown ended.
+
 - `work-session` says that the claim changes `updated_at`, so the value for
   `--expect-updated-at` is read only after it.
 

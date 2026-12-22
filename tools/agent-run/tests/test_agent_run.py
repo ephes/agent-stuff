@@ -55,7 +55,8 @@ class Base(unittest.TestCase):
             WORK_API_URL=self.url, WORK_API_TOKEN="test-token", AGENT_RUN_ENV=os.devnull,
             AGENT_RUN_CLAUDE=str(FAKE), AGENT_RUN_CODEX=str(FAKE), AGENT_RUN_QUOTA_GUARD=str(guard),
             AGENT_RUN_HEARTBEAT="0.3", AGENT_RUN_RETRY_DELAY="0.2", AGENT_RUN_START_DEADLINE="2",
-            AGENT_RUN_DELIVER_DEADLINE="1", AGENT_RUN_GROUP_GRACE="3",
+            AGENT_RUN_DELIVER_DEADLINE="1", AGENT_RUN_GROUP_GRACE="3", AGENT_RUN_SIGNAL_LAG="0.5",
+            AGENT_RUN_LOGIN_TIME="",
             AGENT_RUN_GIT_URL=f"file://{self.tmp}/remotes/{{repo}}.git",
             AGENT_RUN_PROJECTS=str(self.tmp / "projects"), AGENT_STUFF_SITE_ENV=os.devnull)
         self.patch_env = mock.patch.dict(os.environ, self.env, clear=True)
@@ -1227,6 +1228,290 @@ class DeliverTests(Base):
             out = afterboot.after_boot(self.client, self.client, spawn=lambda n: 7)
         self.assertEqual(["rb12"], self.st.restarts)  # not restarted twice
         self.assertEqual(("restarted", "started here (pid 7)"), (out[0]["outcome"], out[0]["detail"]))
+
+    # A shutdown or logout: the runner gets SIGTERM, nobody asked for a cancel ----------------------
+    def start_run(self, name, **env):
+        """A real runner process with a worker that runs until it is stopped."""
+        if name not in self.st.runs:
+            self.st.add_run(name=name, brief="FAKE: sleep 60\n")
+        p = subprocess.Popen([sys.executable, str(BIN), name], env=dict(self.env, **env),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.communicate()))
+        deadline = time.time() + 20
+        while not any((store.read_json(d / "attempt.json") or {}).get("phase") == "running"
+                      for d in self.attempt_dirs(name)):
+            self.assertLess(time.time(), deadline)
+            self.assertIsNone(p.poll())
+            time.sleep(0.05)
+        time.sleep(0.2)  # the worker is past its start
+        return p, self.only_attempt(name)
+
+    def next_login(self, boot=False, after=60):
+        """The host as the next login finds it, ``after`` seconds from now."""
+        at = str(time.time() + after)
+        return mock.patch.dict(os.environ, AGENT_RUN_LOGIN_TIME=at,
+                               AGENT_RUN_BOOT_TIME=at if boot else str(time.time() - 86400))
+
+    def after_boot(self, spawned=None, **kw):
+        return afterboot.after_boot(self.client, self.client,
+                                    spawn=self.fail if spawned is None else lambda n: spawned.append(n) or 1, **kw)
+
+    def test_a_run_ended_by_a_shutdown_is_restarted_once_after_boot(self):
+        for boot in (True, False):  # a reboot, and a logout with a new login in the same boot
+            with self.subTest(boot=boot):
+                name = f"sd1-{boot}".lower()
+                p, adir = self.start_run(name)
+                p.send_signal(signal.SIGTERM)
+                self.assertEqual(1, p.wait(timeout=30))
+                body = self.st.finish_bodies[-1]
+                self.assertEqual("failed", body["state"])  # delivered before the host went down
+                self.assertIn("stopped by SIGTERM, not by a cancel", body["report"])
+                self.assertTrue(proc.group_empty(store.read_json(adir / "attempt.json")["pgid"]))
+                self.assertEqual([], self.after_boot())  # the session still runs: not yet known
+                spawned = []
+                with self.next_login(boot):
+                    out = self.after_boot(spawned)
+                    self.assertEqual([], self.after_boot(spawned))
+                self.assertEqual([(name, "restarted")], [(r["run"], r["outcome"]) for r in out])
+                self.assertEqual([name], spawned)
+                self.assertEqual(1, self.st.restarts.count(name))
+
+    def test_a_report_the_shutdown_kept_back_is_delivered_first(self):
+        p, adir = self.start_run("sd2")
+        self.st.down = True
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=30)
+        self.assertFalse((adir / "delivered.json").exists())
+        spawned = []
+        with self.next_login(boot=True):
+            self.assertEqual(["pending"], [r["outcome"] for r in self.after_boot(spawned)])
+            self.st.down = False
+            self.assertEqual(["restarted"], [r["outcome"] for r in self.after_boot(spawned)])
+        self.assertEqual("failed", self.st.finish_bodies[-1]["state"])
+        self.assertEqual(["sd2"], spawned)
+
+    def test_a_runner_killed_before_its_result_is_restarted(self):
+        p, adir = self.start_run("sd3")
+        self.addCleanup(proc.signal_group, store.read_json(adir / "attempt.json")["pgid"], signal.SIGKILL)
+        p.send_signal(signal.SIGTERM)
+        deadline = time.time() + 10
+        while not (adir / ticks.REBOOTED).exists():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.005)
+        p.kill()
+        p.wait()
+        proc.signal_group(store.read_json(adir / "attempt.json")["pgid"], signal.SIGKILL)
+        (adir / "result.json").unlink(missing_ok=True)
+        spawned = []
+        with self.next_login():
+            self.assertEqual(["restarted"], [r["outcome"] for r in self.after_boot(spawned)])
+        self.assertEqual("unknown", self.st.finish_bodies[-1]["state"])
+        self.assertEqual(["sd3"], spawned)
+
+    def test_a_worker_the_shutdown_ends_before_the_runner_counts_as_interrupted(self):
+        p, adir = self.start_run("sd4", AGENT_RUN_SIGNAL_LAG="5")
+        proc.signal_group(store.read_json(adir / "attempt.json")["pgid"], signal.SIGTERM)
+        time.sleep(1)
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=30)
+        self.assertTrue(store.read_json(adir / "result.json")["interrupted"])
+
+    def test_a_signal_after_the_worker_ended_restarts_nothing(self):
+        signals = mock.Mock(got="SIGTERM", at=100.0, too_late=True)
+        self.assertIsNone(runner._stopped_by(False, signals, 0, 100.1))  # noticed only after the signal
+        self.assertIsNone(runner._stopped_by(False, signals, 1, 100.0 - runner.SIGNAL_LAG_S - 1))
+        self.assertEqual("interrupted", runner._stopped_by(False, signals, 1, 99.9))
+        self.assertEqual("interrupted", runner._stopped_by(False, mock.Mock(got="SIGTERM", at=100.0, too_late=False), 0, 100.1))
+        self.assertEqual("cancelled", runner._stopped_by(True, signals, 143, 100.1))
+        adir = self._fake_attempt("sd5", "ended", pgid=dead_pgid())
+        store.write_json(adir / ticks.REBOOTED, {"signal": "SIGTERM", "signal_at": store.iso()})
+        runner.write_result(adir, runner.make_result("failed", 1, "its own failure", True))
+        with self.next_login(boot=True):
+            self.assertEqual([], self.after_boot())
+        self.assertEqual([], self.st.restarts)
+
+    def test_work_finished_just_before_the_signal_stays_finished(self):
+        self.st.add_run(name="sd11", brief="FAKE: sleep 1\n")
+        p, adir = self.start_run("sd11")
+        att = store.read_json(adir / "attempt.json")
+        p.send_signal(signal.SIGSTOP)  # the runner notices neither the exit nor the signal at once
+        deadline = time.time() + 20
+        while "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(att["worker_pid"])],
+                                        capture_output=True, text=True).stdout:
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.1)
+        p.send_signal(signal.SIGTERM)
+        p.send_signal(signal.SIGCONT)
+        self.assertEqual(0, p.wait(timeout=30))
+        self.assertEqual("finished", self.st.finish_bodies[-1]["state"])
+        with self.next_login(boot=True):
+            self.assertEqual([], self.after_boot())
+
+    def test_a_signal_during_the_start_leaves_the_marker(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                name = f"ss-{int(sig)}"
+                self.st.add_run(name=name)
+                self.st.down = True
+                with mock.patch.dict(self.env, AGENT_RUN_START_DEADLINE="30"):
+                    p = subprocess.Popen([sys.executable, "-c", (
+                        "import sys, os; sys.path.insert(0, sys.argv[1])\n"
+                        "from agent_run import runner, api\n"
+                        "api.Client.get_run = lambda self, name: {'name': name}\n"
+                        "runner.run_attempt(sys.argv[2])"), str(TOOL), name], env=self.env, stderr=subprocess.DEVNULL)
+                self.addCleanup(lambda p=p: (p.poll() is None and p.kill(), p.wait()))
+                deadline = time.time() + 20
+                while not any(c[1].endswith(f"/{name}/start") for c in self.st.calls):
+                    self.assertLess(time.time(), deadline)
+                    time.sleep(0.05)
+                p.send_signal(sig)
+                self.assertEqual(-sig, p.wait(timeout=10))
+                self.st.down = False
+                self.assertEqual(sig.name, store.read_json(self.only_attempt(name) / ticks.REBOOTED)["signal"])
+
+    def test_a_response_cut_off_in_the_body_counts_as_unreachable(self):
+        for exc in (http.client.IncompleteRead(b"{"), TimeoutError("timed out")):
+            resp = mock.MagicMock()
+            resp.read.side_effect = exc
+            with mock.patch.object(self.client.opener, "open", return_value=resp), self.assertRaises(api.Unreachable):
+                self.client.get_run("x")
+
+    def test_an_error_answer_cut_off_in_the_body_keeps_its_status(self):
+        def answer(code):
+            exc = api.urllib.error.HTTPError(self.url, code, "x", {}, None)
+            exc.read = mock.Mock(side_effect=http.client.IncompleteRead(b""))
+            return mock.patch.object(self.client.opener, "open", side_effect=exc)
+
+        with answer(502), self.assertRaises(api.Unreachable):
+            self.client.get_run("x")
+        with answer(409), self.assertRaises(api.ApiError) as caught:
+            self.client.get_run("x")
+        self.assertEqual(409, caught.exception.status)
+
+    def test_a_runner_under_nohup_ignores_the_end_of_its_terminal(self):
+        self.st.add_run(name="nh1", brief="FAKE: sleep 2\n")
+        old = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # inherited, as from nohup
+        try:
+            p, adir = self.start_run("nh1")
+        finally:
+            signal.signal(signal.SIGHUP, old)
+        p.send_signal(signal.SIGHUP)
+        self.assertEqual(0, p.wait(timeout=30))
+        self.assertFalse((adir / ticks.REBOOTED).exists())
+
+    def test_a_cancel_in_the_work_app_is_never_restarted(self):
+        # seen by the heartbeat; the shutdown comes on top while the group stops
+        self.st.add_run(name="sd6", brief="FAKE: trap '' TERM; sleep 3\n")
+        p, a = self.start_run("sd6")
+        self.st.cancel.add("sd6")
+        time.sleep(1.5)
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=60)
+        self.assertEqual("cancelled", self.st.finish_bodies[-1]["state"])
+        # asked for, but the shutdown comes before the next heartbeat
+        p, b = self.start_run("sd7", AGENT_RUN_HEARTBEAT="60")
+        self.st.cancel.add("sd7")
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=30)
+        self.assertEqual("cancelled", self.st.finish_bodies[-1]["state"])
+        self.assertIn("cancelled, no restart", self.st.finish_bodies[-1]["report"])
+        # asked for, and the report is delivered only after the reboot
+        p, c = self.start_run("sd8", AGENT_RUN_HEARTBEAT="60")
+        self.st.down = True
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=30)
+        self.st.down = False
+        self.st.cancel.add("sd8")
+        # asked for, and the runner died without a result
+        self._fake_attempt("sd9", "running", pgid=dead_pgid())
+        self.st.cancel.add("sd9")
+        with self.next_login(boot=True):
+            out = self.after_boot()
+        self.assertEqual({"sd7", "sd8", "sd9"}, {r["run"] for r in out})
+        self.assertEqual({("skipped", "the run is cancelled")}, {(r["outcome"], r["detail"]) for r in out})
+        self.assertEqual([], self.st.restarts)
+
+    def test_ctrl_c_stays_a_cancel(self):
+        p, adir = self.start_run("sd10")
+        p.send_signal(signal.SIGINT)
+        p.wait(timeout=30)
+        self.assertEqual("cancelled", self.st.finish_bodies[-1]["state"])
+        with self.next_login(boot=True):
+            self.assertEqual([], self.after_boot())
+
+    def signalled(self, name, at=None):
+        adir = self._fake_attempt(name, "ended", pgid=dead_pgid())
+        store.write_json(adir / ticks.REBOOTED, {"signal": "SIGTERM", "signal_at": store.iso(at)})
+        runner.write_result(adir, runner.make_result("failed", 143, "x", True, interrupted=True))
+        ticks.deliver(self.client, start_assigned=False)
+        return adir
+
+    def test_after_boot_leaves_what_the_coordinator_did_after_the_signal(self):
+        for name, change, detail in (
+                ("co1", {"state": "queued"}, "the run is queued"),
+                ("co2", {"state": "cancelled"}, "the run is cancelled"),
+                ("co3", {"acknowledged_attempt": "11111111-0000-4000-8000-111111111111"}, "already acknowledged"),
+                ("co4", {"cleanup": "released"}, "already released"),
+                ("co5", {"last_attempt": {"attempt_id": "newer"}}, "a newer attempt exists")):
+            with self.subTest(name=name):
+                self.signalled(name)
+                self.st.runs[name].update(change)
+                with self.next_login(boot=True):
+                    out = self.after_boot()
+                self.assertEqual([("skipped", detail)], [(r["outcome"], r["detail"]) for r in out])
+        self.assertEqual([], self.st.restarts)
+
+    def test_a_signal_in_a_session_that_goes_on_is_left_to_the_coordinator(self):
+        now = store.now()
+        adir = self.signalled("st1", now - dt.timedelta(seconds=ticks.SESSION_GRACE_S + 5))
+        session = mock.patch.dict(os.environ, AGENT_RUN_LOGIN_TIME=str(time.time() - 86400))
+        self.assertNotIn("restart", store.read_json(adir / ticks.REBOOTED))  # nobody at the console: unknown
+        young = self.signalled("st2")
+        with session:
+            ticks.deliver(self.client, start_assigned=False)
+        self.assertEqual("skipped", store.read_json(adir / ticks.REBOOTED)["restart"])
+        self.assertNotIn("restart", store.read_json(young / ticks.REBOOTED))  # may still be a logout
+        with self.next_login(boot=True):
+            self.assertEqual(["st2"], [r["run"] for r in self.after_boot([])])
+
+    def test_a_restart_whose_answer_was_lost_is_started_not_repeated(self):
+        self.signalled("la1")
+        restart = self.client.restart
+
+        def lost(name):
+            restart(name)
+            raise api.Unreachable("timed out")
+
+        spawned = []
+        with self.next_login(boot=True):
+            with mock.patch.object(self.client, "restart", side_effect=lost), self.assertRaises(api.Unreachable):
+                self.after_boot(spawned)
+            out = self.after_boot(spawned)
+        self.assertEqual(["restarted"], [r["outcome"] for r in out])
+        self.assertEqual((["la1"], ["la1"]), (self.st.restarts, spawned))
+
+    def test_outcomes_survive_a_work_app_that_goes_away_in_between(self):
+        self.signalled("ob1")
+        self.signalled("ob2")
+        get_run, spawned = self.client.get_run, []
+
+        def away(name):
+            if name == "ob2":
+                raise api.Unreachable("timed out")
+            return get_run(name)
+
+        with self.next_login(boot=True):
+            with mock.patch.object(self.client, "get_run", side_effect=away):
+                out = self.after_boot(spawned)
+            self.assertEqual([("ob1", "restarted"), ("ob2", "pending")], [(r["run"], r["outcome"]) for r in out])
+            self.assertEqual(["ob2"], [r["run"] for r in self.after_boot(spawned)])
+        self.assertEqual(["ob1", "ob2"], spawned)
+
+    def test_console_login_from_who(self):
+        now = time.mktime((2027, 1, 2, 12, 0, 0, 0, 0, -1))
+        text = ("me  console  Dec 31 08:15 \nme  ttys001  Jan  2 11:00 \nother  console  Jan  2 10:00 \n")
+        self.assertEqual(time.mktime((2026, 12, 31, 8, 15, 0, 0, 0, -1)), proc.parse_who(text, "me", now))
+        self.assertIsNone(proc.parse_who("me ttys001 Jan  2 11:00\n", "me", now))
 
     def test_runner_records_the_requested_account_before_its_start(self):
         self.st.add_run(name="rb13")
