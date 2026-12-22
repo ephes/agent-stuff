@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `codex-quota-guard` no longer says OK when it does not know. When the live reading fails, a local
+  reading older than 30 minutes blocks (`Codex limits unknown: ...`, exit 3) instead of deciding;
+  a fresh one still lets reviews through. A window above 100 % used to be dropped and now blocks.
+
 - The review harnesses clear a slot directory without readable metadata when nobody holds its guard.
   A harness that died between creating the directory and writing `meta.json` used to leave a slot
   that refused every later review (exit `3`) until someone deleted it.

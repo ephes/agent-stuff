@@ -13,6 +13,7 @@ import codex_quota_guard as guard
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 FUTURE = int((NOW + timedelta(days=3)).timestamp())
 PAST = int((NOW - timedelta(hours=1)).timestamp())
+LIVE_OFF = {guard.LIVE_ENV: "0"}  # the session records decide, whatever their age
 
 
 def event(used, resets=FUTURE, minutes=10080, stamp="2026-11-01T11:00:00Z", key="primary", nested=True):
@@ -41,7 +42,7 @@ class QuotaGuardTest(unittest.TestCase):
         return path
 
     def check(self, env=None):
-        return guard.check(home=self.home, now=NOW, env=env or {})
+        return guard.check(home=self.home, now=NOW, env={**LIVE_OFF, **(env or {})})
 
     def test_blocks_when_weekly_window_is_full_and_not_reset(self):
         self.write(event(100))
@@ -111,8 +112,17 @@ class QuotaGuardTest(unittest.TestCase):
         self.assertTrue(self.check().blocked)
 
     def test_invalid_windows_are_ignored(self):
-        self.write(event(True), event(150), event(100, minutes=0), event("100"))
+        self.write(event(True), event(-1), event(float("nan")), event(float("inf")),
+                   event(100, minutes=0), event("100"))
         self.assertFalse(self.check().blocked)
+
+    def test_a_window_above_100_percent_blocks(self):
+        for used in (100.5, 150, 10 ** 400):
+            self.write(event(used, stamp=f"2026-11-01T11:0{self.counter}:00Z"))
+            status = self.check()
+            self.assertTrue(status.blocked, used)
+            self.assertIn("a Codex run now would spend paid credits", status.message)
+        self.assertIn("weekly limit is at 1e+06%", status.message)
 
     def test_cli_exit_codes(self):
         self.write(event(100))

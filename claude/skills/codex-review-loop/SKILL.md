@@ -146,8 +146,10 @@ up; it spends credits. Before preparing anything the harness asks
 app-server` with the Codex home the review uses (`CODEX_REVIEW_HOME` or
 `~/.codex`; no model call, at most 10 s), else from that home's session
 records, the two sources of `work usage collect-codex`. It fails closed while a
-window is at 100 % and has not reset (`PROVIDER_ERROR`, `failure_kind` `quota`,
-exit `2`). No reading at all (a fresh machine) does not block. `CODEX_QUOTA_ALLOW_CREDITS=1` allows a
+window is at 100 % or more and has not reset, and while the limits are unknown
+(`Codex limits unknown`: the live reading failed and the newest record is older
+than 30 minutes; retry later) (`PROVIDER_ERROR`, `failure_kind` `quota`,
+exit `2`). No session records at all (a fresh machine) do not block. `CODEX_QUOTA_ALLOW_CREDITS=1` allows a
 credit-funded run (owner decision only); `CODEX_QUOTA_MAX_PERCENT` lowers the
 threshold.
 

@@ -95,8 +95,8 @@ adjudication; `2`/`3` never pass; nothing is relabeled `CLEAN`.
 
 - **Codex quota guard**: an `error` starting with `Codex quota guard: ` means
   the guard refused before Pi started (`PROVIDER_ERROR`: the openai-codex
-  window is used up, and that subscription would spend paid credits instead of
-  refusing; `INVALID`: a bad `CODEX_QUOTA_MAX_PERCENT`; see
+  window is used up, or `Codex limits unknown`, and that subscription would spend
+  paid credits instead of refusing; `INVALID`: a bad `CODEX_QUOTA_MAX_PERCENT`; see
   `tools/codex-quota-guard`). The harness never substitutes; the driver uses
   the alternative the brief or `multi-agent-coordination` (**Quota pacing**,
   rule 5) names (`claude-review-loop --model claude-opus-5-5 --effort high`),

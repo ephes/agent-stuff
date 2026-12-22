@@ -1,7 +1,7 @@
 # codex-quota-guard
 
-Refuses Codex work while the Codex subscription limit is used up. Python 3
-stdlib only.
+Refuses Codex work while the Codex subscription limit is used up, or while nobody
+knows whether it is. Python 3 stdlib only.
 
 Codex does not stop at 100% of its rate-limit window when the account has
 paid credits: the call runs and spends credits. On 2026-11-01 a coordinator
@@ -29,8 +29,15 @@ as "not logged in", no usable windows, no reply in time) the guard falls back
 to the newest reading in Codex's own session records
 (`$CODEX_HOME/sessions/**/rollout-*.jsonl`, default `~/.codex`) and says why
 in its message (`via session records (live reading failed: ...)`). It blocks
-while any window (weekly or 5-hour) is at or above the limit and its reset
-time has not passed. Only the windows and the observation time are read; no
+while any window (weekly or 5-hour) is at or above the limit, a value above
+100% included, and its reset time has not passed. A window without a reset
+time counts as ending its full length after the reading.
+
+A fallback reading decides only while it is at most 30 minutes old. An older one
+proves nothing (another host may have used up the rest since), so the guard
+blocks with `Codex limits unknown: the newest reading is from <time> UTC, not
+from the last 30 minutes (live reading failed: ...)`. A short failure right
+after other Codex work therefore holds nothing up. Only the windows and the observation time are read; no
 session content, account id or credit balance.
 
 ```sh
@@ -44,7 +51,7 @@ tools/codex-quota-guard/bin/codex-quota-guard --quiet    # print only when block
 | `CODEX_QUOTA_ALLOW_CREDITS=1` | Do not block (the owner decided a credit-funded run is fine); the message still says so |
 | `CODEX_QUOTA_MAX_PERCENT` | Block from this percentage instead of 100 (0 < value <= 100) |
 | `CODEX_HOME` | The Codex home: its login answers the live reading, its session records are the fallback |
-| `CODEX_QUOTA_LIVE=0` | Skip the live reading and read only the session records (tests, or a host whose `codex app-server` hangs) |
+| `CODEX_QUOTA_LIVE=0` | Skip the live reading and read only the session records, at any age (tests, or a host whose `codex app-server` hangs) |
 | `CODEX_QUOTA_CODEX_BIN` | The `codex` executable for the live reading (default: `codex` on `PATH`) |
 
 `--json` prints `blocked`, `message`, `observed_at`, `windows`, `source`
@@ -52,11 +59,12 @@ tools/codex-quota-guard/bin/codex-quota-guard --quiet    # print only when block
 `live_error` (why the live reading failed, else `null`). A block message keeps
 the fixed shape `Codex <window> limit is at <n>% until <time> UTC (reading from
 <time> UTC)` that agent-run passes on (`GUARD_BLOCK_RE` in
-`tools/agent-run/agent_run/launch.py`); the source follows it.
+`tools/agent-run/agent_run/launch.py`), as does `Codex limits unknown: ...` up to
+its time; the source follows it.
 
-Without any reading (no live answer and no session records, for instance a
-fresh machine) it does not block and says the limit was not checked, with the
-live failure. The fallback is only as fresh as the last Codex session on this
+Without a live answer and without any session records (a fresh machine) it does
+not block and says the limit was not checked, with the live failure. Records
+without a usable reading block as unknown. The fallback is only as fresh as the last Codex session on this
 machine; Pi's openai-codex calls draw on the same subscription but write no
 Codex records, which the live reading does see.
 

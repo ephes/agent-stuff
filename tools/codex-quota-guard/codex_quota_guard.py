@@ -7,7 +7,7 @@ logged-in Codex CLI for the account's current windows (``codex app-server``,
 fails, falls back to the newest reading in Codex's own session records
 (``~/.codex/sessions``). Both are the sources of ``work usage collect-codex``.
 It reports a block while a window is at or above the limit and has not reset
-yet.
+yet, and when the live reading failed and the newest record is not fresh.
 
 Only the rate-limit windows and the observation time are read; no session
 content, account id or credit balance is returned. Python 3 stdlib only.
@@ -16,6 +16,7 @@ content, account id or credit balance is returned. Python 3 stdlib only.
 from __future__ import annotations
 
 import json
+import math
 import os
 import selectors
 import shutil
@@ -25,7 +26,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ALLOW_ENV = "CODEX_QUOTA_ALLOW_CREDITS"
@@ -46,6 +47,8 @@ LIVE_ALLOWED_VARS = (
     "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
 )
 DEFAULT_MAX_PERCENT = 100.0
+#: After a failed live reading the session records decide only while they are this fresh.
+MAX_FALLBACK_AGE = timedelta(minutes=30)
 MAX_SESSION_FILES = 20
 MAX_RECORD_BYTES = 1024 * 1024
 EXIT_OK = 0
@@ -93,21 +96,24 @@ def _timestamp(value) -> datetime | None:
         return None
 
 
-def _window(raw) -> Window | None:
+def _window(raw, observed: datetime) -> Window | None:
+    """One window as read at ``observed``. Without a reset time (not started yet, or a reading that
+    lacks it) it ends at most its length later, so a full one is not dropped."""
     if not isinstance(raw, dict):
         return None
     used, minutes, resets = raw.get("used_percent"), raw.get("window_minutes"), raw.get("resets_at")
-    if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 100:
+    if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used < math.inf:
         return None
     if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
         return None
-    if isinstance(resets, bool) or not isinstance(resets, (int, float)):
+    if isinstance(resets, bool) or not isinstance(resets, (int, float, type(None))):
         return None
     try:
-        reset_time = datetime.fromtimestamp(resets, timezone.utc)
+        reset_time = datetime.fromtimestamp(
+            observed.timestamp() + minutes * 60 if resets is None else resets, timezone.utc)
     except (OverflowError, OSError, ValueError):
         return None
-    return Window(_label(minutes), float(used), reset_time)
+    return Window(_label(minutes), float(min(used, 1e6)), reset_time)
 
 
 def _reading(path: Path) -> tuple[datetime, list[Window]] | None:
@@ -142,7 +148,7 @@ def _reading(path: Path) -> tuple[datetime, list[Window]] | None:
             observed = _timestamp(event.get("timestamp"))
             if limits is None or observed is None:
                 continue
-            windows = [w for w in (_window(limits.get(k)) for k in ("primary", "secondary")) if w]
+            windows = [w for w in (_window(limits.get(k), observed) for k in ("primary", "secondary")) if w]
             if windows and (found is None or observed > found[0]):
                 found = (observed, windows)
     return found
@@ -215,14 +221,8 @@ def windows_from_live(result, now: datetime) -> list[Window]:
         raw = limits.get(key)
         if not isinstance(raw, dict):
             continue
-        used, minutes, resets = raw.get("usedPercent"), raw.get("windowDurationMins"), raw.get("resetsAt")
-        if resets is None and used == 0 and isinstance(minutes, int) and not isinstance(minutes, bool):
-            # A window nothing has used since its reset has not started yet.
-            try:
-                resets = now.timestamp() + minutes * 60
-            except OverflowError:
-                continue
-        window = _window({"used_percent": used, "window_minutes": minutes, "resets_at": resets})
+        window = _window({"used_percent": raw.get("usedPercent"), "resets_at": raw.get("resetsAt"),
+                          "window_minutes": raw.get("windowDurationMins")}, now)
         if window:
             windows.append(window)
     if not windows:
@@ -369,7 +369,9 @@ def _fmt(moment: datetime) -> str:
 
 def check(home: Path | None = None, now: datetime | None = None, env=None) -> Status:
     """Return whether Codex work should be refused now: from a live reading, else (with the
-    reason) from the session records. ``CODEX_QUOTA_LIVE=0`` skips the live reading."""
+    reason) from the session records. After a failed live reading a record older than
+    ``MAX_FALLBACK_AGE`` proves nothing (another host may have spent the rest): refused.
+    ``CODEX_QUOTA_LIVE=0`` skips the live reading; then the records decide at any age."""
     env = os.environ if env is None else env
     home = codex_home(env) if home is None else home
     max_percent = _max_percent(env)
@@ -385,13 +387,28 @@ def check(home: Path | None = None, now: datetime | None = None, env=None) -> St
     # Decided at the time the reading is in hand, not before the probe (up to its deadline earlier).
     now = datetime.now(timezone.utc) if now is None else now
     fallback = f" (live reading failed: {live_error})" if live_error else ""
+    override = env.get(ALLOW_ENV) == "1"
+
+    def unknown(what, *known):
+        # "Codex limits unknown: <what>" up to its time is a fixed shape too (GUARD_BLOCK_RE).
+        message = f"Codex limits unknown: {what}{fallback}; a Codex run now could spend paid credits."
+        if override:
+            return Status(False, message + f" Allowed by {ALLOW_ENV}=1.", *known, live_error=live_error)
+        return Status(True, message + f" Try again when the live reading works, or set {ALLOW_ENV}=1 to"
+                      " run anyway.", *known, live_error=live_error)
+
     if reading is None:
+        if live_error and any((home / "sessions").glob("**/rollout-*.jsonl")):
+            return unknown("no usable reading in the newest session records")
         return Status(False, f"no Codex rate-limit reading under {home / 'sessions'}{fallback}; not checked",
                       live_error=live_error)
     observed, windows = reading
     via = f"via {source}{fallback}"
     full = [w for w in windows if w.used_percent >= max_percent and w.resets_at > now]
     if not full:
+        if live_error and abs(now - observed) > MAX_FALLBACK_AGE:
+            return unknown(f"the newest reading is from {_fmt(observed)}, not from the last"
+                           f" {MAX_FALLBACK_AGE.seconds // 60} minutes", observed, windows, source)
         parts = ", ".join(f"{w.label} {w.used_percent:g}%" for w in windows)
         return Status(False, f"Codex limits OK ({parts}; reading from {_fmt(observed)} {via})",
                       observed, windows, source, live_error)
@@ -402,7 +419,7 @@ def check(home: Path | None = None, now: datetime | None = None, env=None) -> St
         f"Codex {w.label} limit is at {w.used_percent:g}% until {_fmt(w.resets_at)} "
         f"(reading from {_fmt(observed)}) {via}; a Codex run now would spend paid credits."
     )
-    if env.get(ALLOW_ENV) == "1":
+    if override:
         return Status(False, message + f" Allowed by {ALLOW_ENV}=1.", observed, windows, source, live_error)
     return Status(True, message + f" Set {ALLOW_ENV}=1 to run anyway.", observed, windows, source, live_error)
 
@@ -412,7 +429,8 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="codex-quota-guard",
-        description="Exit 3 while the Codex subscription limit is used up (Codex would spend paid credits).",
+        description="Exit 3 while the Codex subscription limit is used up or unknown (Codex would spend"
+                    " paid credits).",
     )
     parser.add_argument("--json", action="store_true", help="print the status as JSON")
     parser.add_argument("--quiet", action="store_true", help="print only when blocked")

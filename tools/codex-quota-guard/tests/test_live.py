@@ -29,8 +29,8 @@ def limits(used, resets=FUTURE, minutes=10080, key="primary"):
         key: window, "planType": "pro", "credits": {"hasCredits": True, "balance": "123.4"}}}}
 
 
-def session_event(used):
-    return {"timestamp": "2026-11-01T11:00:00Z", "type": "event_msg", "payload": {"rate_limits": {
+def session_event(used, stamp="2026-11-01T11:45:00Z"):
+    return {"timestamp": stamp, "type": "event_msg", "payload": {"rate_limits": {
         "primary": {"used_percent": used, "window_minutes": 10080, "resets_at": FUTURE}}}}
 
 
@@ -95,9 +95,9 @@ for line in sys.stdin:
     def env(self, binary, **extra):
         return {"PATH": "", guard.BIN_ENV: str(binary), **extra}
 
-    def write_sessions(self, used):
+    def write_sessions(self, used, **kw):
         path = self.home / "sessions" / "rollout-a.jsonl"
-        path.write_text(json.dumps(session_event(used)) + "\n")
+        path.write_text(json.dumps(session_event(used, **kw)) + "\n")
 
     def check(self, env):
         return guard.check(home=self.home, now=NOW, env=env)
@@ -289,6 +289,50 @@ print("survived")
         self.assertIn("did not start", self.check(self.env(not_executable)).live_error)
         status = self.check({"PATH": str(self.tmp / "empty")})
         self.assertIn("codex CLI not found", status.live_error)
+
+    def test_failed_live_reading_with_an_old_record_blocks(self):
+        # Another host may have used the rest since: 40 % an hour ago proves nothing.
+        self.write_sessions(40, stamp="2026-11-01T11:00:00Z")
+        status = self.check({"PATH": ""})
+        self.assertTrue(status.blocked)
+        self.assertRegex(status.message, r"^Codex limits unknown: the newest reading is from 2026-11-01 11:00 UTC,"
+                                         r" not from the last 30 minutes \(live reading failed: codex CLI not found")
+        self.assertNotIn("OK", status.message)
+        self.assertEqual((status.source, status.windows[0].used_percent), (guard.SOURCE_SESSIONS, 40))
+        status = self.check({"PATH": "", guard.ALLOW_ENV: "1"})
+        self.assertFalse(status.blocked)
+        self.assertIn("Allowed by", status.message)
+
+    def test_failed_live_reading_with_a_fresh_record_does_not_hold_up_work(self):
+        for stamp, blocked in (("2026-11-01T11:30:00Z", False), ("2026-11-01T11:29:59Z", True),
+                               ("2026-11-01T14:00:00Z", True)):  # a record from the future proves nothing
+            self.write_sessions(40, stamp=stamp)
+            self.assertEqual(self.check({"PATH": ""}).blocked, blocked, stamp)
+
+    def test_fresh_record_with_a_full_window_without_reset_time_blocks(self):
+        event = session_event(150)
+        limits_ = event["payload"]["rate_limits"]
+        limits_["secondary"] = {"used_percent": 5, "window_minutes": 300, "resets_at": FUTURE}
+        del limits_["primary"]["resets_at"]
+        (self.home / "sessions" / "rollout-a.jsonl").write_text(json.dumps(event) + "\n")
+        status = self.check({"PATH": ""})
+        self.assertTrue(status.blocked)
+        self.assertIn("weekly limit is at 150% until 2026-11-08 11:45 UTC", status.message)
+
+    def test_failed_live_reading_with_records_but_no_usable_one_blocks(self):
+        (self.home / "sessions" / "rollout-a.jsonl").write_text("{}\n")
+        status = self.check({"PATH": ""})
+        self.assertTrue(status.blocked)
+        self.assertIn("Codex limits unknown: no usable reading", status.message)
+
+    def test_live_window_above_100_percent_blocks(self):
+        reply = limits(130)
+        reply["result"]["rateLimits"]["secondary"] = {"usedPercent": 5, "windowDurationMins": 300, "resetsAt": FUTURE}
+        for resets in (FUTURE, None):  # also without a reset time the window is not dropped
+            reply["result"]["rateLimits"]["primary"]["resetsAt"] = resets
+            status = self.check(self.env(self.fake(reply)))
+            self.assertTrue(status.blocked)
+            self.assertIn("weekly limit is at 130%", status.message)
 
     def test_no_live_and_no_sessions_says_not_checked_with_the_reason(self):
         status = self.check({"PATH": ""})

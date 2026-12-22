@@ -383,7 +383,7 @@ applies these rules and reserves capacity atomically across coordinators.
 - **Check both weekly windows before every dispatch** and every Codex call,
   reviews included: Codex runs on paid credits once its window is full, so
   "the call worked" proves nothing. `codex-quota-guard` exits 3 while the limit
-  is used up; the review loops run it themselves, Codex launchers run it first.
+  is used up or unknown (no live reading and no local one from the last 30 minutes); the review loops run it themselves, Codex launchers run it first.
   When Codex is exhausted, follow rules 5 and 6.
 - **Usage reporting is mandatory**; stale usage is a coordinator bug. The
   LaunchAgent `de.wersdoerfer.usage-collect` (studio and atlas) reports both
