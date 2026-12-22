@@ -141,9 +141,10 @@ MAX_REPORT, MAX_NOTE = 200_000, 4000  # characters the work app takes (work-ledg
 
 
 def fit(text, limit):
-    """``text`` as the work app takes it: without NUL, a longer one without its middle (the end holds
-    the runner's own notes). result.json keeps the whole text."""
-    text = (text or "").replace("\0", "")
+    """``text`` as the work app takes it: without NUL, half a surrogate pair (a character cut in
+    two) replaced, a longer one without its middle (the end holds the runner's own notes).
+    result.json keeps the whole text."""
+    text = re.sub("[\ud800-\udfff]", "\ufffd", (text or "").replace("\0", ""))
     if len(text) <= limit:
         return text
     # No line break in the note: a cut within a line never starts one that looks like a runner heading.
@@ -235,6 +236,11 @@ def _restore_clerk_intent(client, adir, att, integration):
     client.intent(aid, sha, target)
 
 
+def _not_now(name, aid, step, exc):
+    log(f"{name}/{aid}: {step}: {exc}; delivery stays pending")
+    return False
+
+
 def deliver_locked(client, adir, att, res, deadline=None):
     """Send the snapshot read under the delivery lock. Caller checks the receipt first."""
     deadline = DELIVER_DEADLINE_S if deadline is None else deadline
@@ -252,6 +258,8 @@ def deliver_locked(client, adir, att, res, deadline=None):
                                                    ho["sha256"]), deadline, RETRY_DELAY_S)
             ho["uploaded"] = True
         except api.ApiError as exc:
+            if exc.temporary:
+                return _not_now(name, aid, "bundle upload", exc)
             if exc.status != 404:
                 ho.update(state="blocked", reason=f"bundle upload refused: {exc}")
             elif not _handoff_pending(adir, res, f"bundle upload: {exc}"):
@@ -274,6 +282,8 @@ def deliver_locked(client, adir, att, res, deadline=None):
             if not _handoff_pending(adir, res, f"fetch proof not possible now ({exc})"):
                 return False
         except api.ApiError as exc:
+            if exc.temporary:
+                return _not_now(name, aid, "bundle download", exc)
             if exc.status != 404:
                 ho.update(proof="failed", state="blocked", reason=f"bundle download refused: {exc}")
             else:  # a restored app without the bundle: upload again next time
@@ -303,6 +313,8 @@ def deliver_locked(client, adir, att, res, deadline=None):
             # A confirmed merge the restored app refuses: only the coordinator can settle it.
             log(f"{name}/{aid}: restored integration: finish refused: {exc}; delivery stays pending")
             return False
+        if exc.temporary:
+            return _not_now(name, aid, "finish", exc)
         # 409: another result is stored for this attempt; 404: the server never created the
         # attempt (start answer lost before it was stored); 400: refused body. Final for this
         # spool; the result stays on disk for the 14 days and the reason is logged.
@@ -315,7 +327,9 @@ def deliver_locked(client, adir, att, res, deadline=None):
 def _cancel_requested(client, name, aid):
     try:
         run = client.get_run(name)
-    except api.ApiError:
+    except api.ApiError as exc:
+        if exc.temporary:
+            raise  # a finish that gets through now would lose the cancel
         return False  # the finish meets the same refusal and records it
     return bool(run.get("cancel_requested")) and (run.get("current_attempt") or {}).get("attempt_id") == aid
 

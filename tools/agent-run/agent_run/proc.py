@@ -23,7 +23,7 @@ def start_time(pid):
     except (OSError, subprocess.SubprocessError):
         return None
     text = " ".join(out.stdout.split())
-    return text or None
+    return text if text and out.returncode == 0 else None
 
 
 def boot_time():
@@ -90,9 +90,22 @@ def parse_who(text, user, now):
     return max(logins, default=None)
 
 
-def alive(pid, started):
-    """True while ``pid`` runs and is the same process (start time matches)."""
-    return bool(pid) and started is not None and start_time(pid) == started
+def gone(pid, started):
+    """Has the process ``pid`` that began at ``started`` ended? True when there is no such pid or it
+    began at another time, False when it runs, None when nobody knows: the pid exists, but ``ps``
+    failed, now or when ``started`` was recorded (None)."""
+    if not pid:
+        return True
+    now = start_time(pid)
+    if now and started:
+        return now != started
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return True  # another user's process: the pid was reused
+    return None
 
 
 def group_empty(pgid):

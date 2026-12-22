@@ -32,6 +32,7 @@ class State:
                        "effort": "high"}
         self.finish_bodies = []
         self.refuse_finish = False  # answer 400 to every finish
+        self.answers = []          # [(end of the path, status, body bytes)]: each answers one request
         self.restarts = []         # run names restarted
 
     def add_run(self, **fields):
@@ -73,6 +74,10 @@ class Handler(BaseHTTPRequestHandler):
         if st.down:
             return self._send(503, {"error": "down"})
         raw = self._body()
+        for answer in st.answers:
+            if path.endswith(answer[0]):
+                st.answers.remove(answer)
+                return self._send(answer[1], raw=answer[2])
         with st.lock:
             return self._route(method, path, query, raw)
 
@@ -237,6 +242,10 @@ class Handler(BaseHTTPRequestHandler):
             run["handoff_state"] = "pending"
             return self._send(201, {})
         if action == "finish":
+            try:  # as the server's canonical_hash: half a surrogate pair is an unhandled error
+                json.dumps(body, ensure_ascii=False).encode()
+            except UnicodeEncodeError:
+                return self._send(500, raw=b"<h1>Server Error (500)</h1>")
             st.finish_bodies.append(body)
             # as the server (work-ledger runs/services.py `_text`): limits and no NUL
             texts = {"report": (body.get("report"), 200_000), "deploy_result": (body.get("deploy_result"), 4000),

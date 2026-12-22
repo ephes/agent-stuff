@@ -25,18 +25,31 @@ MAX_BUNDLE = 50 * 1024 * 1024
 
 
 class ApiError(Exception):
-    """The server answered with an error status (4xx); ``status`` and ``body`` describe it."""
+    """The server answered with an error status (4xx); ``status`` and ``body`` describe it.
+    ``from_app``: the body is the work app's own (JSON with ``error``), not a proxy's page."""
 
-    def __init__(self, status, body):
-        self.status, self.body = status, body
+    def __init__(self, status, body, from_app=True):
+        self.status, self.body, self.from_app = status, body, from_app
         detail = body.get("error") or body.get("detail") if isinstance(body, dict) else body
         if isinstance(body, dict) and body.get("details"):
             detail = f"{detail} {json.dumps(body['details'], sort_keys=True)[:500]}"
         super().__init__(f"HTTP {status}: {detail}")
 
+    @property
+    def temporary(self):
+        """A token, rate or proxy problem, no decision about what was sent: the same payload may
+        be taken later. A 404 of the work app itself (unknown attempt or bundle) is a decision."""
+        return (self.status in (401, 403, 408, 429) or self.status < 400
+                or (self.status == 404 and not self.from_app))
+
 
 class Unreachable(Exception):
     """No usable answer (network, timeout, 5xx): the call may be retried with the same payload."""
+
+
+class ServerError(Unreachable):
+    """HTTP 5xx or a complete answer that is no JSON: something answered. Either the app is away
+    behind its proxy, or this one request fails."""
 
 
 class _RunListChanged(Unreachable):
@@ -120,7 +133,7 @@ class Client:
             resp = self.opener.open(req, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             if exc.code >= 500:
-                raise Unreachable(f"HTTP {exc.code}") from None
+                raise ServerError(f"HTTP {exc.code}") from None
             try:
                 data = exc.read()
             except (OSError, http.client.HTTPException):
@@ -128,8 +141,10 @@ class Client:
             try:
                 parsed = json.loads(data or b"{}")
             except ValueError:
-                parsed = {"error": data[:500].decode("utf-8", "replace")}
-            raise ApiError(exc.code, parsed) from None
+                parsed, from_app = {"error": data[:500].decode("utf-8", "replace")}, False
+            else:
+                from_app = isinstance(parsed, dict) and "error" in parsed
+            raise ApiError(exc.code, parsed, from_app) from None
         except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             raise Unreachable(str(getattr(exc, "reason", exc))) from None
         if raw:
@@ -142,7 +157,7 @@ class Client:
         try:
             return json.loads(data or b"{}")
         except ValueError:
-            raise Unreachable("invalid JSON in response") from None
+            raise ServerError("invalid JSON in response") from None
 
     def call(self, method, path, payload=None):
         body = None if payload is None else json.dumps(payload).encode()

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- One result the work app answers with 5xx no longer holds up the whole host: `deliver` keeps that
+  attempt pending and goes on with the other results and the assigned runs. Only a missing connection
+  or a timeout ends the pass. Half a character in a report (a text cut by bytes, e.g. for `agent-run
+  problem`), which the work app could not store, goes out as U+FFFD.
+
+- A token, rate-limit or proxy error (401, 403, 408, 429, a redirect, a 404 without the work app's
+  JSON) at `finish`, at the bundle upload or at its download is no final refusal any more: the result
+  stays pending and `deliver` sends it later.
+
+- A failed or timed-out `ps` no longer makes `deliver` take a live runner for dead and settle its
+  attempt as `failed` or `unknown`.
+
 - A result the work app would refuse with 400 no longer leaves the run `running` for good: `finish`
   sends the report, handoff reason and deploy result without NUL characters and within the work
   app's limits (200,000 and 4,000 characters; the middle is left out, `result.json` keeps the whole

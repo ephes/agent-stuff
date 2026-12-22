@@ -75,7 +75,10 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
 7. When the worker exits, the runner waits until the group is empty (children it left behind get
    5 min, then the group is stopped), writes `result.json` atomically and then calls `finish`.
    If the work app is away, `result.json` (and a bundle) stay as the spool for `deliver`. An answer
-   that breaks off counts as away. The report goes out without NUL characters and with at most
+   that breaks off counts as away. So does an answer that decides nothing about the result: 401, 403,
+   408, 429, a redirect, or a 404 that is not the work app's JSON (token, rate limit, proxy). The
+   report goes out without NUL characters, with half a character (a cut surrogate pair) replaced by
+   U+FFFD, and with at most
    200,000 characters, a handoff reason or deploy result with at most 4,000 (the work app's limits):
    a longer text loses its middle, `result.json` keeps all of it.
 
@@ -375,8 +378,9 @@ After the worker exits:
   retries within the delivery deadline. With no response length, the digest still decides
   whether the bytes match. If the download remains interrupted, the fresh clone fails
   (network, timeout), or a restored work app answers 404 (attempt or bundle unknown; the bundle
-  is uploaded again), the spool stays pending for `deliver`. Other spools proceed. After 6 h
-  from the first such failure (`AGENT_RUN_PROOF_GIVE_UP`, seconds),
+  is uploaded again), the spool stays pending for `deliver`. Other spools proceed. A token or proxy
+  error (as for `finish`, above) keeps it pending too, without a time limit. After 6 h
+  from the first of the other failures (`AGENT_RUN_PROOF_GIVE_UP`, seconds),
   the handoff is settled as `blocked` with the last reason, so the attempt ends and frees
   its slot. Only a proof that ran and did not give the head blocks the handoff at once. A failed or cancelled run
   sends no handoff; its report names where the commits stay.
@@ -444,7 +448,9 @@ and retry `deliver`. During restore, `resync` reports the number of attempts ski
 damaged files and exits 1 if any were skipped. Keep dispatch paused and repeat `resync`
 after repair.
 A missing result is normal for an unfinished attempt. A work-app outage during delivery
-still stops the pass.
+(no connection, timeout) still stops the pass. A 5xx answer or one that is no JSON does not: the app may fail on that one
+result only. The attempt stays pending, and the rest of the pass, assigned runs included, goes on
+with one try per attempt.
 
 - `deliver` (LaunchAgent every 5 min, both hosts): sends every `result.json` without
   `delivered.json` whose runner is gone (a live runner delivers itself; one deliverer per
@@ -453,7 +459,8 @@ still stops the pass.
   clerk merge `resync` is restoring: it stays pending until the app accepts a retry or a later
   `resync` finds the attempt ended in the app). An attempt
   without result whose runner (pid **and** start time) is gone **and** whose process group is
-  empty is settled: before the worker was spawned `failed, model_ran=false`, afterwards
+  empty is settled (when `ps` gives no answer and the pid exists, `deliver` waits for a later tick):
+  before the worker was spawned `failed, model_ran=false`, afterwards
   `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. An
   attempt created before the host's last boot (`sysctl kern.boottime`, `/proc/stat` on Linux;
   `AGENT_RUN_BOOT_TIME` overrides it) is dead for sure: it is settled at once, without the process

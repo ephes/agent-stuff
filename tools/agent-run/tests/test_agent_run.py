@@ -285,10 +285,21 @@ class StoreAndProcTests(Base):
             time.sleep(0.1)
         self.assertTrue(proc.group_empty(p.pid))
 
-    def test_alive_checks_start_time(self):
-        me = os.getpid()
-        self.assertTrue(proc.alive(me, proc.start_time(me)))
-        self.assertFalse(proc.alive(me, "Thu Jan 1 00:00:00 1970"))
+    def test_gone_needs_proof(self):
+        me, dead = os.getpid(), dead_pgid()
+        started = proc.start_time(me)
+        self.assertIs(False, proc.gone(me, started))
+        self.assertTrue(proc.gone(me, "Thu Jan 1 00:00:00 1970"))
+        self.assertTrue(proc.gone(None, started))
+        self.assertTrue(proc.gone(dead, started))
+        self.assertIsNone(proc.gone(me, None))  # ps failed when the runner recorded itself
+        for error in (OSError("no ps"), subprocess.TimeoutExpired("ps", 20)):
+            with mock.patch.object(proc.subprocess, "run", side_effect=error):
+                self.assertIsNone(proc.gone(me, started))
+                self.assertTrue(proc.gone(dead, started))
+        failed = subprocess.CompletedProcess("ps", 1, stdout="Thu Jan\n", stderr="")
+        with mock.patch.object(proc.subprocess, "run", return_value=failed):
+            self.assertIsNone(proc.gone(me, started))
 
 
 class RunTests(Base):
@@ -1798,6 +1809,73 @@ class DeliverTests(Base):
         self.assertTrue(runner.deliver_attempt(self.client, adir))
         self.assertEqual(1, len(self.st.finish_bodies))
 
+    def test_a_result_the_app_cannot_store_does_not_hold_up_the_others(self):
+        for name, aid in (("p1", "a" * 32), ("p2", "b" * 32)):
+            adir = self._fake_attempt(name, "ended")
+            os.rename(adir, adir.with_name(aid))
+            self.st.attempts[aid] = dict(self.st.attempts.pop(adir.name), attempt_id=aid)
+            adir = adir.with_name(aid)
+            store.update_json(adir / "attempt.json", attempt_id=aid)
+            runner.write_result(adir, runner.make_result("finished", 0, name, True))
+        self.st.add_run(name="q1", assigned_host="studio")
+        for status in (500, 502, 200):
+            self.st.answers = [("a" * 32 + "/finish", status, b"<h1>error</h1>")] * 50
+            with mock.patch.object(ticks, "spawn") as spawn:
+                self.assertEqual(1, ticks.deliver(self.client))
+            spawn.assert_called_once_with("q1")
+        self.assertEqual(["p2"], [b["report"] for b in self.st.finish_bodies])
+        self.st.answers = []
+        self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+        self.assertEqual(["p2", "p1"], [b["report"] for b in self.st.finish_bodies])
+
+    def test_half_a_character_in_a_recorded_problem_is_replaced(self):
+        adir = self._fake_attempt("p3", "running")
+        store.ensure_dir(adir / "logs")
+        cut = "Gerät".encode()[:4].decode("utf-8", "surrogateescape")  # as `head -c 4` in the shell
+        self.assertEqual(0, problems.record(adir, adir.name, [cut]))
+        runner.write_result(adir, runner.make_result("finished", 0, "ok" + problems.section(adir), True))
+        self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+        self.assertIn("1. Ger\ufffd\n", self.st.finish_bodies[-1]["report"])
+
+    def test_token_and_proxy_errors_are_no_refusal(self):
+        page, answer = b"<h1>no route</h1>", b'{"error": "not now"}'
+        for n, (status, body) in enumerate([(401, answer), (403, answer), (408, page), (429, page),
+                                            (404, page), (404, b""), (404, b"[]"), (302, b"")]):
+            with self.subTest(status=status, body=body):
+                adir = self._fake_attempt(f"r{n}", "ended")
+                runner.write_result(adir, runner.make_result("finished", 0, "ok", True))
+                self.st.answers = [("/finish", status, body)]
+                self.assertEqual(1, ticks.deliver(self.client, start_assigned=False))
+                self.assertFalse((adir / "delivered.json").exists())
+                self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+                self.assertEqual("finished", self.st.runs[f"r{n}"]["state"])
+        # the work app's own 404: it does not know the attempt, a final answer
+        adir = self._fake_attempt("r9", "ended")
+        runner.write_result(adir, runner.make_result("finished", 0, "ok", True))
+        self.st.attempts.clear()
+        self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+        self.assertEqual(404, store.read_json(adir / "delivered.json")["status"])
+
+    def test_a_cancel_is_not_missed_when_the_run_cannot_be_read(self):
+        adir = self._fake_attempt("r1", "ended")
+        runner.write_result(adir, runner.make_result("failed", 143, "ok", True, interrupted=True))
+        self.st.cancel.add("r1")
+        self.st.answers = [("/r1", 401, b'{"error": "token"}')]
+        self.assertEqual(1, ticks.deliver(self.client, start_assigned=False))
+        self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+        self.assertEqual("cancelled", self.st.finish_bodies[-1]["state"])
+
+    def test_a_failing_ps_does_not_settle_the_attempt_of_a_live_runner(self):
+        adir = self._fake_attempt("d9", "started", runner_pid=os.getpid())
+        store.update_json(adir / "attempt.json", runner_start=proc.start_time(os.getpid()))
+        with mock.patch.object(proc, "start_time", return_value=None):
+            ticks.deliver(self.client, start_assigned=False)
+            self.assertFalse((adir / "result.json").exists())
+            # the pid is another process: the runner cannot have outlived the reboot
+            with mock.patch.dict(os.environ, AGENT_RUN_BOOT_TIME=str(time.time() + 60)):
+                ticks.deliver(self.client, start_assigned=False)
+        self.assertTrue((adir / "delivered.json").exists())
+
     def test_live_runner_is_left_to_deliver_itself(self):
         adir = self._fake_attempt("d9", "ended", runner_pid=os.getpid())
         store.update_json(adir / "attempt.json", runner_start=proc.start_time(os.getpid()))
@@ -1974,6 +2052,26 @@ class HandoffTests(Base):
         self.assertEqual([], self.st.finish_bodies)
         self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
         self.assertEqual("stored", self.st.runs["i9"]["handoff_state"])
+
+    def test_token_and_proxy_errors_do_not_block_the_handoff(self):
+        self.remote()
+        page = b"<h1>no route</h1>"
+        for n, (method_path, status, body) in enumerate([
+                ("/bundle", 401, b'{"error": "token"}'), ("/bundle", 429, page), ("/bundle", 404, page)]):
+            for skip in (0, 1):  # the upload, the download
+                with self.subTest(status=status, skip=skip):
+                    name = f"t{n}{skip}"
+                    path = f"/{name}{method_path}" if skip else method_path
+                    self.st.answers = [(path, status, body)]
+                    r = self.impl_run(name, "echo x > a && git add a && git commit -qm c",
+                                      AGENT_RUN_PROOF_GIVE_UP="-1")
+                    self.assertEqual(1, r.returncode, r.stderr)
+                    self.assertIn("delivery pending", r.stderr)
+                    self.assertEqual([], self.st.answers)
+                    ho = store.read_json(self.only_attempt(name) / "result.json")["handoff"]
+                    self.assertEqual("bundle", ho["state"], ho)
+                    self.assertEqual(0, ticks.deliver(self.client, start_assigned=False))
+                    self.assertEqual("stored", self.st.runs[name]["handoff_state"])
 
     def test_pending_handoff_is_settled_after_the_give_up_time(self):
         r = self.run_with_remote_outage("i10", AGENT_RUN_PROOF_GIVE_UP="-1")

@@ -15,7 +15,10 @@ STARTING_GRACE_S = 600   # attempts younger than this in "starting" are left alo
 
 
 def _runner_dead(att):
-    return not proc.alive(att.get("runner_pid"), att.get("runner_start"))
+    """Proven only: when ``ps`` gives no answer, a runner whose pid exists counts as alive, unless
+    the host was rebooted since."""
+    gone = proc.gone(att.get("runner_pid"), att.get("runner_start"))
+    return bool(before_boot(att)) if gone is None else gone
 
 
 REBOOTED = runner.REBOOTED
@@ -198,7 +201,7 @@ def _read_result(adir, att):
     return res
 
 
-def _deliver_attempt(client, adir):
+def _deliver_attempt(client, adir, deadline=None):
     """False counts as pending. Live attempts are the runner's responsibility."""
     if (adir / "delivered.json").exists():
         return True
@@ -247,21 +250,26 @@ def _deliver_attempt(client, adir):
             except OSError as exc:
                 runner.log(f"{adir.parent.name}/{adir.name}: result not written ({exc}); pending")
                 return False
-        return runner.deliver_locked(client, adir, att, res)
+        return runner.deliver_locked(client, adir, att, res, deadline)
 
 
 def deliver(client, start_assigned=True):
     """One tick: deliver spooled results, settle dead attempts, start runs assigned to this host.
     Returns the number of attempts still pending."""
-    pending = 0
+    pending, deadline = 0, None
     drop_stray_signals()
     for name, aid, adir in store.attempts():
         try:
-            if not _deliver_attempt(client, adir):
+            if not _deliver_attempt(client, adir, deadline):
                 pending += 1
         except SpoolError as exc:
             runner.log(f"deliver {name}/{aid}: unreadable or invalid {exc}")
             pending += 1
+        except api.ServerError as exc:
+            # Perhaps the app fails on this one result only: it must not hold up the others. They get
+            # one try each, so that an app that is away behind its proxy does not cost a deadline each.
+            runner.log(f"deliver {name}/{aid}: no usable answer ({exc}); delivery stays pending")
+            pending, deadline = pending + 1, 0
         except api.Unreachable as exc:
             runner.log(f"deliver {name}/{aid}: work app unreachable ({exc})")
             return pending + 1  # the app is away: the rest waits for the next tick
