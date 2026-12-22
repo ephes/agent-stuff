@@ -24,7 +24,8 @@ and mails the owner a "a password is required" warning. The hook refuses
 The rule is deliberately coarse: it does not work out whether the `sudo` runs
 remotely (command, heredoc, here-string, pipe, `RemoteCommand`) or locally. A
 command that needs a non-root login and sudo elsewhere goes into two tool
-calls. Heredoc bodies written by `cat`, `tee` or Python (a brief, a script
+calls. Heredoc bodies written by `cat`, `tee` or Python (`python3.14` and
+`uv run python` too, also after `VAR=value`; a brief, a script
 saved to a file) do not count, unless the writer is piped on
 (`cat <<'EOF' | bash`) or an unquoted body holds a `$(...)` or backtick
 substitution; every other heredoc counts. Backslash-newline continuations

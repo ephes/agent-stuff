@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Heredocs for Python are recognised as data in more spellings: a versioned interpreter
+  (`python3.14 -`), assignments before it (`X=1 python3 -`) and `uv run python -`. Their bodies were
+  read as shell and harmless scripts refused.
+
 - New: a Claude Code `PreToolUse` hook for the Bash tool that refuses a command (exit 2, reason
   on stderr) holding `sudo` and an `ssh` call in command position whose login is not shown to be
   root. The user is resolved as ssh does (first of `-l`, `-o User` and `user@`, split at the last

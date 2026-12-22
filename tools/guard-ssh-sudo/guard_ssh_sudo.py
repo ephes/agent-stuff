@@ -30,7 +30,9 @@ SHELL_C = re.compile(
     r"(?:^|[\s;&|(])(?:[\w.~/-]*/)?(?:ba|z|da|k|fi)?sh"
     r"(?:\s+(?:--[\w-]+|[-+]O\s+\w+|[-+]o\s+\w+|-\w+))*\s+-\w*c\s*$")
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
-DATA_WRITERS = {"cat", "tee", "python", "python3"}
+DATA_WRITER = re.compile(r"cat|tee|python(?:3(?:\.\d+)?)?")
+# ``NAME=value`` before a command; a quoted value with a blank is not one word here and does not match.
+ASSIGNMENT = re.compile(r"""[A-Za-z_]\w*=(?:[^\s'"\\]|'[^\s']*'|"[^\s"\\]*")*""")
 # -o keys no ssh_config Match criterion reads (host, originalhost, user,
 # localuser, command, tagged, sessiontype, localnetwork, exec, version): with
 # only these, `ssh -G -- <host>` still shows the user the real call gets.
@@ -258,8 +260,12 @@ def strip_data_heredocs(command):
         code = re.sub(r"(?:^|(?<=[\s;&|(]))#.*$", "", line)  # drop a comment
         for m in HEREDOC.finditer(code):
             head = re.split(r"&&|\|\||[;|&(]", code[:m.start()])[-1].split()
+            while head and ASSIGNMENT.fullmatch(head[0]):
+                head.pop(0)
+            if head[:2] == ["uv", "run"]:
+                del head[:2]
             piped = "|" in code[m.end():]
-            data = bool(head) and head[0].rsplit("/", 1)[-1] in DATA_WRITERS and not piped
+            data = bool(head) and bool(DATA_WRITER.fullmatch(head[0].rsplit("/", 1)[-1])) and not piped
             body = []
             while i < len(lines):
                 end = lines[i].lstrip("\t") if m.group(1) else lines[i]

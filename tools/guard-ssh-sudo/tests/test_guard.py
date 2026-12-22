@@ -157,6 +157,16 @@ class Heredocs(Base):
         self.assertAllowed("cat > brief.md <<-EOF\n\tnever ssh jochen@host sudo\n\tEOF")
         self.assertAllowed("ssh macmini date & cat > notes <<'EOF'\nssh macmini sudo true\nEOF")
 
+    def test_python_spellings(self):
+        # a real non-root ssh beside a script that only names sudo
+        body = " <<'PY'\nprint('sudo true')\nPY\nssh macmini date"
+        for writer in ("python3.14 -", "/opt/homebrew/bin/python3.14 -", "X=1 python3 -",
+                       'PYTHONPATH="$PWD" Y=\'\' python3 -', "uv run python -", "X=1 uv run python3.14 -"):
+            self.assertAllowed(writer + body)
+        for reader in ("X=1 bash -s", "X=1 ssh macmini bash -s", 'X="a python3 b" bash -s', "uv run bash -s",
+                       "python3.14-shell -", "X=1 python3 - | bash -s"):
+            self.assertBlocked(reader + " <<'EOF'\nssh macmini sudo true\nEOF")
+
     def test_scripts_stay(self):
         self.assertBlocked("bash -s <<'EOF'\nssh macmini sudo true\nEOF")
         self.assertBlocked("timeout 30 bash -s <<'EOF'\nssh macmini sudo true\nEOF")
