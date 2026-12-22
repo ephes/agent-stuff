@@ -28,6 +28,7 @@ wins.
 - Unclear points inside the brief's goal (design, scope, which of two readings): decide on the evidence (code, docs, tests, history) and give your reasoning in the final message (owner 2026-12-09: "nie gefragt, nie geparkt"). Skip a slice only when something outside your control blocks it (an access or tool the sandbox lacks, a real C-class owner decision); name the blocker and continue with the next independent one.
 
 ## Limits
+- Probes on real servers send the owner no error reports: before the first command on a staging or production host read `coordination/rules/common.md`, "Probes on real servers" (the one copy of the rule), and follow it.
 - Deploy and access hosts only as authorized by the brief. No releases, tags, feature-branch pushes, remote branch deletion, force pushes, pull requests or work-app writes. Read-only scouts do not push.
 
 ## Review gate (through the runner's review relay; overrides every older review rule in the brief)

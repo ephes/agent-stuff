@@ -11,6 +11,10 @@
   snapshot with a commit not known to be pushed). It used to delete all of them. The cool-down file
   of a queued run (`blocked.json`) stays for 14 days, and a linked directory is never followed.
 
+- `gc` keeps an expired attempt with a loose file in its log directory: a patch, a diff or any other
+  non-empty file the runner did not write there itself. The reason names the file (`loose file
+  logs/<path>`). It used to delete such files unseen.
+
 - A start `codex-quota-guard` refuses because the limits are unknown names that reason.
 
 - One result the work app answers with 5xx no longer holds up the whole host: `deliver` keeps that

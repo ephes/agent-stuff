@@ -8,7 +8,7 @@ harnesses with their own changelog record their changes there.
 - `rules/common.md`: probes on real servers send the owner no error reports. Deliberate errors are
   reproduced only locally or on staging, and one-off commands such as `manage.py shell` run there
   and on production with an empty Sentry DSN and without admin mail. The rule names the way that
-  works for Django sites.
+  works for Django sites. `rules/codex-common.md` points Codex workers to it.
 
 - `codex-quota-guard` no longer says OK when it does not know. When the live reading fails, a local
   reading older than 30 minutes blocks (`Codex limits unknown: ...`, exit 3) instead of deciding;

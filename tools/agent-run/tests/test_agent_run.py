@@ -1848,6 +1848,7 @@ class DeliverTests(Base):
         (kept["unsaved bundle logs/x.bundle"] / "logs").mkdir()
         (kept["unsaved bundle logs/x.bundle"] / "logs" / "x.bundle").write_text("x")
         (kept["git checkout logs/clone"] / "logs" / "clone" / ".git").mkdir(parents=True)
+        (kept["git checkout logs/clone"] / "logs" / "clone" / "README.md").write_text("x")
         (kept["unreadable or invalid result.json"] / "result.json").write_text("{")
         dry = ticks.gc_rows(dry_run=True)
         self.assertEqual({str(a): why for why, a in kept.items()}, {r["path"]: r["keep"] for r in dry if r["keep"]})
@@ -1856,6 +1857,33 @@ class DeliverTests(Base):
         gone = [str(p) for a in (proven, clerk, cache) for p in (a, a.parent)]
         self.assertEqual(sorted(gone), sorted(r["path"] for r in dry if not r["keep"]))
         self.assertEqual(sorted(gone), sorted(r["path"] for r in ticks.run_gc() if not r["keep"]))
+        for adir in kept.values():
+            self.assertTrue((adir / "attempt.json").exists(), adir)
+
+    def test_gc_keeps_loose_files_in_the_log_directory(self):
+        def logs(name, files, **att):
+            adir = self._expired(name, **att)
+            for rel, text in files.items():
+                path = adir / "logs" / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            return adir
+
+        request = "review-relay/20261201T120000-0a1b2c3d.json"
+        gone = [logs("own", {"problems.jsonl": "{}", request: "{}", "empty.patch": ""}),
+                logs("codex-clerk", {"journal.jsonl": "{}"}, run={"name": "codex-clerk", "kind": "clerk"},
+                     clerk_journal_in_logs=True)]
+        kept = {name: logs(name, {rel: "x"}) for name, rel in {
+            "patch": "work.patch", "deep": "out/a/work.diff", "note": "result.md", "output": "gate.log",
+            "in-relay": "review-relay/note.json", "no-clerk": "journal.jsonl"}.items()}
+        kept["link"] = self._expired("link")
+        (kept["link"] / "logs").mkdir()
+        (kept["link"] / "logs" / "dangling").symlink_to("nowhere")
+        reasons = {"patch": "work.patch", "deep": "out/a/work.diff", "note": "result.md", "output": "gate.log",
+                   "in-relay": "review-relay/note.json", "no-clerk": "journal.jsonl", "link": "dangling"}
+        self.assertEqual({str(kept[n]): f"loose file logs/{rel}" for n, rel in reasons.items()},
+                         {r["path"]: r["keep"] for r in ticks.gc_rows(dry_run=True) if r["keep"]})
+        self.assertEqual(sorted(map(str, gone)), sorted(ticks.gc()))
         for adir in kept.values():
             self.assertTrue((adir / "attempt.json").exists(), adir)
 

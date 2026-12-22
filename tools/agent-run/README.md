@@ -531,11 +531,15 @@ with one try per attempt.
   An expired attempt stays, with the reason in the output, while its runner or worker group still
   runs, when the work app refused its result (`refused` in `delivered.json`), when its files are
   damaged, or when it may hold the only copy of some work: a bundle the work app has not proved, a
-  git checkout outside the review snapshots, a report the work app took only shortened, a final
-  message (`report.out`) that is not in the delivered report, or a review snapshot with a branch
-  tip or reviewed commit that no remote branch in `~/projects/<clone name>` (`AGENT_RUN_PROJECTS`)
-  contains. That check runs offline and
-  compares commit ids, so work that landed rebased stays too; look at it and delete it by hand.
+  git checkout outside the review snapshots, a loose file under `logs/`, a report the work app took
+  only shortened, a final message (`report.out`) that is not in the delivered report, or a review
+  snapshot with a branch tip or reviewed commit that no remote branch in `~/projects/<clone name>`
+  (`AGENT_RUN_PROJECTS`) contains. That check runs offline and compares commit ids, so work that
+  landed rebased stays too; look at it and delete it by hand.
+  A loose file is every non-empty file under `logs/` the runner does not write there itself (it writes
+  `problems.jsonl`, the requests `review-relay/<id>.json` and a Codex clerk's `journal.jsonl`): a
+  patch or notes, but also a worker's test log or cache. `gc` does not compare it with any
+  repository, so it stays even when its change is pushed.
   `gc --dry-run` changes nothing and lists directory, age since the delivery, size and the reason
   something stays; `--days 0` shows everything delivered so far.
 - `gc` once a day: with `AGENT_RUN_GC_DAILY=1` in its environment `deliver` runs `gc` after its own

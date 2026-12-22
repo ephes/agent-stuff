@@ -447,17 +447,30 @@ def _hold_reason(adir):
             if here == os.path.join(relay.RESULTS, "snap"):
                 dirs[:] = []  # checked below
                 continue
-            for name in files:
-                if name.endswith(".bundle") and not (saved and (here, name) == (".", "handoff.bundle")):
-                    return f"unsaved bundle {os.path.normpath(os.path.join(here, name))}"
             # uv marks its caches with an empty .git file.
             if ".git" in dirs or (".git" in files and os.path.getsize(os.path.join(root, ".git"))):
                 return f"git checkout {here}"
+            for name in files:
+                path = os.path.normpath(os.path.join(here, name))
+                if name.endswith(".bundle") and not (saved and path == "handoff.bundle"):
+                    return f"unsaved bundle {path}"
+                if path.startswith("logs" + os.sep) and not _runner_log(adir, path) \
+                        and os.lstat(os.path.join(root, name)).st_size:
+                    return f"loose file {path}"
         return relay.unpublished(adir)
     except SpoolError as exc:
         return f"unreadable or invalid {exc}"
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         return f"could not be checked ({type(exc).__name__})"
+
+
+def _runner_log(adir, path):
+    """Whether the runner itself writes the file ``path`` (relative to ``adir``) under ``logs``."""
+    if adir / path in (problems.path(adir), store.clerk_journal(adir)):
+        return True
+    folder, name = os.path.split(path)
+    return (folder == os.path.join("logs", relay.REQUESTS) and name.endswith(".json")
+            and relay.ID_RE.match(name[:-len(".json")]) is not None)
 
 
 def _raise(exc):
