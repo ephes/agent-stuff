@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A run lock that cannot be opened (`Operation not permitted`, for example inside the Codex sandbox) is a
+  one-line refusal with exit 2 instead of a traceback. It says to leave the checkout in place.
+
 - A nested git repository (bare ones and linked worktrees included) anywhere in a checkout, also
   below `.cache/`, `build/`, `.build/` or in a virtualenv, makes the checkout class C, and a removal
   refuses it. Before, the built-in names hid it, and commits that were never pushed went with the

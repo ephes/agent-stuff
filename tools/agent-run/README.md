@@ -130,6 +130,14 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   one) or two different headers refuse the start (exit 2, nothing runs), for Claude and Codex
   alike. Codex briefs get `rules/codex-common.md`; `brief-kind: deploy` adds the shared
   `brief-deploy.md` block with its workspace filled.
+- **Review path**: every Claude brief gets a note that names `codex-review-loop` as the command to
+  start directly and says that a Claude run has no review relay. The provider is picked after the
+  brief was written, so a brief may name the Codex way. `agent-run review` in a Claude run says the same
+  at once (exit 2) instead of waiting 15 s for a relay. Only for an explicit owner request for a Claude
+  review do both name `claude-review-loop` (`--reviewer claude`).
+- **`brief-needs: xcode`** (first 15 lines of the brief): the run builds or tests iOS or Swift code.
+  Swift starts a sandbox of its own, which the Codex sandbox refuses, so a Codex start is refused
+  before any model runs (exit 2, `needs a Claude account`). Any other value refuses the start.
 - Every brief (Claude and Codex) ends with a `Clock:` line: the attempt's recorded start
   (`started_at`) in UTC, so the worker can pace long steps (the rules' ~10-hour bound) against
   `date -u`.
@@ -152,7 +160,8 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   <gpt-6.2-sol|gpt-6.2-astra|gpt-6.3-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
   sandbox_workspace_write.network_access=true -c approval_policy=never --add-dir ~/.cache/uv
   --add-dir ~/.claude --add-dir ~/.cargo --add-dir ~/.npm --add-dir ~/.cache/heavy-slot
-  --add-dir ~/.cache/prek --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o
+  --add-dir ~/.cache/prek --add-dir ~/.cache/daybook-tests --add-dir ~/Library/Caches/pip-audit
+  --add-dir <attempt>/logs -C ~/workspaces/ws-<name> -o
   <attempt>/report.out -`, nice 5. Any other model or effort is refused (no model below
   GPT-6.2). `coordination/rules/codex-common.md` is appended with its `__W__`/`__L__`
   placeholders filled. The sandbox cannot write uv's tool directories or prek's default home, so
@@ -162,6 +171,10 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   `~/.cache/uv`) and `PREK_HOME=~/.cache/prek` (shared, so hook environments are not rebuilt per
   run). `ps`, `nice` and `setpriority` stay blocked: Codex offers no setting that opens them in
   its seatbelt profile (codex-cli 0.177), so tests that need them are open checks to report.
+  `~/.cache/daybook-tests` (daybook's journal tests need a private folder under the home directory)
+  and `~/Library/Caches/pip-audit` (no setting moves it) are created and opened by themselves, not
+  their parents. The lock of `workspace-gc` stays closed: with it open a removal is refused all the
+  same, because the Codex process itself works in that workspace.
 - **Review relay** (Codex only): the runner serves the worker's review gate outside the sandbox
   (next section).
 - check-push-remote: `tools/guard-projects/bin` is on every worker's PATH (the rules name the
@@ -276,7 +289,8 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   `--verdicts accepted:N --continue-after "#N: <normal-use trigger>"` if the verdict
   has not been recorded. For the other reasons see codex-review-loop SKILL.md,
   "Round gate and verdicts". With `--reviewer claude`, apply the same round rule
-  in the caller. Without `<attempt>/relay/ready.json` (no relay: an older
+  in the caller. In a Claude run it refuses at once and names the direct command.
+  Without `<attempt>/relay/ready.json` (no relay: an older
   runner) it gives up after 15 s with exit 2. On its own timeout it only stops waiting: the
   review of those fixed commits may still run and its result still lands there.
 - A thread of the runner (started for every Codex attempt, stopped when the worker's group ends)

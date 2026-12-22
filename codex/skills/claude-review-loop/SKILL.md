@@ -150,7 +150,9 @@ calls are allowed only under `<run-dir>/workspace`.
 - A file-tool call outside the workspace that Claude answers with exactly its
   `dontAsk` denial is recorded in `denied_tool_uses` (`denied:` line) and the
   review continues; any other answer, or a verdict before the answer, makes
-  the result `INVALID`.
+  the result `INVALID`. Bash returns to the copy's root after every command
+  (`CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`), so relative paths mean the
+  same to Claude and to this check, also after a `cd`.
 - Bash errors land in `bash_failures` (`kind` `sandbox`, `permission` or
   `failed`). A sandbox refusal sets `bash_unavailable` and prints `BASH
   UNAVAILABLE:`: the verdict then rests on reading the source, so do not

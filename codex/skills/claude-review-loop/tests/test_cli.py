@@ -1046,6 +1046,15 @@ class TestClaudeCmd(unittest.TestCase):
             self.assertTrue(env[key].startswith(os.path.realpath("/ws/home")))
         self.assertNotIn("HOME", env)
 
+    def test_reviewer_bash_returns_to_the_copy_after_a_cd(self):
+        # Claude resolves the file tools' relative paths from Bash's current
+        # directory, the monitor from the copy's root: after a `cd` into a
+        # subdirectory `../..` was the copy itself, and 22 rounds ended INVALID.
+        from claude_review_loop import cli
+        env = cli._reviewer_env(fake_copy("/ws"))
+        self.assertEqual(env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"], "1")
+        self.assertIn("starts in your working directory", cli.REVIEW_INSTRUCTION)
+
     def test_write_prompt_preserves_bundle_carriage_returns(self):
         from claude_review_loop import cli
         with tempfile.TemporaryDirectory() as root:

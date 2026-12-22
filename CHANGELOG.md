@@ -5,6 +5,22 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- The review path no longer depends on the brief: a Claude run starts `codex-review-loop` itself, a Codex
+  run uses `agent-run review`. `rules/common.md`, `claude-common.md`, `brief-code.md` and
+  `codex-common.md` say so, and `multi-agent-coordination` tells coordinators to leave the command out.
+
+- iOS and Swift builds go to Claude runs. `multi-agent-coordination` marks them with
+  `brief-needs: xcode`; `rules/codex-common.md` tells Codex workers to report such a build as an open
+  check. Codex workers also leave `workspace-gc remove` to the daily run.
+
+- `claude-review-loop`: a round is no longer `INVALID` because the reviewer changed into a subdirectory
+  and used a relative path that stayed inside its copy. Bash now returns to the copy's root after every
+  command. Calls that leave the copy are still denied by Claude and checked as before.
+
+- `coordinator-start`: Happy can list and cancel scheduled messages (checked in Happy 2026.12.5). The
+  recurring check uses that list to find its pending link and to remove doubled ones. The prompts and
+  their versions stay the same, so running checks go on.
+
 - `rules/common.md`: probes on real servers send the owner no error reports. Deliberate errors are
   reproduced only locally or on staging, and one-off commands such as `manage.py shell` run there
   and on production with an empty Sentry DSN and without admin mail. The rule names the way that
@@ -105,7 +121,7 @@ harnesses with their own changelog record their changes there.
   check is a chain of `schedule_message` to itself, each check planning the next on the same schedule;
   the `coord-<topic>` heartbeat note carries the pending link (`next <slot> by <agent id>`), written by
   the fenced heartbeat before the next message is planned, so a restart or a second chain plans nothing
-  while one is pending (Happy cannot list or cancel scheduled messages; a chain the owner cancels ends
+  while one is pending (a chain the owner cancels ends
   silently and shows as `coord-stale`). A session started in a thread registers nothing and waits for
   the task. Stamm prompt v9 and topic prompt v3: before
   every ack the run's item goes to the checked stage, commit and next action; every check runs `work

@@ -636,6 +636,12 @@ def main(argv: list[str] | None = None, *, signals: sig_mod.Signals | None = Non
         except runlock.Busy as exc:
             out.write(f"{rep.now_iso()} BUSY, nothing done: {rep.escape(exc)}\n")
             return EXIT_BUSY
+        except PermissionError as exc:
+            out.write(f"{rep.now_iso()} REFUSED, nothing done: cannot open the run lock: "
+                      f"{rep.escape(exc)}. In a sandboxed run leave the checkout in place: a removal "
+                      "from there is refused anyway while the run works in that workspace, and the "
+                      "daily run removes a published checkout.\n")
+            return 2
     try:
         sig = _signals(a, signals)
         return {"scan": cmd_scan, "remove": cmd_remove, "report": cmd_report}[a.cmd](a, sig, out)

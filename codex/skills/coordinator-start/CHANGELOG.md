@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Happy can list and cancel scheduled messages (`list_scheduled_messages`, `cancel_scheduled_message`,
+  checked in Happy 2026.12.5); section 8 said it could not. The chain now takes its pending link from that
+  list and cancels doubled links and the old link after a handover or a new prompt, but only messages it
+  knows by id as its own check (the list shows no text). Without the list the marker in the heartbeat note
+  and the conversation decide as before. The prompts are unchanged.
+
 - Coordination inboxes in Stamm v10, topic v5 and Journal v5. Reload all three
   after the work app and CLI update. Each lead checks marked notes and confirms
   results. The Stamm follows up on entries older than one hour.

@@ -30,14 +30,13 @@ import time
 import uuid
 from pathlib import Path
 
-from . import launch, proc, rules, store
+from . import launch, proc, store
 
-AGENT_STUFF = Path(rules.COORD).parent
 REVIEWERS = {
     # name: (harness, environment variable overriding it (tests), fixed arguments)
-    "claude": (AGENT_STUFF / "codex/skills/claude-review-loop/bin/claude-review-loop",
+    "claude": (launch.CLAUDE_REVIEW_LOOP,
                "AGENT_RUN_RELAY_CLAUDE_REVIEW", ["--model", "claude-opus-5-5", "--effort", "high"]),
-    "codex": (AGENT_STUFF / "claude/skills/codex-review-loop/bin/codex-review-loop",
+    "codex": (launch.REVIEW_LOOP,
               "AGENT_RUN_RELAY_CODEX_REVIEW", ["--model", launch.REVIEW_MODEL, "--effort", "high"]),
 }
 DEFAULT_REVIEWER = "codex"
@@ -462,6 +461,12 @@ def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, t
     harness output. Returns the exit status (the harness's, 2 when nothing was reviewed)."""
     out, err = out or sys.stdout, err or sys.stderr
     adir, repo = Path(adir), os.path.abspath(repo)
+    dispatch = (store.read_json(adir / "attempt.json") or {}).get("dispatch") or {}
+    if dispatch and (dispatch.get("provider") or launch.provider_of(dispatch.get("pool"))) != "codex":
+        print("agent-run review: this is a Claude run; only Codex runs have a review relay. Nothing was"
+              " reviewed. Start the reviewer directly: python3"
+              f" {REVIEWERS[reviewer or DEFAULT_REVIEWER][0]} (read its SKILL.md first)", file=err)
+        return 2
     dirty = subprocess.run(["git", "-C", repo, *CLIENT_GIT, "status", "--porcelain"],
                            capture_output=True, text=True)
     if dirty.returncode != 0:

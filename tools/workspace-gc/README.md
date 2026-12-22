@@ -587,6 +587,8 @@ step or run limit and makes the borrowed-objects walk run for every removal.
   descriptor once, even if unlocking fails. If both operations report OS
   errors, release reports the unlock error. The CLI writes release errors to
   stderr and preserves the command's exit status or original exception.
+  A lock file that cannot be opened for lack of permission (a sandboxed run) ends
+  the run with `REFUSED, nothing done: cannot open the run lock` and exit 2.
   A dry-run `scan` takes no lock.
 
 ## Removal guards

@@ -481,6 +481,18 @@ add-on) and:
   rules. For a deploy name the service, target hosts, windows and restrictions.
   Create a direct-delivery worker or implementation run with `--repo owner/name`
   and `--integrates`. Change the blocks in the repo and reference them in briefs.
+- **No review command in a brief**: the work app picks the provider at the
+  start (`account_override` can change it), and the way to the reviewer differs:
+  Claude runs start `codex-review-loop` themselves, Codex runs use the review
+  relay (`agent-run review`). agent-run appends the right one. Write only what
+  is special about the review, never the relay or a harness command.
+- **iOS and Swift builds go to Claude**: a run that must build or test iOS or
+  Swift code gets `brief-needs: xcode` in the first 15 lines and a Claude
+  account (`--account claude`; a `worker`, because `implement` takes no fixed
+  account). The Codex sandbox refuses Swift's own sandbox. With the header
+  agent-run refuses a Codex start before any model runs and says why, also
+  when `account_override` moved the run to Codex. Other work in such a
+  repository (backend, docs) may go to Codex without the header.
 - **Small research and plan runs**: the most expensive tenth of Claude runs
   were research and plan briefs with long task texts that read a lot,
   compacted and reviewed their own report. Cut such a brief into questions of
@@ -506,7 +518,8 @@ add-on) and:
   break; about once per repo and day. Name it by telling the worker to run it,
   with the suite, test directory or command; "the gates" or "the full gates"
   mean the pre-merge gate and no more.
-  - Suites with browser, end-to-end, simulator or database-server tests go to
+  - Suites with browser, end-to-end, simulator or database-server tests, and
+    iOS and Swift builds (`brief-needs: xcode`), go to
     a worker with those capabilities: the Codex sandbox blocks
     them, and a Codex worker leaves them out and names the open part
     (`rules/codex-common.md`).

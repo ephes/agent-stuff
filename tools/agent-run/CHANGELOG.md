@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Claude runs are told their review path: the runner appends the direct `codex-review-loop` command to
+  every Claude brief, and `agent-run review` in a Claude run names it at once (exit 2); with
+  `--reviewer claude` (explicit owner request only) it names `claude-review-loop`. Briefs written
+  before the provider was picked sent Claude runs to the review relay, which only Codex runs have.
+
+- Codex runs can write `~/.cache/daybook-tests` and `~/Library/Caches/pip-audit`; nothing else was
+  opened.
+
+- `brief-needs: xcode` marks a run that builds iOS or Swift code. A Codex start is refused with that
+  reason before any model runs, instead of failing in the nested sandbox.
+
 - `gc` can run by itself: `deliver` calls it once a day on a host that sets `AGENT_RUN_GC_DAILY=1`
   (off by default). Nothing ever called it, so the state directory only grew. `gc --dry-run` lists
   directory, age, size and the reason something stays.

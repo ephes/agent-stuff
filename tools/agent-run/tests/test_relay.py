@@ -10,7 +10,7 @@ from unittest import mock
 
 from tests.test_agent_run import BIN, TOOL, Base, git
 
-from agent_run import relay, store, ticks  # noqa: E402
+from agent_run import launch, relay, store, ticks  # noqa: E402
 
 FAKE_REVIEW = TOOL / "tests" / "fake_review.py"
 
@@ -374,6 +374,21 @@ class RelayUnitTests(RelayBase):
                                sleep=lambda _s: None)
         self.assertEqual(2, rc)
         self.assertIn("no review relay", err.getvalue())
+        self.assertFalse(relay.requests_dir(self.adir).exists())
+
+    def test_request_in_a_claude_run_names_the_direct_reviewer_at_once(self):
+        store.write_json(self.adir / "attempt.json", {"dispatch": {"pool": "claude", "provider": "claude"}})
+        err = io.StringIO()
+
+        def no_wait(_s):
+            raise AssertionError("waits for a relay a Claude run never has")
+
+        for reviewer, path in ((None, launch.REVIEW_LOOP), ("claude", launch.CLAUDE_REVIEW_LOOP)):
+            rc = relay.request(self.adir, str(self.repo), "HEAD", reviewer=reviewer, out=io.StringIO(),
+                               err=err, sleep=no_wait)
+            self.assertEqual(2, rc)
+            self.assertIn(f"python3 {path} ", err.getvalue())
+            self.assertTrue(path.is_file())
         self.assertFalse(relay.requests_dir(self.adir).exists())
 
     def test_deliver_waits_for_a_live_review_group(self):

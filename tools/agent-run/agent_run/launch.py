@@ -21,6 +21,8 @@ CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 HEAVY_SLOT_BIN = Path(__file__).resolve().parents[2] / "heavy-slot" / "bin"
 GUARD_BIN = Path(__file__).resolve().parents[2] / "guard-projects" / "bin"  # check-push-remote
 AGENT_RUN_BIN = Path(__file__).resolve().parents[1] / "bin"
+REVIEW_LOOP = Path(__file__).resolve().parents[3] / "claude/skills/codex-review-loop/bin/codex-review-loop"
+CLAUDE_REVIEW_LOOP = Path(__file__).resolve().parents[3] / "codex/skills/claude-review-loop/bin/claude-review-loop"
 NICE = 5
 RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends with your final "
                "message, and background subagents or background shell jobs still running then are "
@@ -28,11 +30,21 @@ RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends
                "before you finish. Read-only Explore subagents in the foreground are welcome for broad "
                "reading across many files: your context then holds their result instead of the file "
                "contents.\n")
+# The brief is written before the work app picks the provider, so it may name the other one's path.
+REVIEW_NOTE = ("\nReview path (runner; replaces any mention of the review relay in this brief): this is a "
+               "Claude run and has no review relay; `agent-run review` works only in Codex runs. Where your "
+               "task includes an independent review, start the reviewer yourself: "
+               f"`python3 {REVIEW_LOOP}` (read the SKILL.md of that skill first), in the background, and "
+               "wait for its result. If it cannot review, report the review as blocked. Only where the brief "
+               f"passes on an explicit owner request for a Claude review: `python3 {CLAUDE_REVIEW_LOOP}`.\n")
 # The working rules a brief names with a `brief-kind:` header (first 15 lines), appended by the runner
 # from coordination/rules instead of a block copied into every brief by hand. Codex has its own
 # work and review rules and shares the deploy block when the brief requests a deploy.
 BRIEF_KINDS = {"report": ("brief-report.md",), "code": ("brief-code.md",),
                "deploy": ("brief-code.md", "brief-deploy.md")}
+# `brief-needs: xcode` (first 15 lines): the run builds or tests iOS or Swift code. Swift's compiler
+# and package manager start a sandbox of their own, which macOS refuses inside the Codex sandbox.
+BRIEF_NEEDS = {"xcode"}
 CLOCK_NOTE = ("\n\nClock: this attempt started at {started} (UTC); `date -u` shows the current time."
               " Pace long steps against it.\n")
 # Claude workers get no rules file appended (Codex gets rules/codex-common.md with the same rule).
@@ -318,6 +330,19 @@ def brief_kind(run):
     return kinds[0] if kinds else None
 
 
+def check_needs(run, provider):
+    """Refuse a run whose ``brief-needs:`` header the provider cannot meet, or an unknown need."""
+    for line in run.get("brief", "").splitlines()[:15]:
+        if not line.startswith("brief-needs:"):
+            continue
+        need = line.partition(":")[2].strip()
+        if need not in BRIEF_NEEDS:
+            raise LaunchRefused(f"refused brief-needs {need[:40]!r} (xcode)", 2)
+        if provider == "codex":
+            raise LaunchRefused("the brief needs iOS or Swift builds (brief-needs: xcode), which the Codex"
+                                " sandbox refuses (sandbox_apply): this run needs a Claude account", 2)
+
+
 def working_rules(kind, ws):
     """The appended working rules of a brief kind, ``__W__`` filled with the run's workspace."""
     return "".join("\n" + rules.read("rules", name).replace("__W__", str(ws))
@@ -340,7 +365,7 @@ def compose_brief(run, provider, ws, logs, clerk=None, started=None, previous=No
     elif run_kind == "clerk" and clerk:
         parts.append(clerk_closing(run, **clerk, provider=provider))
     if provider == "claude":
-        parts.append(RUNNER_NOTE + LOAD_NOTE + problems.NOTE + "\n")
+        parts.append(RUNNER_NOTE + REVIEW_NOTE + LOAD_NOTE + problems.NOTE + "\n")
     if previous:
         parts.append(PREVIOUS_NOTE.format(**previous))
     if started:
@@ -483,6 +508,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None, ru
     logs.mkdir(mode=0o700, exist_ok=True)
     started = clock(started)
     brief_kind(run)  # an unknown kind refuses before anything starts
+    check_needs(run, provider)
     if run_as_of(dispatch, run_as) == "vibe":
         return prepare_vibe(run, adir.name, dispatch, adir, provider, started)
     previous = previous_report(adir, run, store.host())
@@ -514,6 +540,12 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None, ru
         # the shared ~/.cache/prek like the uv cache, so hook environments are not rebuilt per run.
         prek = Path(env.get("HOME", "~")).expanduser() / ".cache/prek"
         prek.mkdir(parents=True, exist_ok=True)
+        # daybook's journal tests need a private folder under the home directory, and pip-audit has no
+        # setting for its cache: exactly these two folders are writable, not their parents.
+        caches = [Path(env.get("HOME", "~")).expanduser() / part
+                  for part in (".cache/daybook-tests", "Library/Caches/pip-audit")]
+        for cache in caches:
+            cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         # The tool bin directory is writable by the sandboxed worker and survives into the next
         # attempt (same workspace), so it never goes on PATH: the quota guard and `codex` itself
         # are found through PATH outside the sandbox. A worker calls such a tool with `uvx` or by
@@ -529,7 +561,8 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None, ru
                 "-c", "sandbox_workspace_write.network_access=true", "-c", "approval_policy=never",
                 "--add-dir", f"{h}/.cache/uv", "--add-dir", f"{h}/.claude", "--add-dir",
                 f"{h}/.cargo", "--add-dir", f"{h}/.npm", "--add-dir", str(heavy),
-                "--add-dir", str(prek), "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
+                "--add-dir", str(prek), "--add-dir", str(caches[0]), "--add-dir", str(caches[1]),
+                "--add-dir", str(logs), "-C", str(ws), "-o", str(report), "-"]
         return Launch(argv, env, str(ws), brief_path, report, log, stdout_to_log=True,
                       notes=[f"codex model={model} effort={effort} review-relay", previous_note(previous)],
                       relay=True, direct_delivery=codex_direct_delivery(run, provider))

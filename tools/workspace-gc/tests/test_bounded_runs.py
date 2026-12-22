@@ -118,6 +118,16 @@ class TestRunLock(unittest.TestCase):
             first.release()
         runlock.acquire(self.path).release()  # free again after release
 
+    def test_a_lock_the_sandbox_denies_is_a_clear_refusal(self):
+        # 6 Codex runs 2026-12-16 to 22 ended here in a traceback.
+        out = io.StringIO()
+        denied = PermissionError(1, "Operation not permitted", self.path)
+        with mock.patch.object(runlock.os, "open", side_effect=denied):
+            code = cli.main(["remove", "--apply", "--lock-file", self.path, self.dir], out=out)
+        self.assertEqual(2, code)
+        self.assertIn("REFUSED, nothing done", out.getvalue())
+        self.assertIn("leave the checkout in place", out.getvalue())
+
     def test_release_after_close_error_leaves_reused_descriptor_open(self):
         read_fd, write_fd = os.pipe()
         self.addCleanup(os.close, read_fd)

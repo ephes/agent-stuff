@@ -448,64 +448,81 @@ recorded first. The prompt's first two lines decide what is current, as
 above. Every prompt of this skill (the journal prompt included) names this
 in its step 0, so a firing after a compaction still finds it.
 
-Happy offers no tool to list or cancel pending scheduled messages (only the
-owner can cancel one by hand in the app), so a session cannot see its chain.
-The work app keeps the trace instead: in Happy the `coord-<topic>` heartbeat
-note ends with the chain's pending link, `next <slot> by <agent id>` (slot in
-UTC, ISO 8601). Only a marker naming this session's own agent id counts for
-it; one naming another agent (an earlier lead in another task) is ignored.
-The other trace is this conversation: an **own link** is a successful
-`schedule_message` result visible here whose target is this agent and whose
-message starts with `Periodic coordinator check (coordinator-start)`; other
-scheduled messages (reminders) never count. A link is **pending** when the
-own marker or an own link names a slot more than 2 minutes in the future.
+Happy lists and cancels scheduled messages (checked in Happy 2026.12.5; both
+are deferred tools, so search for them by name when they are not loaded):
+
+- `list_scheduled_messages` with `status: "pending"`: only what this session
+  scheduled itself, soonest first, one line each: `<id> | to <agent id> |
+  waiting to be delivered | due <UTC time>`. When the last line names a
+  cursor, read on with it. The message text is not shown.
+- `cancel_scheduled_message` with the `scheduleId` from the list. A message
+  already delivered stays delivered.
+
+The heartbeat note carries the chain's pending link, also for everyone outside
+this session: in Happy the `coord-<topic>` note ends with `next <slot> by
+<agent id>` (slot in UTC, ISO 8601). Only a marker naming this session's own
+agent id counts here.
+
+A listed line is a **link** of this chain (the prompts say "own link") only
+when it goes to this session's own agent id and
+
+- its id is that of a `schedule_message` result in this conversation whose
+  message starts with `Periodic coordinator check (coordinator-start)` (a
+  **known link**), or
+- it is due exactly at the slot the own marker names.
+
+Everything else may be a reminder, also one due at a check slot: it never
+counts and is never cancelled. Cancel only known links; an unknown doubled one
+ends at its next firing, because that finds a link pending.
 
 **Lead** (the register names this session; also a topic not registered yet,
 whose heartbeat goes without version, section 5): at the heartbeat step of
 every check, and at every (re)start:
 
 1. Read this coordination's last `coord-<topic>` heartbeat note (`work
-   heartbeats`).
-2. A link is pending (own marker or own link, above): send the fenced
-   heartbeat with that slot as marker and plan nothing. A second chain (a double start, a firing after a restart) dies
-   out this way at its next firing.
-3. Otherwise (nothing pending; the marker's slot is due now or past, i.e.
-   this very firing): compute the next slot, send the fenced heartbeat with `next
-   <slot> by <agent id>`, and only after it succeeded call `schedule_message`
-   with `at` = that slot. A 412 at the heartbeat plans nothing: the chain ends
-   (the prompt's „CronDelete this job“). Any other failure (network, 5xx):
-   retry it once (a 412 on the retry also ends the chain); still failing,
-   plan the next check anyway so the chain does not break, and say in chat
-   that the heartbeat and its marker are missing (the own link in this
-   conversation stands in for the marker; the next firing records it). A
-   handover between the heartbeat and the call leaves one more firing, which
-   gets 412 at its step 0 and ends.
-   The call failed: say so in chat; the marker then points at a slot that
-   never fires (see the owner-turn rule below).
+   heartbeats`), list the pending messages and pick out the links. More than
+   one: keep the earliest and cancel the other known links.
+2. A link is pending: send the fenced heartbeat with its slot as marker and
+   plan nothing.
+3. None is pending: compute the next slot, send the fenced heartbeat with
+   `next <slot> by <agent id>`, and only after it succeeded call
+   `schedule_message` with `at` = that slot. A failure other than 412
+   (network, 5xx): retry it once; still failing, plan the next check anyway so
+   the chain does not break, and say in chat that the heartbeat and its marker
+   are missing. The `schedule_message` call failed: say so in chat; the marker
+   then points at a slot that never fires.
 
-**Proposed** (waiting for the owner's confirmation; no heartbeat allowed):
-no own marker exists, only own links. At the start and at every firing
-(after its read-only check), look first: a pending own link means plan
-nothing; otherwise plan exactly the next one. Once the register names this
-session as lead, plan the chain anew with the new fence (the old proposed
-link, whose second line differs, then fires once and ends as below).
+A 412 at the heartbeat, also on the retry, ends the chain (the prompt's
+„CronDelete this job“): plan nothing, cancel the known links and send no
+further marker.
+
+**Proposed** (waiting for the owner's confirmation; no heartbeat allowed): at
+the start and at every firing (after its read-only check) list first; a
+pending link means plan nothing, otherwise plan exactly the next one. Once the
+register names this session as lead, cancel the known link (its second line
+carries no version) and plan the chain anew with the new fence.
 
 **Stale firing**: a message whose first two lines are not the current
 prompt's does only chain maintenance and ends: the fenced `coord-<topic>`
 heartbeat with this session's pinned version and the planning as above (a
 proposed session: the planning only). Nothing else of step 0: no
 `coordinator` heartbeat, no pacing starts. It never sends its own old
-fence.
+fence. When this session itself loaded a new prompt version, it cancels the
+known link and plans the new prompt, instead of waiting for the old one to
+fire.
+
+**When the list cannot be read** (the call fails, or an older Happy has no such
+tool): a link counts as pending when the own marker or a known link that was
+not cancelled in this conversation names a slot more than 2 minutes in the
+future. Cancel nothing then.
 
 Limits, said plainly: a chain the owner cancelled by hand, or one whose
 message was lost, ends silently; the heartbeat then goes stale and
 coord-watchdog reports `coord-stale` after 2 hours. So each owner turn also
-looks at the latest slot of the own marker and the own links: more than 10
-minutes past and nothing pending, run the check and start a new chain. A proposed session whose conversation was
-compacted cannot see its pending link: it plans one and says so in chat; a
-chain doubled that way fires twice per slot until the owner confirms (then
-the lead's marker merges them). Where a prompt says „CronDelete this
-job“, in Happy plan no next check and send no further marker; the chain ends.
+lists the pending messages: no link pending and the last slot more than 10
+minutes past, run the check and start a new chain. A proposed session whose
+conversation was compacted knows neither a marker nor its link's id: it plans
+one and says so in chat; the doubled chain ends once the owner confirms.
 
 ### Clients without schedules
 

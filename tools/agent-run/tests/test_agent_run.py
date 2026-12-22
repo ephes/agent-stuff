@@ -421,6 +421,36 @@ class RunTests(Base):
                 brief(bad)
             self.assertEqual(2, refused.exception.code)
 
+    def test_claude_brief_names_the_direct_review_path(self):
+        # 9 harness problems 2026-12-16 to 22: Claude runs were sent to the Codex runs' review relay.
+        for kind in ("worker", "implement"):
+            run = {"name": "x", "kind": kind, "repo": "ephes/demo",
+                   "brief": "# x\nReview: agent-run review --reviewer codex\n"}
+            text = launch.compose_brief(run, "claude", Path("/ws/ws-x"), Path("/logs"))
+            note = text[text.index("Review path (runner"):]
+            self.assertIn(f"python3 {launch.REVIEW_LOOP}", note)
+            self.assertIn("no review relay", note)
+            self.assertIn(f"owner request for a Claude review: `python3 {launch.CLAUDE_REVIEW_LOOP}`", note)
+            codex = launch.compose_brief(run, "codex", Path("/ws/ws-x"), Path("/logs"))
+            self.assertNotIn("Review path (runner", codex)
+        self.assertTrue(launch.REVIEW_LOOP.is_file())
+
+    def test_xcode_brief_never_starts_on_codex(self):
+        # 10 harness problems 2026-12-16 to 22: Swift starts its own sandbox, which the Codex sandbox refuses.
+        self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.3-astra", "effort": "high"}
+        argv_file = self.tmp / "argv"
+        self.st.add_run(name="ios1", kind="scout", brief="brief-needs: xcode\nFAKE: true\n")
+        r = self.agent_run("ios1", FAKE_ARGV_FILE=str(argv_file))
+        self.assertEqual(2, r.returncode)
+        self.assertFalse(argv_file.exists())
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        self.assertIn("needs a Claude account", json.dumps(self.st.finish_bodies[-1]))
+        launch.check_needs({"brief": "brief-needs: xcode\n"}, "claude")
+        launch.check_needs({"brief": "Do the thing.\n"}, "codex")
+        for bad in ("brief-needs: xcod", "brief-needs:"):
+            with self.assertRaises(launch.LaunchRefused):
+                launch.check_needs({"brief": bad + "\n"}, "claude")
+
     def test_claude_brief_carries_the_load_cap_rule(self):
         for kind in ("worker", "implement"):
             brief = launch.compose_brief({"name": "x", "kind": kind, "repo": "ephes/demo", "brief": "B"},
@@ -548,6 +578,16 @@ class RunTests(Base):
         # writable places (ops-meta session-patterns-20261215, proposal 3).
         prek = str(self.tmp / "home" / ".cache/prek")
         self.assertEqual("--add-dir", argv[argv.index(prek) - 1])
+        # Two caches the affected tests and audits write, and only these folders: not their parents,
+        # and not workspace-gc's state (a removal from inside a run is refused anyway).
+        home = self.tmp / "home"
+        added = [path for option, path in zip(argv, argv[1:]) if option == "--add-dir"]
+        for cache in (home / ".cache/daybook-tests", home / "Library/Caches/pip-audit"):
+            self.assertIn(str(cache), added)
+            self.assertTrue(cache.is_dir())
+        self.assertEqual(0o700, (home / ".cache/daybook-tests").stat().st_mode & 0o777)
+        for wide in (home, home / ".cache", home / "Library/Caches", home / ".local/state/workspace-gc"):
+            self.assertNotIn(str(wide), added)
         ws = Path(argv[argv.index("-C") + 1])
         self.assertEqual([str(ws / ".cache/uv-tools"), str(ws / ".cache/uv-tool-bin"), prek],
                          (self.tmp / "home" / "tooldirs").read_text().split()[:3])
