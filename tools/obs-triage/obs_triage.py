@@ -54,7 +54,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -280,8 +280,17 @@ def work_items() -> list[dict[str, Any]]:
     return list(items)
 
 
-def known_items(items: list[dict[str, Any]], now: float) -> list[dict[str, str]]:
-    """Open items, and items changed in the last ``RECENT_DAYS`` days, compact for the prompt."""
+def reported_slugs(runs: Path, today: str) -> set[str]:
+    """The items the live runs of the last ``RECENT_DAYS`` days matched (``known``): their symptom still shows."""
+
+    last = date.fromisoformat(today)
+    days = [(last - timedelta(days=back)).isoformat() for back in range(RECENT_DAYS + 1)]
+    answers = [report.get("answer") or {} for day in days for report in day_attempts(runs, day)]
+    return {str(match.get("slug", "")) for answer in answers for match in answer.get("known", [])}
+
+
+def known_items(items: list[dict[str, Any]], now: float, reported: set[str]) -> list[dict[str, str]]:
+    """Open items, items changed in the last ``RECENT_DAYS`` days and the ``reported`` ones, compact for the prompt."""
 
     cutoff = now - RECENT_DAYS * 86400
     compact = []
@@ -291,7 +300,7 @@ def known_items(items: list[dict[str, Any]], now: float) -> list[dict[str, str]]
             updated = datetime.fromisoformat(str(item.get("updated_at", "")).replace("Z", "+00:00")).timestamp()
         except ValueError:
             updated = 0.0
-        if (stage in OPEN_STAGES and stage != "dropped") or updated >= cutoff:
+        if (stage in OPEN_STAGES and stage != "dropped") or updated >= cutoff or item["slug"] in reported:
             compact.append(
                 {
                     "slug": item["slug"],
@@ -422,7 +431,7 @@ def prompt(pack: dict[str, Any], items: list[dict[str, str]], launchd: dict[str,
         + data_block("evidence_pack", json.dumps(pack, ensure_ascii=False, sort_keys=True))
         + "\n### Studio launchd jobs (runs since the last completed daily investigation, last exit)\n\n"
         + data_block("launchd_jobs", json.dumps(launchd, ensure_ascii=False, sort_keys=True))
-        + "\n### Known ledger items (open, or changed in the last three weeks)\n\n"
+        + "\n### Known ledger items\n\n"
         + data_block("ledger_items", json.dumps(items, ensure_ascii=False))
     )
 
@@ -1265,7 +1274,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             pack = fetch_pack(today)
             items = work_items()
             launchd, sample = launchd_window(launchd_jobs(), baseline_path, now)
-            answer = investigate(prompt(pack, known_items(items, now), launchd, compact), report, compact)
+            known = known_items(items, now, reported_slugs(state / "runs", today))
+            answer = investigate(prompt(pack, known, launchd, compact), report, compact)
             report["answer"] = answer
             check_final_answer(answer)
             if not answer.get("incomplete"):

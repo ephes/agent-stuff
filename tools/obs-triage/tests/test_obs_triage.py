@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -588,6 +588,23 @@ class RunTests(unittest.TestCase):
         self.assertIn('<query_results round="1">', data)
         self.assertNotIn("cut to", data)
 
+    def test_a_closed_item_stays_visible_while_runs_still_match_it(self) -> None:
+        runs = self.root / "state/runs"
+        runs.mkdir(parents=True)
+        report = {"answer": {"findings": [], "known": [{"slug": "done-long-ago", "observation": "again"}]}}
+        for days_ago, suffix, visible in ((ot.RECENT_DAYS, ".json", True), (ot.RECENT_DAYS + 1, ".json", False),
+                                          (1, ".dry.json", False)):  # fmt: skip
+            with self.subTest(days_ago=days_ago, suffix=suffix):
+                day = (datetime.fromisoformat(TODAY) - timedelta(days=days_ago)).strftime("%Y-%m-%d")
+                path = runs / f"{day}-073000-1{suffix}"
+                path.write_text(json.dumps({"date": day, **report}))
+                # A run that was skipped has no answer and hides nothing.
+                (runs / f"{day}-073000-2.json").write_text(json.dumps({"date": day, "result": {"status": "skipped"}}))
+                self.assertEqual(self.run_with(Stubs(self.root)), 0)
+                items = (self.root / "prompt.txt").read_text().split("<ledger_items>")[-1]
+                self.assertEqual("done-long-ago" in items, visible)
+                path.unlink()
+
     def refusing_claude(self) -> None:
         script(self.root / "claude", f"cat >/dev/null; echo x >> {self.root}/rounds\n"
                "echo '{\"type\":\"result\",\"is_error\":true,\"api_error_status\":null,\"result\":"
@@ -911,7 +928,9 @@ class UnitTests(unittest.TestCase):
         ]
 
         # Recently dropped items count as known too; old closed ones do not.
-        self.assertEqual([i["slug"] for i in ot.known_items(items, now)], ["a", "b", "d"])
+        self.assertEqual([i["slug"] for i in ot.known_items(items, now, set())], ["a", "b", "d"])
+        # A closed item stays while its symptom is still reported, however old it is.
+        self.assertEqual([i["slug"] for i in ot.known_items(items, now, {"c"})], ["a", "b", "c", "d"])
 
     def test_launchd_loops_need_runs_and_a_failing_exit(self) -> None:
         jobs = [

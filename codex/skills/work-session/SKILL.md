@@ -202,7 +202,8 @@ work session <key> --client <client> --session <id> --host <host> --user <user> 
   closeout) and at least hourly while you work on it. It is your check that
   the item is still yours: a 409 there means the owner let another session
   take over. Then stop at once: no note, no stage, no closeout on that item;
-  tell the owner what you had not yet recorded.
+  tell the owner what you had not yet recorded. The claim changes the item's
+  `updated_at`, so read the value for `--expect-updated-at` only after it.
 - **Another session still runs it** (exit 1, HTTP 409 naming that session):
   stop and ask the owner, in these words:
   „Das läuft schon in <client> auf <host> (Sitzung <id>, zuletzt vor <n> min).

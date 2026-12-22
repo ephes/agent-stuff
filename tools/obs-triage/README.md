@@ -54,8 +54,11 @@ manual `run` without the option always runs.
    delta. If a counter fell, its current count gives a lower bound on
    starts in the window.
    Include the ledger's open items and those
-   changed (or dropped) in the last 21 days, as slug, stage, project and title
-   only (`work items --json`; an incomplete list fails the run).
+   changed (or dropped) in the last 21 days, plus every closed item that a
+   live run of the last 21 days still matched (`known` in its run report), so a
+   finished item stays visible as long as its symptom is reported. Each item is
+   given as slug, stage, project and title only (`work items --json`; an
+   incomplete list fails the run).
 4. The review, in rounds (at most `MAX_ROUNDS` = 6, 150 minutes in all, 25
    per round). Each round is ONE headless Claude call without tools:
    `claude -p --model claude-opus-5-5 --effort medium --output-format json

@@ -46,7 +46,8 @@ a person wrote into a log.
    Its `runs` is a lifetime count. After a counter reset the window count
    covers only the starts observed since the reset.
 3. **Known ledger items**: open items and items changed or dropped in the
-   last three weeks (slug, stage, project, title).
+   last three weeks, and older closed items that a run of the last three
+   weeks still matched (slug, stage, project, title).
 
 ## Drill-down: queries
 
@@ -97,8 +98,8 @@ what you need, leave `queries` empty and give the final answer.
   collector that silently died, a resource running out, a misconfiguration,
   something that will break soon, a secret written to a log), and
   - no known ledger item covers it (match by meaning, not wording; an item
-    in any stage, including `merged`/`installed`/`accepted` of the last
-    weeks, counts as known when it is about the same thing);
+    in any stage, including `merged`/`installed`/`accepted`, counts as known
+    when it is about the same thing);
   - Nyxmon does not already alert on it (`nyxmon_not_ok`);
   - it is not plain noise (internet scanners probing paths, short-lived
     network interfaces, the sleeping Mac atlas, one transient failure that

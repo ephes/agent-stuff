@@ -5,6 +5,9 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `work-session` says that the claim changes `updated_at`, so the value for
+  `--expect-updated-at` is read only after it.
+
 - `load-recorder` writes a process snapshot when the 1-minute load of a Mac is above 64,
   at most one in 10 minutes, and keeps the 50 newest. A LaunchAgent in the dotfiles runs it on atlas.
 

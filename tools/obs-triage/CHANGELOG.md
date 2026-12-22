@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A closed item stays among the known items while its symptom is still reported: besides the
+  open and recently changed items, the review gets every item that a live run of the last 21 days
+  matched. Items closed in late November had dropped out in mid-December, and three findings
+  they covered were filed again.
+
 - New `login-check` (LaunchAgent `de.wersdoerfer.obs-login-check`, every hour): reports to macmini
   when the OpenAI login of Daybook's Weeknotes automation ends, so Nyxmon warns five days ahead.
   The report holds the status, expiry time, days left or a reason code, never a token.
