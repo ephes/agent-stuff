@@ -130,7 +130,7 @@ class Client:
             except ValueError:
                 parsed = {"error": data[:500].decode("utf-8", "replace")}
             raise ApiError(exc.code, parsed) from None
-        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
             raise Unreachable(str(getattr(exc, "reason", exc))) from None
         if raw:
             return resp

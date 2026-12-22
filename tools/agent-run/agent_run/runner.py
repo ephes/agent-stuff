@@ -137,10 +137,25 @@ class Signals:
 
 
 # delivery ------------------------------------------------------------------------------------
+MAX_REPORT, MAX_NOTE = 200_000, 4000  # characters the work app takes (work-ledger runs/models.py)
+
+
+def fit(text, limit):
+    """``text`` as the work app takes it: without NUL, a longer one without its middle (the end holds
+    the runner's own notes). result.json keeps the whole text."""
+    text = (text or "").replace("\0", "")
+    if len(text) <= limit:
+        return text
+    # No line break in the note: a cut within a line never starts one that looks like a runner heading.
+    note = f" [… middle of {len(text)} characters left out by the runner …] "
+    head = (limit - len(note)) // 2
+    return text[:head] + note + text[head + len(note) - limit:]
+
+
 def finish_payload(att, res):
     """The finish body by kind (docs/runs-api.md). Built only from result.json, so a retry sends
     the identical body (the server's result_digest is over the canonical body)."""
-    body = {"state": res["state"], "report": res.get("report") or "",
+    body = {"state": res["state"], "report": fit(res.get("report"), MAX_REPORT),
             "model_ran": bool(res.get("model_ran"))}
     if res.get("exit_code") is not None:
         body["exit_code"] = res["exit_code"]
@@ -152,11 +167,11 @@ def finish_payload(att, res):
         elif ho.get("state") == "none":
             body["handoff"] = {"kind": "none", "worktree_clean": True}
         else:
-            body["handoff"] = {"kind": "blocked", "reason": ho.get("reason") or "unusable bundle"}
+            body["handoff"] = {"kind": "blocked", "reason": fit(ho.get("reason"), MAX_NOTE) or "unusable bundle"}
     integ = res.get("integration") or {}
     if kind == "clerk" and res["state"] == "finished" and integ.get("outcome") == "merged":
         body["merge_sha"] = integ["sha"]
-        body["deploy_result"] = integ.get("deploy_result") or "none"
+        body["deploy_result"] = fit(integ.get("deploy_result"), MAX_NOTE) or "none"
     return body
 
 
@@ -329,6 +344,14 @@ def _try_deliver(client, adir):
     except api.Unreachable as exc:
         log(f"work app unreachable ({exc}); result stays in {adir} for `agent-run deliver`")
         return False
+
+
+def _undelivered(client, adir):
+    """Deliver now; '' when the work app took the result, else what is open, for the log."""
+    if not _try_deliver(client, adir):
+        return ", delivery pending"
+    refused = "refused" in (store.read_json(adir / "delivered.json") or {})
+    return ", result refused by the work app" if refused else ""
 
 
 def _abort_before_model(client, adir, code, reason):
@@ -605,8 +628,9 @@ def run_attempt(name, client=None, run_as=None):
         clerk, early = _clerk_setup(client, run, aid, adir, resp.get("open_intents"))
         if early:
             write_result(adir, early)
-            _try_deliver(client, adir)
-            return early["exit_code"]
+            open_ = _undelivered(client, adir)
+            log(f"{name}/{aid}: {early['state']} without a worker{open_}")
+            return early["exit_code"] or (1 if open_ else 0)
         clerk["review"] = resp.get("review")
     try:
         spec = launch.prepare(run, attempt, dispatch, adir, clerk,
@@ -702,10 +726,10 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay, signals):
                 state = "failed"  # a clerk is finished only with a proven integration
     write_result(adir, make_result(state, exit_code, report, model_ran, **extra))
     store.update_json(adir / "attempt.json", phase="ended")
-    delivered = _try_deliver(client, adir)
+    open_ = _undelivered(client, adir)
     state = store.read_json(adir / "result.json")["state"]  # a cancel found before the finish
-    log(f"{name}/{aid}: {state} (exit {exit_code}){'' if delivered else ', delivery pending'}")
-    return 0 if state == "finished" and delivered else 1
+    log(f"{name}/{aid}: {state} (exit {exit_code}){open_}")
+    return 0 if state == "finished" and not open_ else 1
 
 
 def _stopped_by(cancelled, signals, rc, exited):

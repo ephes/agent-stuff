@@ -74,9 +74,13 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
    as ended by it. A failed heartbeat never stops the worker.
 7. When the worker exits, the runner waits until the group is empty (children it left behind get
    5 min, then the group is stopped), writes `result.json` atomically and then calls `finish`.
-   If the work app is away, `result.json` (and a bundle) stay as the spool for `deliver`.
+   If the work app is away, `result.json` (and a bundle) stay as the spool for `deliver`. An answer
+   that breaks off counts as away. The report goes out without NUL characters and with at most
+   200,000 characters, a handoff reason or deploy result with at most 4,000 (the work app's limits):
+   a longer text loses its middle, `result.json` keeps all of it.
 
-Exit codes: 0 finished; 1 failed/cancelled, or finished with delivery pending; 2/3/4 not started
+Exit codes: 0 finished; 1 failed/cancelled, or finished with delivery pending or with the result
+refused by the work app (reason in the log and in `delivered.json`); 2/3/4 not started
 (refused model, guard/login refusal, late answer or unregistered group); 69 work app unreachable
 before the start; 75 lock held or start blocked; 78 local precheck failed.
 

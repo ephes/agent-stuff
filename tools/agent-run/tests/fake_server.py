@@ -31,6 +31,7 @@ class State:
         self.review = {"pool": "codex", "provider": "codex", "model": "gpt-6.3-astra",
                        "effort": "high"}
         self.finish_bodies = []
+        self.refuse_finish = False  # answer 400 to every finish
         self.restarts = []         # run names restarted
 
     def add_run(self, **fields):
@@ -237,6 +238,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(201, {})
         if action == "finish":
             st.finish_bodies.append(body)
+            # as the server (work-ledger runs/services.py `_text`): limits and no NUL
+            texts = {"report": (body.get("report"), 200_000), "deploy_result": (body.get("deploy_result"), 4000),
+                     "reason": ((body.get("handoff") or {}).get("reason"), 4000)}
+            bad = [k for k, (text, limit) in texts.items() if text and (len(text) > limit or "\x00" in text)]
+            if bad or st.refuse_finish:
+                return self._send(400, {"error": "validation failed", "details": {k: ["refused"] for k in bad}})
             d = canon(body)
             if ended:
                 return self._send(200 if a["digest"] == d else 409, a["result"])

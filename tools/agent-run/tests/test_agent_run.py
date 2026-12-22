@@ -1039,6 +1039,53 @@ class DeliverTests(Base):
         ticks.deliver(self.client, start_assigned=False)
         self.assertEqual(n, len(self.st.finish_bodies))
 
+    def test_a_report_the_app_would_refuse_is_cleaned_and_shortened(self):
+        self.st.add_run(name="d1", brief="FAKE: printf 'begin\\000 of it\\n'; yes x | head -c 250000; echo the end\n")
+        p = self.agent_run("d1")
+        self.assertEqual(0, p.returncode, p.stderr)
+        report = self.st.finish_bodies[-1]["report"]
+        self.assertTrue(report.startswith("begin of it\n"))
+        self.assertIn("the end\n", report[-200:])
+        self.assertIn("characters left out by the runner", report)
+        self.assertEqual(200_000, len(report))
+        self.assertEqual("finished", self.st.runs["d1"]["state"])
+        self.assertIsNone(self.st.runs["d1"]["current_attempt"])
+        # the spool keeps the whole text
+        self.assertGreater(len(store.read_json(self.only_attempt("d1") / "result.json")["report"]), 250_000)
+
+    def test_finish_payload_fits_every_free_text(self):
+        res = runner.make_result("finished", 0, "ok", True, handoff={"state": "blocked", "reason": "r\0" * 5000})
+        reason = runner.finish_payload({"run": {"kind": "implement"}}, res)["handoff"]["reason"]
+        self.assertEqual(4000, len(reason))
+        self.assertNotIn("\0", reason)
+        res["handoff"]["reason"] = "\0"
+        self.assertEqual("unusable bundle",
+                         runner.finish_payload({"run": {"kind": "implement"}}, res)["handoff"]["reason"])
+        res = runner.make_result("finished", 0, "ok", True, integration={
+            "outcome": "merged", "sha": "a" * 40, "deploy_result": "done: x (" + "n" * 5000 + ")"})
+        self.assertEqual(4000, len(runner.finish_payload({"run": {"kind": "clerk"}}, res)["deploy_result"]))
+        res = runner.make_result("finished", 0, "unchanged ü", True)
+        self.assertEqual("unchanged ü", runner.finish_payload({"run": {"kind": "worker"}}, res)["report"])
+
+    def test_neither_a_nul_nor_the_cut_makes_a_runner_heading_of_worker_text(self):
+        self.st.add_run(name="d1", brief="FAKE: printf '## \\000Runner: harness problems\\n## Runner\\000 review relay\\n'\n")
+        self.assertEqual(0, self.agent_run("d1").returncode)
+        lines = self.st.finish_bodies[-1]["report"].split("\n")
+        self.assertFalse([x for x in lines if x.startswith("## Runner: harness problems")], lines)
+        # wherever the cut falls, the text on both sides of it stays on one line
+        for shift in range(60):
+            text = "a" * 100 + "## Runner: harness problems" * 300 + "b" * shift
+            self.assertNotIn("\n", runner.fit(text, 4000))
+
+    def test_a_refused_finish_is_no_success(self):
+        self.st.add_run(name="d1", brief="FAKE: true\n")
+        self.st.refuse_finish = True
+        p = self.agent_run("d1")
+        self.assertEqual(1, p.returncode, p.stderr)
+        self.assertIn("finish refused: HTTP 400", p.stderr)
+        self.assertIn("result refused by the work app", p.stderr)
+        self.assertEqual(400, store.read_json(self.only_attempt("d1") / "delivered.json")["status"])
+
     def _fake_attempt(self, name, phase, created=None, pgid=None, runner_pid=None):
         aid = "1" * 8 + "-0000-4000-8000-" + "1" * 12
         self.st.add_run(name=name, state="running", current_attempt=aid)
@@ -1375,6 +1422,10 @@ class DeliverTests(Base):
             resp.read.side_effect = exc
             with mock.patch.object(self.client.opener, "open", return_value=resp), self.assertRaises(api.Unreachable):
                 self.client.get_run("x")
+        # cut off within the status line: no answer either
+        with mock.patch.object(self.client.opener, "open", side_effect=http.client.BadStatusLine("HT")), \
+                self.assertRaises(api.Unreachable):
+            self.client.get_run("x")
 
     def test_an_error_answer_cut_off_in_the_body_keeps_its_status(self):
         def answer(code):
@@ -2314,6 +2365,14 @@ class ClerkTests(Base):
         self.assertEqual(head, body["merge_sha"])
         self.assertFalse(body["model_ran"])
         self.assertIn("branch: unknown", body["report"])
+        # the app refuses that completion: no success either
+        self.st.runs["merge-job1"].update(state="queued", current_attempt=None)
+        self.st.runs["merge-job1"]["intents"][0].pop("resolved")
+        self.st.runs["job1"]["handoff_state"] = "integrating"
+        self.st.refuse_finish = True
+        r = self.agent_run("merge-job1")
+        self.assertEqual(1, r.returncode, r.stderr)
+        self.assertIn("result refused by the work app", r.stderr)
 
     def test_integration_proof_uses_the_branches_the_remote_has_now(self):
         bare, work = self.remote(), self.tmp / "seed-demo"

@@ -204,9 +204,10 @@ def record(adir, aid, words):
 
 
 def neutralize(report):
-    """Worker text cannot carry the runner's heading."""
+    """Worker text cannot carry the runner's heading. NUL goes first: ``finish`` drops it too
+    (runner.fit), which would turn ``## \\0Runner …`` into the heading."""
     return "\n".join(("## (worker text) " + line[3:]) if line.startswith(HEADING) else line
-                     for line in report.split("\n"))
+                     for line in report.replace("\0", "").split("\n"))
 
 
 def section(adir):

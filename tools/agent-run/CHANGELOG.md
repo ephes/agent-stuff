@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A result the work app would refuse with 400 no longer leaves the run `running` for good: `finish`
+  sends the report, handoff reason and deploy result without NUL characters and within the work
+  app's limits (200,000 and 4,000 characters; the middle is left out, `result.json` keeps the whole
+  text). When the work app refuses a result all the same, the runner says so and exits 1, not 0.
+
+- An answer of the work app that breaks off, in the status line or in the body, counts as
+  unreachable. It used to end the runner with a traceback in the middle of a run.
+
 - An orderly shutdown or a logout no longer loses runs. SIGTERM/SIGHUP to the runner ends the attempt
   `failed` instead of `cancelled` and marks it in `rebooted.json`; `after-boot` restarts it once after
   the next login, whether or not the report was delivered before the host went down. `cancelled` now
