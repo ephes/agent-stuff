@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A failed read of the work app no longer resolves the open findings that come from it
+  (`report-unacked`, `run-unknown`, `worker-stuck`, `heartbeat-stale`, `primary-stale`; so far only
+  `coord-stale` was kept), and a failed usage read no longer resolves `usage-stale`. One failed cycle used to end them and report them again as new, and
+  regular failures reset the waiting time so that nothing was reported at all.
+  `workapp-unreachable` now ends only after `ESCALATE_MIN` of good reads and escalates only in a
+  cycle whose read failed.
+
+- A stage (c) note the work app did not take is sent again: it waits in the `outbox` of
+  `state.json` for the next cycle that can read the work app, then an hour per try. It used to
+  count as delivered, so the note about an outage was always lost. A note above 1500 characters
+  loses its middle instead of the diagnosis and path at its end.
+
 - The Stamm is registered under its own key `stamm`, no longer as `agenten` (owner 2026-12-17):
   `STAMM_TOPIC` defaults to `stamm`, so a `coord-stamm` heartbeat is left to the `coordinator`
   heartbeat check and a coordination `agenten` (once it has a lead of its own) is judged like

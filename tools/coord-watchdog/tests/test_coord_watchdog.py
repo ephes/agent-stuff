@@ -424,6 +424,19 @@ class UsageHeartbeatLoadTest(Fixture):
         self.assertEqual(self.keys(out), ["usage-stale"])
         self.assertIn("STALE claude weekly", out)
         self.assertNotIn("fresh", out)
+        # a failed read does not end the open finding, a fresh reading does
+        self.work_rc.write_text("1")
+        _, out = self.run_check()
+        self.assertEqual(self.keys(out), ["usage-check", "usage-stale"])
+        # one provider fresh again, the other not readable: the stale one has recovered
+        work, stub = self.bin / "work", (self.bin / "work").read_text()
+        write_exe(work, 'case "$*" in *codex*) exit 1 ;; esac\nexit 0\n')
+        _, out = self.run_check(extra={"CW_USAGE_PROVIDERS": "claude,codex"})
+        self.assertEqual(self.keys(out), ["usage-check"])
+        work.write_text(stub)
+        self.work_rc.write_text("0")
+        _, out = self.run_check()
+        self.assertEqual(self.keys(out), [])
         self.work_rc.write_text("1")
         _, out = self.run_check()
         self.assertEqual(self.keys(out), ["usage-check"])
@@ -915,6 +928,7 @@ class WorkAppMode(unittest.TestCase):
         write_exe(self.bin / "work",
                   f'echo "work $*" >> {self.calls}\n'
                   f'[ -e {self.data}/down ] && {{ echo "unreachable" >&2; exit 1; }}\n'
+                  f'[ "$1" = note ] && {{ [ -e {self.data}/note-down ] && exit 1; echo "$*" >> {self.data}/notes; }}\n'
                   'case "$1 $2" in\n'
                   f'  "flag list") cat {self.data}/flag.json ;;\n'
                   f'  "heartbeats --json") cat {self.data}/heartbeats.json ;;\n'
@@ -1070,8 +1084,8 @@ class WorkAppMode(unittest.TestCase):
         rc, out = self.run_check(now=T0 + 7 * MIN, extra=boot)
         self.assertEqual(1, self.calls.read_text().count("Rechner neu gestartet:"))
         # the coordinator's first heartbeat after the boot resolves it
-        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 10 * MIN)
-        rc, out = self.run_check(now=T0 + 10 * MIN, extra=boot)
+        self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 25 * MIN)
+        rc, out = self.run_check(now=T0 + 25 * MIN, extra=boot)
         self.assertEqual((rc, self.keys(out)), (0, []))
 
     def test_topic_coordination_without_sign_of_life(self):
@@ -1135,7 +1149,7 @@ class WorkAppMode(unittest.TestCase):
         self.assertIn("coord:betrieb", self.keys(out))
         self.assertIn("workapp", self.keys(out))
         (self.data / "down").unlink()
-        rc, out = self.run_check(now=T0 + 20 * MIN)
+        rc, out = self.run_check(now=T0 + 30 * MIN)
         self.assertEqual(self.keys(out), ["coord:betrieb"])
         self.assertEqual(1, self.calls.read_text().count("ohne Lebenszeichen: coord:betrieb"))
         self.assertNotIn("resolved coord:betrieb", (self.tmp / "state" / "watchdog.log").read_text())
@@ -1277,6 +1291,110 @@ class WorkAppMode(unittest.TestCase):
         (self.data / "down").write_text("")
         rc, out = self.run_check()
         self.assertIn("workapp", self.keys(out))
+
+    def notes(self):
+        """The notes the work app took."""
+        path = self.data / "notes"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def state(self):
+        return json.loads((self.tmp / "state" / "state.json").read_text())
+
+    def cycles(self, minutes, down=(), extra=None):
+        """One check at each minute after T0, with the work app away at those in ``down``."""
+        marker = self.data / "down"
+        for m in minutes:
+            marker.touch() if m in down else marker.unlink(missing_ok=True)
+            self.beats({"coordinator": 50, "watchdog-studio": 1}, now=T0 + m * MIN)
+            _, out = self.run_check(now=T0 + m * MIN, extra=extra)
+        return self.keys(out)
+
+    def test_an_outage_keeps_every_finding_read_from_the_work_app(self):
+        self.env["CW_HOST"] = "atlas"
+        self.run_check(now=T0 - 3600)
+        self.beats({"coordinator": 50, "watchdog-studio": 40})
+        ended = {"attempt_id": "a1", "host": "atlas", "finished_at": self.iso(T0 - 40 * MIN)}
+        self.runs("unacked", [
+            {"name": "w1", "state": "finished", "current_attempt": None, "last_attempt": ended},
+            {"name": "w2", "state": "unknown", "current_attempt": None, "last_attempt": ended}])
+        self.runs("active", [{"name": "h1", "current_attempt": {
+            "attempt_id": "b1", "host": "atlas", "state": "running", "heartbeat_at": self.iso(T0 - 20 * MIN)}}])
+        expected = ["heartbeat", "primary", "stuck:h1", "unacked:w1", "unknown:w2"]
+        _, out = self.run_check()
+        self.assertEqual(expected, sorted(self.keys(out)))
+        (self.data / "down").touch()
+        _, out = self.run_check(now=T0 + 5 * MIN)
+        self.assertEqual(sorted([*expected, "usage-check", "workapp"]), sorted(self.keys(out)))
+        self.assertEqual({T0}, {self.state()["findings"][key]["first_seen"] for key in expected})
+        self.assertNotIn("resolved", (self.tmp / "state" / "watchdog.log").read_text())
+        # a readable cycle resolves what is over
+        (self.data / "down").unlink()
+        self.runs("unacked", [])
+        self.beats({"coordinator": 1, "watchdog-studio": 40}, now=T0 + 10 * MIN)
+        _, out = self.run_check(now=T0 + 10 * MIN)
+        self.assertTrue({"heartbeat", "unacked:w1", "unknown:w2"}.isdisjoint(self.keys(out)))
+
+    def test_failed_reads_neither_repeat_nor_hold_back_a_notification(self):
+        self.assertEqual(["heartbeat"], self.cycles(range(0, 121, 5), down={30, 70, 100}))
+        self.assertEqual(1, len(self.notes()), self.notes())
+
+    def test_a_work_app_that_keeps_failing_is_reported_once(self):
+        minutes = range(0, 241, 5)
+        self.cycles(minutes, down=set(minutes[::3]))
+        self.assertEqual(1, sum("work app not readable" in n for n in self.notes()), self.notes())
+        self.assertEqual(1, sum("heartbeat: " in n for n in self.notes()), self.notes())
+
+    def test_a_short_outage_is_not_reported_and_resolves(self):
+        self.assertIn("workapp", self.cycles((0, 5, 10, 15), down={0, 5}))
+        self.assertNotIn("workapp", self.cycles((20,)))
+        self.assertFalse([n for n in self.notes() if "not readable" in n])
+
+    def test_a_note_the_work_app_refused_is_sent_again(self):
+        box = lambda: self.state().get("outbox", [])  # noqa: E731
+        self.cycles(range(0, 61, 5), down=set(range(0, 61, 5)))
+        self.assertEqual([], self.notes())
+        self.assertEqual(1, len(box()))
+        self.cycles((65,))
+        self.assertEqual(1, len(self.notes()))
+        self.assertIn("work app not readable", self.notes()[0])
+        self.assertIn("verspätet", self.notes()[0])
+        self.assertEqual([], box())
+        log = (self.tmp / "state" / "notifications.log").read_text()
+        self.assertEqual(1, log.count("work app not readable"))  # logged once, at the time
+
+    def test_a_note_refused_again_waits_an_hour(self):
+        (self.data / "note-down").touch()
+        self.cycles((0, 15, 20))  # refused at 15 and again at 20
+        self.assertEqual(T0 + 80 * MIN, self.state()["outbox"][0]["retry_at"])
+        (self.data / "note-down").unlink()
+        self.cycles((75,))
+        self.assertEqual([], self.notes())
+        self.cycles((80, 85))
+        self.assertEqual(1, len(self.notes()))
+        self.assertNotIn("outbox", self.state())
+
+    def test_an_owner_step_note_is_sent_again(self):
+        self.coords([self.coord("podcast", seen_min=130)])
+        (self.data / "note-down").touch()
+        self.run_check()
+        (self.data / "note-down").unlink()
+        self.run_check(now=T0 + 5 * MIN)
+        self.assertEqual(1, len(self.notes()))
+        self.assertIn("coord:podcast", self.notes()[0])
+
+    def test_a_long_note_keeps_its_end(self):
+        cfg = cw.Config.load(None, env=self.env)
+        self.assertTrue(cw.work_note(cfg, "Titel", "f" * 4000 + " | Diagnose: Ergebnis | /pfad/diag-1", T0))
+        note = self.notes()[0].removeprefix("note coord-watchdog ")
+        self.assertLessEqual(len(note), 1500)
+        self.assertTrue(note.startswith("Titel: fff"))
+        self.assertTrue(note.endswith("| Diagnose: Ergebnis | /pfad/diag-1"))
+
+    def test_the_outbox_of_the_check_is_validated(self):
+        note = {"title": "t", "body": "b", "logged": True, "noted": False}
+        self.assertTrue(cw.valid_state({"findings": {}, "outbox": [note]}, daily_file=False))
+        self.assertFalse(cw.valid_state({"findings": {}, "outbox": [None]}, daily_file=False))
+        self.assertFalse(cw.valid_state({"outbox": [note]}, daily_file=False))  # the daily state's shape
 
     def test_restart_feeder_refuses_and_brief_is_the_workapp_one(self):
         rc, out = self.run_check(args=("restart-feeder",))

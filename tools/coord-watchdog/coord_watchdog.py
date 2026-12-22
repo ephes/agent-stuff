@@ -590,7 +590,7 @@ def check_katharina(cfg: Config, procs: dict[int, Proc], now: float, state: dict
         res.info.append(f"unacknowledged reports {unacked}")
 
 
-def check_usage(cfg: Config, res: CheckResult) -> None:
+def check_usage(cfg: Config, state: dict, res: CheckResult) -> None:
     providers = [p.strip() for p in cfg.s("USAGE_PROVIDERS").split(",") if p.strip()] or [""]
     stale, failed = [], []
     for provider in providers:
@@ -616,6 +616,8 @@ def check_usage(cfg: Config, res: CheckResult) -> None:
         res.add("usage-stale", "usage-stale", "work usage status: " + "; ".join(stale)[:300])
     if failed:
         res.add("usage-check", "usage-check-failed", "; ".join(failed)[:300])
+        if len(failed) == len(providers):  # nothing was read, so nothing recovered
+            keep_open(state, res, {"usage-stale"})
     if not stale and not failed:
         res.info.append(f"usage fresh ({', '.join(p or 'all' for p in providers)})")
 
@@ -729,6 +731,17 @@ def active_flag(flags, name):
                  if row.get("name") == name and row.get("active") is not False), None)
 
 
+# Findings whose only evidence is the work app (``coord-stale`` apart: COORD_STALE_MIN=0 turns it off).
+WORKAPP_KINDS = {"report-unacked", "run-unknown", "worker-stuck", "heartbeat-stale", "primary-stale"}
+
+
+def keep_open(state: dict, res: CheckResult, kinds: set[str]) -> None:
+    """Report the open findings of these kinds again as last seen: a failed read is no recovery."""
+    for key, entry in state.get("findings", {}).items():
+        if entry.get("kind") in kinds:
+            res.add(key, entry["kind"], entry.get("detail", key))
+
+
 def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> bool:
     """Runs, coordinator heartbeat and the primary rule from the work app. Returns False when this
     instance is the secondary and the primary watchdog is fresh: then it reports only its own stopped
@@ -744,12 +757,15 @@ def check_workapp(cfg: Config, now: float, state: dict, res: CheckResult) -> boo
         active = work_json(cfg, "run", "list", "--active").get("runs", [])
     except WorkAppError as exc:
         res.add("workapp", "workapp-unreachable", f"work app not readable: {exc}")
-        # An outage is no news about the coordinations: their open findings stay open (no resolve, no re-send).
-        if cfg.f("COORD_STALE_MIN") > 0:
-            for key, entry in state.get("findings", {}).items():
-                if entry.get("kind") == "coord-stale":
-                    res.add(key, "coord-stale", entry.get("detail", key))
+        state["workapp_failed"] = now
+        # An outage is no news about runs, heartbeats and coordinations: their open findings stay open
+        # (no resolve, no re-send).
+        keep_open(state, res, WORKAPP_KINDS | ({"coord-stale"} if cfg.f("COORD_STALE_MIN") > 0 else set()))
         return True
+    if now - state.get("workapp_failed", 0) < cfg.f("ESCALATE_MIN") * 60:
+        # A good read between failing ones does not end the outage yet, so an unsteady work app is
+        # reported in the end; ``escalate`` acts on it only in a cycle whose read failed.
+        keep_open(state, res, {"workapp-unreachable"})
     res.coord_seen = beats.get(cfg.s("COORDINATOR_AGENT"))
     primary = active_flag(flags, "watchdog_primary") or "studio"
     res.info.append(f"watchdog {cfg.host} ({'primary' if primary == cfg.host else 'secondary'})")
@@ -1029,7 +1045,7 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
     res = CheckResult()
     if cfg.workapp:
         report = check_workapp(cfg, now, state, res)
-        check_usage(cfg, res)
+        check_usage(cfg, state, res)
         check_load(cfg, now, state, res)
         check_swap(cfg, now, state, res)
         if not report:
@@ -1046,7 +1062,7 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
     procs = read_procs(cfg)
     check_codex(cfg, procs, now, res)
     check_katharina(cfg, procs, now, state, res)
-    check_usage(cfg, res)
+    check_usage(cfg, state, res)
     check_heartbeat(cfg, now, res)
     check_load(cfg, now, state, res)
     check_swap(cfg, now, state, res)
@@ -1087,23 +1103,32 @@ def send_message(cfg: Config, findings: list[Finding], now: float) -> bool:
     return rc == 0
 
 
-def notify(cfg: Config, title: str, body: str, now: float, herdr: bool = True) -> bool:
-    """Stage (c): file always, herdr and the work-app note best effort. The daily digests pass
-    ``herdr=False``: they are no interruption. False when the work-app note failed."""
+def notify(cfg: Config, state: dict, title: str, body: str, now: float) -> None:
+    """Stage (c): file always, herdr best effort, and the work-app note; a note that failed goes into
+    the outbox of the check's state, which ``check_locked`` sends on (``deliver``)."""
     log_line(cfg, "notifications.log", f"{title} | {body}", now)
-    if herdr and cfg.b("NOTIFY_HERDR"):
+    if cfg.b("NOTIFY_HERDR"):
         rc, out = run_quiet([cfg.s("HERDR_BIN"), "notification", "show", title,
                              "--body", body[:300], "--sound", "request"], 15)
         if rc != 0:
             log_line(cfg, "watchdog.log", f"herdr notification failed rc={rc} {out}", now)
-    return work_note(cfg, title, body, now)
+    if not work_note(cfg, title, body, now):
+        stamp = time.strftime("%d.%m. %H:%M", time.localtime(now))
+        state.setdefault("outbox", []).append(
+            {"title": f"{title} (verspätet, vom {stamp})", "body": body, "logged": True, "noted": False})
+
+
+NOTE_LIMIT = 1500  # characters of one work-app note
+NOTE_TAIL = 800    # kept from the end of a longer one: a notification ends with diagnosis and path
 
 
 def work_note(cfg: Config, title: str, body: str, now: float) -> bool:
     """The note on NOTIFY_WORK_ITEM (none configured: nothing to do). False when it failed."""
     if cfg.s("NOTIFY_WORK_ITEM"):
-        rc, out = run_quiet([cfg.s("WORK_BIN"), "note", cfg.s("NOTIFY_WORK_ITEM"),
-                             f"{title}: {body}"[:1500]], 60)
+        text = f"{title}: {body}"
+        if len(text) > NOTE_LIMIT:
+            text = f"{text[:NOTE_LIMIT - NOTE_TAIL - 3]} … {text[-NOTE_TAIL:]}"
+        rc, out = run_quiet([cfg.s("WORK_BIN"), "note", cfg.s("NOTIFY_WORK_ITEM"), text], 60)
         if rc != 0:
             log_line(cfg, "watchdog.log", f"work note failed rc={rc} {out}", now)
             return False
@@ -1212,17 +1237,18 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
         log_line(cfg, "watchdog.log", f"diag {diag['id']} finished: {summary[:200]}", now)
         open_keys = [k for k in diag["keys"] if k in known]
         if open_keys:
-            notify(cfg, f"Koordinations-Watchdog: {len(open_keys)} Befund(e) offen",
+            notify(cfg, state, f"Koordinations-Watchdog: {len(open_keys)} Befund(e) offen",
                    "; ".join(f"{k}: {known[k]['detail']}" for k in open_keys)
                    + f" | {summary} | {diag['dir']}", now)
         else:
-            notify(cfg, "Koordinations-Watchdog: Befunde behoben",
+            notify(cfg, state, "Koordinations-Watchdog: Befunde behoben",
                    f"{', '.join(diag['keys'])} | {summary} | {diag['dir']}", now)
         for k in open_keys:
             known[k]["notified"] = True
     # (b) one diagnosis run per finding, one at a time, rate-limited.
     due = [current[k] for k, e in known.items()
            if e["diag"] is None and not e["notified"]
+           and (e["kind"] != "workapp-unreachable" or state.get("workapp_failed") == now)
            and now - e["first_seen"] >= cfg.f("ESCALATE_MIN") * 60]
     if due and not diag_running(cfg, state, now):
         last = state.get("last_diag_start", 0)
@@ -1254,12 +1280,12 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
     for k in [k for k in direct if known[k]["diag"] == "owner-step"]:
         title, why = OWNER_STEP_NOTES.get(known[k]["kind"], ("Koordinations-Watchdog: Anmeldung prüfen",
                                                              reasons["owner-step"]))
-        notify(cfg, title, f"{k}: {known[k]['detail']} | {why}", now)
+        notify(cfg, state, title, f"{k}: {known[k]['detail']} | {why}", now)
         known[k]["notified"] = True
     direct = [k for k in direct if not known[k]["notified"]]
     if direct:
         why = "; ".join(sorted({reasons[known[k]["diag"]] for k in direct}))
-        notify(cfg, f"Koordinations-Watchdog: {len(direct)} Befund(e) offen",
+        notify(cfg, state, f"Koordinations-Watchdog: {len(direct)} Befund(e) offen",
                "; ".join(f"{k}: {known[k]['detail']}" for k in direct) + f" | {why}", now)
         for k in direct:
             known[k]["notified"] = True
@@ -1269,7 +1295,7 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
 
 PROBLEMS_HEADING = "## Runner: harness problems"  # agent-run problems.HEADING
 PROBLEM_ROW = re.compile(r"^\d+\. (.+)$")
-NOTE_CHARS = 1400  # one work-app note (the note command cuts at 1500)
+NOTE_CHARS = 1400  # one work-app note (``work_note`` shortens above NOTE_LIMIT)
 
 
 def due(cfg: Config, state: dict, name: str, interval_key: str, now: float) -> bool:
@@ -1294,7 +1320,8 @@ def notify_lines(cfg: Config, state: dict, title: str, head: str, lines: list[st
 
 
 def deliver(cfg: Config, state: dict, now: float, save) -> None:
-    """Every queued note goes to two destinations, each tried on its own and marked done when it
+    """Send the outbox of ``state`` (the daily state, or the check's own with refused stage (c) notes).
+    Every queued note goes to two destinations, each tried on its own and marked done when it
     worked: ``notifications.log`` and the work-app note (done at once without NOTIFY_WORK_ITEM). A
     note leaves the outbox when both are done; the state is saved after every note, and a note that
     is left waits an hour (its own ``retry_at``; a new note is tried at once). Neither destination
@@ -1719,6 +1746,12 @@ def valid_state(state: object, *, daily_file: bool) -> bool:
 
     if not isinstance(state, dict):
         return False
+    box = state.get("outbox", [])
+    if not isinstance(box, list) or not all(
+            isinstance(n, dict) and isinstance(n.get("title"), str) and isinstance(n.get("body"), str)
+            and number(n.get("retry_at", 0)) and isinstance(n.get("logged", False), bool)
+            and isinstance(n.get("noted", False), bool) for n in box):
+        return False
     if daily_file:
         if "findings" in state or "workers" in state or "diag" in state:
             return False
@@ -1732,16 +1765,13 @@ def valid_state(state: object, *, daily_file: bool) -> bool:
                 return False
             if not all(number(t) for t in duty.get(cursor, {}).values()):
                 return False
-        box = state.get("outbox", [])
-        return isinstance(box, list) and all(
-            isinstance(n, dict) and isinstance(n.get("title"), str) and isinstance(n.get("body"), str)
-            and number(n.get("retry_at", 0)) and isinstance(n.get("logged", False), bool)
-            and isinstance(n.get("noted", False), bool) for n in box)
+        return True
 
-    # Older checks stored both duty cursors alongside findings in state.json.
-    if "outbox" in state or ("findings" not in state and ("harness_problems" in state or "lock_audit" in state)):
+    # Older checks stored both duty cursors alongside findings in state.json; without findings it is
+    # the daily state in the wrong place.
+    if "findings" not in state and any(k in state for k in ("outbox", "harness_problems", "lock_audit")):
         return False
-    if not all(number(state.get(k, 0)) for k in ("since", "workapp_since", "load_high_since",
+    if not all(number(state.get(k, 0)) for k in ("since", "workapp_since", "workapp_failed", "load_high_since",
                                                 "swap_high_since", "last_check", "last_diag_start")):
         return False
     findings = state.get("findings", {})
@@ -1857,6 +1887,9 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
     if args.dry_run:
         state_after = state
     else:
+        # Notes an earlier cycle could not send, before new ones; not while the work app is away.
+        if state.get("outbox") and state.get("workapp_failed") != now:
+            deliver(cfg, state, now, lambda: save_state(state_path, state))
         escalate(cfg, state, res, now)
         if cfg.workapp:
             report_alive(cfg, res, now)

@@ -136,8 +136,12 @@ resolved and its state dropped (a recurrence is a new episode).
    - `herdr notification show` on the Studio (when `NOTIFY_HERDR=1`; best
      effort, shown in herdr);
    - a note on the work-app item `NOTIFY_WORK_ITEM` (`coord-watchdog`), which
-     the owner sees in the work app (best effort; `work` loads its token from
-     `~/.config/work/env`).
+     the owner sees in the work app (`work` loads its token from `~/.config/work/env`). A
+     note above 1500 characters loses its middle, not the diagnosis and path at its end
+     (`notifications.log` has all of it). A note the work app did not take waits in the
+     `outbox` of `state.json`: it is sent in the next cycle that can read the work app, marked
+     "verspätet" with its original time, and after another failure once an hour. As for the
+     daily duties, delivery is at least once.
 
 ## Work-app mode (from the coordination cutover)
 
@@ -152,7 +156,13 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   progress for `HUNG_PROGRESS_MIN` (`worker-stuck`), the coordinator's work-app heartbeat
   (`COORDINATOR_AGENT`, older than `HEARTBEAT_MIN` → `heartbeat-stale`). Only runs that ended after
   the first work-app cycle on this host count (imported runs are history); an unreadable work app
-  is `workapp-unreachable`;
+  is `workapp-unreachable`. A cycle that cannot read it keeps the open findings from the work app
+  as they are (`report-unacked`, `run-unknown`, `worker-stuck`, `heartbeat-stale`, `primary-stale`
+  and `coord-stale`): a failed read resolves nothing and starts no new episode. An open
+  `usage-stale` likewise survives a cycle in which no provider's usage could be read (`usage-check`).
+  `workapp-unreachable` itself stays open until the reads have been good for `ESCALATE_MIN`, so an
+  unsteady work app is reported too; it escalates only in a cycle whose read failed, so a short
+  outage that is over is not reported;
 - every topic coordination (agent-stuff `coordinator-start <topic>`, work-ledger
   `docs/design-coordinations-life.md`): `work coord list` (and `--archived`) and the `coord-<topic>`
   heartbeats. A registered coordination with a lead whose sign of life (the heartbeat admitted with
@@ -168,8 +178,8 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   an older `work` checkout without `coord`) keeps the last readable cycle's members (`coord_known` in
   the state, archived ones included) and their open `coord-stale` findings, and judges only the
   other heartbeat rows, with an info line, never `workapp-unreachable`; a host that never read the
-  register judges every row. A work-app outage (`workapp-unreachable`) keeps the open `coord-stale`
-  findings as they are (unless `COORD_STALE_MIN` is 0). Only the primary reports it;
+  register judges every row. A work-app outage keeps the open `coord-stale` findings unless
+  `COORD_STALE_MIN` is 0. Only the primary reports it;
 - usage, load and swap as in file mode; no feeder, queue or automerge checks;
 - it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle, with the
   host's capacity in the note: `findings N load1=<1-min load> cores=<n> slots=<n> held=<n>
@@ -308,7 +318,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 
 | File | Content |
 |------|---------|
-| `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last diagnosis run |
+| `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last failed work-app read, last diagnosis run, `outbox` (stage (c) notes the work app has not taken yet) |
 | `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run, error reported), `outbox` (notes not yet taken by both destinations, each with its flags and retry time) |
 | `daily.lock` | `flock` against overlapping daily duties |
 | `daily.log` | output of the detached daily child |
