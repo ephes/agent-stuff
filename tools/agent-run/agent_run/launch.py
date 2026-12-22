@@ -24,6 +24,7 @@ AGENT_RUN_BIN = Path(__file__).resolve().parents[1] / "bin"
 REVIEW_LOOP = Path(__file__).resolve().parents[3] / "claude/skills/codex-review-loop/bin/codex-review-loop"
 CLAUDE_REVIEW_LOOP = Path(__file__).resolve().parents[3] / "codex/skills/claude-review-loop/bin/claude-review-loop"
 NICE = 5
+AUTH_STATUS_TIMEOUT_S = 60
 RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends with your final "
                "message, and background subagents or background shell jobs still running then are "
                "lost. Do the work yourself in the foreground, or wait for every subagent you start "
@@ -440,6 +441,31 @@ def quota_guard(env):
                             f" {guard_reason(rc, guard_run.stderr)}", 3)
 
 
+def check_login(claude, pool, env):
+    """Refuses the start unless `claude auth status` reports a login. A program that does not run is
+    named as such: after a Homebrew update macOS held the first start for a confirmation on the
+    screen, and the refusal sent everyone looking for a lost login (atlas, 2026-12-22)."""
+    hint = ("; on macOS the first start after an update may wait for a confirmation on the screen:"
+            " run `claude --version` there")
+    try:
+        status = subprocess.run([claude, "auth", "status"], env=env, capture_output=True, text=True,
+                                timeout=AUTH_STATUS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise LaunchRefused(f"{pool}: the claude program does not respond (`claude auth status` gave"
+                            f" no answer within {AUTH_STATUS_TIMEOUT_S} s){hint}", 3) from None
+    except OSError as exc:
+        raise LaunchRefused(f"{pool}: the claude program does not start"
+                            f" ({exc.strerror or type(exc).__name__}){hint}", 3) from None
+    if status.returncode < 0:
+        raise LaunchRefused(f"{pool}: the claude program was killed by signal {-status.returncode}"
+                            f" during `claude auth status`{hint}", 3)
+    if status.returncode in (126, 127):  # the token shim is a shell script: its exec failed
+        raise LaunchRefused(f"{pool}: the claude program does not start (missing or not executable,"
+                            f" exit {status.returncode}){hint}", 3)
+    if '"loggedIn": true' not in status.stdout:
+        raise LaunchRefused(f"{pool} is not logged in", 3)
+
+
 RUN_AS = ("jochen", "vibe")
 
 
@@ -569,13 +595,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None, ru
     if provider == "claude":
         env = claude_env(pool, adir, env)
         claude = env.get("AGENT_RUN_CLAUDE", "claude")
-        try:
-            status = subprocess.run([claude, "auth", "status"], env=env, capture_output=True,
-                                    text=True, timeout=60).stdout
-        except (OSError, subprocess.SubprocessError):
-            status = ""
-        if '"loggedIn": true' not in status:
-            raise LaunchRefused(f"{pool} is not logged in", 3)
+        check_login(claude, pool, env)
         brief_path.write_text(compose_brief(run, provider, ws, logs, clerk, started, previous))
         os.chmod(brief_path, 0o600)
         model = dispatch.get("model") or CLAUDE_DEFAULT_MODEL

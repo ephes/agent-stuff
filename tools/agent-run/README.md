@@ -109,7 +109,10 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
 
 - **Claude** (`claude`, `claude-katharina`): `claude -p --permission-mode auto --model <m>
   [--effort <e>]`, brief on stdin, cwd `~/workspaces`, absolute nice 5, `claude auth status`
-  must report a login (else exit 3, reservation released). `claude` is the owner's main account
+  must report a login (else exit 3, reservation released). A program that gives no answer within
+  60 s, does not start or is killed is refused the same way, but named as such instead of "not
+  logged in": on macOS the first start after an update may wait for a confirmation on the screen
+  (run `claude --version` there). `claude` is the owner's main account
   (default `~/.claude`, `CLAUDE_CONFIG_DIR` unset); `claude-katharina` (the second account, a pool of
   its own again since 2026-12-09, offered on both hosts) sets `CLAUDE_CONFIG_DIR=~/.claude-katharina`.
   Admission checks each pool against its own usage reading (`claude/katharina` for the second

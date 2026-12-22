@@ -549,6 +549,42 @@ class RunTests(Base):
         r = self.agent_run("w10", FAKE_LOGGED_IN="false")
         self.assertEqual(3, r.returncode)
         self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        self.assertIn("is not logged in", json.dumps(self.st.finish_bodies[-1]))
+
+    def test_claude_that_does_not_start_is_not_a_missing_login(self):
+        self.st.add_run(name="w10b")
+        r = self.agent_run("w10b", AGENT_RUN_CLAUDE=str(self.tmp / "absent"))
+        self.assertEqual(3, r.returncode)
+        body = json.dumps(self.st.finish_bodies[-1])
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        self.assertIn("the claude program does not start (No such file or directory)", body)
+        self.assertIn("confirmation on the screen", body)
+        self.assertNotIn("not logged in", body)
+
+    def test_missing_claude_behind_the_token_shim_is_not_a_missing_login(self):
+        token = self.tmp / "home/.config/claude-main/oauth-token"
+        token.parent.mkdir(parents=True)
+        token.write_text("fake\n")
+        env = launch.claude_env("claude", self.tmp, {"HOME": str(self.tmp / "home"), "PATH": "/usr/bin:/bin"})
+        with self.assertRaises(launch.LaunchRefused) as refused:
+            launch.check_login("claude", "claude", env)
+        self.assertEqual(3, refused.exception.code)
+        self.assertIn("does not start (missing or not executable, exit 127)", str(refused.exception))
+
+    def test_claude_that_hangs_or_is_killed_is_not_a_missing_login(self):
+        # atlas 2026-12-22: macOS held `claude` for a confirmation after a Homebrew update.
+        claude = self.tmp / "claude"
+        for script, text in (("exec sleep 60", "does not respond"), ("kill -9 $$", "killed by signal 9")):
+            claude.write_text(f"#!/bin/sh\n{script}\n")
+            claude.chmod(0o755)
+            limit = 1 if "sleep" in script else 30
+            with mock.patch.object(launch, "AUTH_STATUS_TIMEOUT_S", limit), \
+                    self.assertRaises(launch.LaunchRefused) as refused:
+                launch.check_login(str(claude), "claude", dict(os.environ))
+            self.assertEqual(3, refused.exception.code)
+            self.assertIn(text, str(refused.exception))
+            self.assertIn("confirmation on the screen", str(refused.exception))
+            self.assertNotIn("not logged in", str(refused.exception))
 
     def test_codex_quota_guard_and_sandbox_flags(self):
         self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",

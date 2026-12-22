@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A `claude` that hangs, does not start or is killed during the check before a start is no longer
+  reported as "not logged in". The refusal (still exit 3, nothing runs) says so and names the likely
+  cause on macOS: a confirmation waiting on the screen after an update.
+
 - Claude runs are told their review path: the runner appends the direct `codex-review-loop` command to
   every Claude brief, and `agent-run review` in a Claude run names it at once (exit 2); with
   `--reviewer claude` (explicit owner request only) it names `claude-review-loop`. Briefs written
