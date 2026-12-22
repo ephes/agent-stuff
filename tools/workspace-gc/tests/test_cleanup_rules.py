@@ -120,6 +120,45 @@ class TestRegenerable(GitFixture):
         self.assertEqual(self.cls(wt, regenerable=["apps/gen/"]).cls, "C")
         self.assertEqual(self.cls(wt, regenerable=["apps"]).cls, "C")
 
+    def test_nested_repository_below_a_built_in_name_is_never_removed(self):
+        exclude(self.main, "build/", ".venv/")
+        for n, (where, bare) in enumerate([(".cache/fix", False), ("build/dep", False), (".cache/mirror.git", True),
+                                           (".venv/src/dep", False), (".venv311/src/dep", False)]):
+            with self.subTest(where=where):
+                wt = self.worktree(self.main, f"ws-name{n}", f"name{n}")
+                if where.startswith(".venv311"):
+                    self.write(wt, ".venv311/pyvenv.cfg", "home = /usr\n")
+                self.write(wt, os.path.dirname(where) + "/x", "cache")
+                co = self.cls(wt)
+                self.assertEqual(co.cls, "A", co.reasons)
+                repo = os.path.join(wt, where)
+                sh("git", "init", "-q", *(["--bare"] if bare else []), repo)
+                if not bare:
+                    self.commit(repo, msg="never pushed")
+                with self.assertRaisesRegex(rm_mod.Refused, "nested git repository"):  # appeared since
+                    rm_mod.remove_checkout(co, [self.ws], [self.projects], [])
+                co = self.cls(wt)
+                self.assertEqual(co.cls, "C")
+                self.assertIn(f"nested git repository: {where}", co.reasons[0])
+                code, out = self.cli("remove", "--apply", wt)
+                self.assertEqual(code, 1, out)
+                self.assertTrue(os.path.isdir(repo))
+
+    def test_nested_repository_in_a_checkout_with_unpublished_commits(self):
+        wt = self.worktree(self.main, "ws-nestb", "nestb")
+        self.commit(wt, msg="unpublished")
+        self.assertEqual(self.cls(wt).cls, "B")
+        sh("git", "init", "-q", os.path.join(wt, ".cache", "fix"))
+        co = self.cls(wt)
+        self.assertEqual(co.cls, "C")
+        self.assertIn("nested git repository: .cache/fix", co.reasons[0])
+
+    def test_uv_marker_file_is_no_nested_repository(self):
+        wt = self.worktree(self.main, "ws-marker", "marker")
+        self.write(wt, ".cache/uv/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55")
+        self.write(wt, ".cache/uv/sdists-v10/.git", "")
+        self.assertEqual(self.cls(wt).cls, "A", self.cls(wt).reasons)
+
     def test_deeper_pattern_inside_wholly_ignored_directory(self):
         wt = self.worktree(self.main, "ws-deep", "deep")
         self.write(wt, "apps/gen/out.swift", "generated")

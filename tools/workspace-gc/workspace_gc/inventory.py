@@ -1088,6 +1088,17 @@ def _du_kb(path: str) -> int:
         return 0
 
 
+def _is_repo(dirpath: str, dirnames: list[str], filenames: list[str]) -> bool:
+    """Whether the walked directory is a git repository or worktree, bare ones included. uv's
+    empty marker file is none (_git_marker), and a `.git` directory belongs to its checkout."""
+    if ".git" in dirnames:
+        return True
+    if ".git" in filenames:
+        return not _git_marker(os.path.join(dirpath, ".git"))
+    return (os.path.basename(dirpath) != ".git" and "objects" in dirnames and "refs" in dirnames
+            and "HEAD" in filenames)
+
+
 def _tree_entries(repo: str, rev: str, alternates: list[str]) -> dict[str, tuple[str, str]]:
     """{path: (mode, object id)} of every file, symlink and gitlink in the tree
     of `rev` (ls-tree -r: byte-exact object ids, no diff or text conversion)."""
@@ -1151,7 +1162,9 @@ def deletion_scan(path: str, unlockable: list[str] | None = None) -> list[str]:
     and searchable (so a delete could stop half-way; a read-only directory
     inside a Go module cache is not one, the removal gives it u+w back, see
     readonly.py), traversal errors, and
-    device backups anywhere in the tree, including payload directories.
+    nested git repositories and device backups anywhere in the tree, including
+    payload directories and caches: a repository may hold commits that exist
+    nowhere else, whatever the directory above it is called.
     An empty list is required before any removal. Read-only Go module cache
     directories that were let through are appended to `unlockable`."""
     blockers = []
@@ -1163,8 +1176,10 @@ def deletion_scan(path: str, unlockable: list[str] | None = None) -> list[str]:
         blockers.append(f"cannot read {exc.filename}: {exc.strerror or exc}")
 
     go_roots: list[str] = []
-    for dirpath, dirnames, _ in os.walk(path, followlinks=False, onerror=onerror):
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False, onerror=onerror):
         budget.check()
+        if dirpath != path and _is_repo(dirpath, dirnames, filenames):
+            blockers.append(f"nested git repository: {os.path.relpath(dirpath, path)}")
         if not os.access(dirpath, os.R_OK | os.W_OK | os.X_OK):
             if not readonly.fixable(dirpath, path, go_roots):
                 blockers.append(f"not writable: {dirpath}")
@@ -1767,12 +1782,12 @@ def build(roots: list[str], sig: Signals, *, main_roots: list[str] | None = None
             co.error = f"owning repository {co.owner_repo} is keep-listed"
         apply_signals(co, sig)
         classify(co, min_idle_hours, codex_idle_hours)
-        if co.cls == "A":
+        if co.cls in ("A", "B"):  # both are removal candidates, B with a bundle
             co.deletion_blockers = deletion_scan(co.path)
             if co.deletion_blockers:
                 co.cls = "C"
                 co.reasons.insert(0, "cannot be deleted safely (read-only or unreadable "
-                                  "parts, or device backups): "
+                                  "parts, nested git repositories or device backups): "
                                   + "; ".join(co.deletion_blockers[:3]))
         return co
 

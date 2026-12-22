@@ -134,7 +134,14 @@ regenerable. Regenerable are:
     `podcast:apps/ios-player/Rust/`.
 
 A directory matched by a pattern (built-in or extra) that contains a `.git`
-entry anywhere, i.e. a nested repository, is never regenerable.
+entry anywhere, i.e. a nested repository, is never regenerable. Below a
+built-in name (`.cache`, `build`, `.build`, a virtualenv, ...) a nested
+repository, bare or not, is found by the walk over everything a removal would
+delete: the checkout is class C then and is never removed automatically, also
+when a tool made the repository (SwiftPM's `.build/checkouts`, uv's
+`git-v0`). Look at it, delete it by hand, and the next run removes the checkout.
+Only uv's empty `.git` marker file (see
+[Workspace directories without a checkout](#workspace-directories-without-a-checkout)) does not count.
 
 Git reports a wholly ignored directory once (`var/`). If the directory as a
 whole is not regenerable, the directory is walked on disk (not through git,
@@ -151,7 +158,7 @@ evaluates the same rules again right before removing.
 |---|---|---|
 | A | removable | clean, nothing unique, every commit on the network remote, idle; a branch whose work is merged (below); a closed or merged legacy Codex job clone (below) |
 | B | removable after bundle | like A, but some commits are on no network branch or tag; they are listed. Only `remove --apply --bundle` removes it (see [Class B: local bundles](#class-b-local-bundles-never-archive-branches)) |
-| C | needs owner | dirty, stash, device backups, non-regenerable ignored files, hidden index flags, submodules, grafts, an unfinished rebase or merge, read-only or unreadable parts, no or unreachable network remote, containment unknown, keep-listed, not inspectable |
+| C | needs owner | dirty, stash, device backups, non-regenerable ignored files, a nested git repository, hidden index flags, submodules, grafts, an unfinished rebase or merge, read-only or unreadable parts, no or unreachable network remote, containment unknown, keep-listed, not inspectable |
 | D | keep | in use, referenced by an active work item, work item list incomplete or unreadable, recently active (default 48h, `--min-idle-hours`), owns linked worktrees, objects borrowed by another repository, main checkout |
 
 Merged content. A branch merged by rebase, cherry-pick or squash leaves the
@@ -611,7 +618,8 @@ following immediately before acting, and skips the checkout if any check fails:
   under the roots or main roots borrows the clone's objects;
 - an exhaustive walk of everything the removal would delete, including
   payload directories, finds every directory readable, writable and
-  searchable, finds no traversal error, and finds no device backup. So a
+  searchable, finds no traversal error, no nested git repository and no
+  device backup. So a
   read-only checkout is reported and never partially deleted. The one
   exception is a read-only directory inside a **Go module cache**, see
   [Read-only Go module caches](#read-only-go-module-caches).

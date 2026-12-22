@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A nested git repository (bare ones and linked worktrees included) anywhere in a checkout, also
+  below `.cache/`, `build/`, `.build/` or in a virtualenv, makes the checkout class C, and a removal
+  refuses it. Before, the built-in names hid it, and commits that were never pushed went with the
+  checkout. Repositories a tool made there (SwiftPM, uv) count too; delete them by hand to release
+  the checkout.
+
 - Fully published Codex job clones use ordinary class A rules and `--min-idle-hours`,
   without a coordination close record. A local `codex-q/` or `impl/` branch can
   keep a clone in class B when it holds a commit unreachable from the live remote.
