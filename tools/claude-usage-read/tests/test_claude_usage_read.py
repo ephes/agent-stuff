@@ -44,6 +44,18 @@ class ParseResetTest(unittest.TestCase):
         value = cur.parse_reset("Nov 6 at 8am (UTC)", NOW)
         self.assertEqual(value.year, 2026)
 
+    def test_reset_just_passed_over_new_year(self):
+        now = datetime(2027, 1, 1, 8, 0, tzinfo=timezone.utc)
+        value = cur.parse_reset("Dec 31 at 11pm (Europe/Berlin)", now)
+        self.assertEqual(value.astimezone(timezone.utc), datetime(2026, 12, 31, 22, 0, tzinfo=timezone.utc))
+        self.assertEqual(cur.parse_reset("Jan 7 at 11pm (Europe/Berlin)", now).year, 2027)
+
+    def test_leap_day(self):
+        value = cur.parse_reset("Feb 29 at 8am (UTC)", datetime(2028, 2, 25, tzinfo=timezone.utc))
+        self.assertEqual((value.year, value.month, value.day), (2028, 2, 29))
+        with self.assertRaises(cur.UsageError):  # long over, and no such day next year
+            cur.parse_reset("Feb 29 at 8am (UTC)", datetime(2028, 3, 2, 12, 0, tzinfo=timezone.utc))
+
     def test_explicit_year(self):
         self.assertEqual(cur.parse_reset("Mar 1, 2028 at 9:30am (UTC)", NOW).year, 2028)
 

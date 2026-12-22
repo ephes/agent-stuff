@@ -226,15 +226,16 @@ def parse_reset(text: str, now: datetime) -> datetime:
     if month is None:
         raise UsageError(f"unknown month in reset time {text.strip()[:60]!r}")
     day = int(match["day"])
-    years = [int(match["year"])] if match["year"] else [local_now.year, local_now.year + 1]
+    # The year before too: on 1 January the line can still name a reset of 31 December.
+    years = [int(match["year"])] if match["year"] else range(local_now.year - 1, local_now.year + 2)
     for year in years:
         try:
             candidate = datetime(year, month, day, hour, minute, tzinfo=zone)
-        except ValueError as exc:
-            raise UsageError(f"invalid date in reset time {text.strip()[:60]!r}") from exc
+        except ValueError:  # no such day in this year (29 February)
+            continue
         if match["year"] or candidate >= local_now - timedelta(days=1):
             return candidate
-    return candidate
+    raise UsageError(f"invalid date in reset time {text.strip()[:60]!r}")
 
 
 def parse_usage_text(text: str, now: datetime) -> list[Window]:

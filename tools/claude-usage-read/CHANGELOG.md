@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A reset time without a year that has just passed over New Year ("Dec 31 at 11pm", read on
+  1 January) is now placed in the old year. It came out a year too late.
+
 - Claude Code 2.1.345 format: `/usage` now prints
   `Current week (all models): 17% used · day 1 of 7 · resets Dec 17 at 8pm (Europe/Berlin)`.
   The extra `day N of 7` segment made the all-models line unmatched, so every
