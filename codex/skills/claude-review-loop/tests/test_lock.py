@@ -278,6 +278,29 @@ class TestLock(unittest.TestCase):
                     ):
                         pass
 
+    def test_pool_retires_a_slot_whose_owner_died_before_its_metadata(self):
+        for content in (None, "", "{not json"):
+            with self.subTest(content=content):
+                pool_dir = os.path.join(self.tmp.name, f"abandoned-pool-{content!r:.3}")
+                slot_dir = os.path.join(pool_dir, "slot-0")
+                os.makedirs(slot_dir)
+                if content is not None:
+                    with open(os.path.join(slot_dir, lock.META_NAME), "w") as fh:
+                        fh.write(content)
+                pool = lock.LockPool(pool_dir, {"harness_pid": os.getpid()}, max_concurrent=3)
+                # A live owner holds the guard from before the mkdir: still held.
+                owner = lock.Lock(slot_dir, {})
+                owner._acquire_guard()
+                try:
+                    with self.assertRaisesRegex(lock.LockHeld, "active limit 1"):
+                        pool.__enter__()
+                    self.assertTrue(os.path.isdir(slot_dir))
+                finally:
+                    owner._release_guard()
+                with pool:
+                    self.assertEqual(pool.slot, 0)
+                    self.assertEqual(lock.read_meta(slot_dir)["harness_pid"], os.getpid())
+
     def test_restrictive_incoming_limit_does_not_join_larger_pool(self):
         pool_dir = os.path.join(self.tmp.name, "restrictive-incoming-pool")
         first = lock.LockPool(

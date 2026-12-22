@@ -175,6 +175,26 @@ def _reclaim_if_stale(lock_dir, profile=CLAUDE_PROFILE):
     return _retire_stale_lock(lock_dir, meta, profile)
 
 
+def _retire_if_unowned(lock_dir, profile=CLAUDE_PROFILE):
+    """Remove a slot dir without readable metadata whose guard nobody holds. An
+    owner takes the guard before it creates the dir and keeps it until the end,
+    so a free guard proves that the owner died before its metadata was stored."""
+    if read_meta(lock_dir):
+        return False
+    try:
+        fd = os.open(lock_dir + ".guard", os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Read again: an owner may have come and gone before the guard was ours.
+        return not read_meta(lock_dir) and _retire_stale_lock(lock_dir, {}, profile)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 class Lock:
     def __init__(self, lock_dir, meta, profile=CLAUDE_PROFILE):
         self.profile = profile
@@ -289,7 +309,8 @@ class LockPool:
                     continue
                 slot = int(match.group(1))
                 highest_slot = max(highest_slot, slot)
-                if _reclaim_if_stale(entry.path, self.profile):
+                if (_reclaim_if_stale(entry.path, self.profile)
+                        or _retire_if_unowned(entry.path, self.profile)):
                     continue
                 if not os.path.isdir(entry.path):
                     continue

@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- The review harnesses clear a slot directory without readable metadata when nobody holds its guard.
+  A harness that died between creating the directory and writing `meta.json` used to leave a slot
+  that refused every later review (exit `3`) until someone deleted it.
+
 - `after-reboot` also checks for ended runs after a login in the same boot (after a logout): network,
   ssh keys and `agent-run after-boot`. The checklist starts with "Nach Abmeldung"; when no run was
   affected and nothing is open, the boot's checklist stays and no note is sent. Runs restarted in an

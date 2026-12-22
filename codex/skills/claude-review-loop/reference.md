@@ -155,9 +155,10 @@ before review. A slot is held by an advisory lock on a sibling guard file, not
 by the directory alone, so a displaced or deleted slot directory cannot hand
 the slot to a second holder; every holder carries an owner token checked by
 metadata updates and release; `meta.json` is replaced atomically; a slot proven
-stale is renamed to a unique tombstone before cleanup; a live slot whose
-metadata declares no limit counts as a limit of one. Slot selection waits at
-most `--slot-selection-timeout` (Claude; default 5 s) and fails with exit `3`
+stale is renamed to a unique tombstone before cleanup, also one without
+readable metadata whose guard is free (its owner died while creating it); a
+live slot whose metadata declares no limit counts as a limit of one. Slot
+selection waits at most `--slot-selection-timeout` (Claude; default 5 s) and fails with exit `3`
 (`review slot selection busy`) if its guard stays busy. Bundle artifacts are
 written before slot acquisition, hence the fresh run directory after exit `3`.
 
