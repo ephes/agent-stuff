@@ -23,6 +23,10 @@ def workspaces():
     return Path(os.environ.get("AGENT_RUN_WORKSPACES") or "~/workspaces").expanduser()
 
 
+def projects():
+    return Path(os.environ.get("AGENT_RUN_PROJECTS") or "~/projects").expanduser()
+
+
 def host():
     return (os.environ.get("AGENT_RUN_HOST") or socket.gethostname().split(".")[0]).lower()
 

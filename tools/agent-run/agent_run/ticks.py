@@ -6,12 +6,15 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 from . import api, problems, proc, relay, runner, store, vibe
 
 SPAWN_MAX = int(os.environ.get("AGENT_RUN_SPAWN_MAX", "3"))
 COOLDOWN_S = 600
 STARTING_GRACE_S = 600   # attempts younger than this in "starting" are left alone
+GC_DAILY_ENV = "AGENT_RUN_GC_DAILY"   # "1": this host's deliver tick runs gc once a day
+GC_STAMP = ".gc.json"   # no run name starts with a dot
 
 
 def _runner_dead(att):
@@ -419,40 +422,159 @@ def _remove_tomb(path):
         runner.log(f"gc {path.parent.name}/{path.name}: could not delete: {'; '.join(failures)}")
 
 
-def gc(days=store.RETENTION_DAYS):
-    """Remove expired delivered attempts and empty run directories. Return removed attempt paths."""
-    removed = []
+def _hold_reason(adir):
+    """Why an attempt with an expired receipt stays all the same, else None: it still runs, the work
+    app did not take its result, or it holds work that is not known to be saved elsewhere."""
+    try:
+        att = _read_attempt(adir)
+        if not _runner_dead(att) or not (before_boot(att) or proc.group_empty(att.get("pgid"))):
+            return "still running"
+        if "refused" in _read_record(adir / "delivered.json"):
+            return "the work app refused its result"
+        res = _read_result(adir, att) or {}
+        if runner.shortened(res):
+            return "the work app holds only a shortened report"
+        out = adir / "report.out"
+        final = out.read_text(errors="replace").strip() if out.is_file() else ""
+        report = res.get("report") or ""
+        if final not in report and problems.neutralize(final) not in report:
+            return "its final message is not in the delivered report"  # the runner died before that
+        # The runner's own bundle is saved once the work app proved it; a clerk's is a download.
+        saved = (att.get("run", {}).get("kind") == "clerk"
+                 or (res.get("handoff") or {}).get("proof") == "ok")
+        for root, dirs, files in os.walk(adir, onerror=_raise):
+            here = os.path.relpath(root, adir)
+            if here == os.path.join(relay.RESULTS, "snap"):
+                dirs[:] = []  # checked below
+                continue
+            for name in files:
+                if name.endswith(".bundle") and not (saved and (here, name) == (".", "handoff.bundle")):
+                    return f"unsaved bundle {os.path.normpath(os.path.join(here, name))}"
+            # uv marks its caches with an empty .git file.
+            if ".git" in dirs or (".git" in files and os.path.getsize(os.path.join(root, ".git"))):
+                return f"git checkout {here}"
+        return relay.unpublished(adir)
+    except SpoolError as exc:
+        return f"unreadable or invalid {exc}"
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
+        return f"could not be checked ({type(exc).__name__})"
+
+
+def _raise(exc):
+    raise exc
+
+
+def _size(path):
+    """Allocated bytes under ``path`` (as ``du``; links are not followed)."""
+    total = 0
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_blocks * 512
+            except OSError:
+                pass
+    return total
+
+
+def _empty_run_dir(rd, limit, gone=()):
+    """Nothing but housekeeping files (and the attempts ``gone``), the last start or refused start longer ago than ``limit``
+    (``blocked.json`` is the cool-down of a run that is still queued)."""
+    for p in rd.iterdir():
+        if str(p) in gone:
+            continue
+        if p.name not in (".lock", "spawn.log", "blocked.json"):
+            return False
+        if p.name != ".lock" and time.time() - p.lstat().st_mtime <= limit:
+            return False
+    return True
+
+
+def gc_rows(days=store.RETENTION_DAYS, dry_run=False):
+    """Remove attempts whose finish the work app confirmed more than ``days`` days ago, and empty run
+    directories. Returns one dict per expired attempt and empty run directory: ``path``, ``age``
+    (days since the delivery, None for a run directory), ``size`` (bytes) and ``keep`` (why it
+    stays, else None). ``dry_run`` only looks."""
+    rows = []
     limit = days * 86400
     for _, _, adir in store.attempts():
-        if _receipt_expired(adir, limit):
-            held = runner.delivery_lock(adir)
-            if held is None:
+        if adir.is_symlink() or adir.parent.is_symlink() or not _receipt_expired(adir, limit):
+            continue  # a link may lead out of the state directory
+        held = None if dry_run else runner.delivery_lock(adir)
+        if held is None and not dry_run:
+            continue
+        tomb = None
+        try:
+            if not dry_run and not _receipt_expired(adir, limit):
                 continue
-            tomb = None
-            with held:
-                if _receipt_expired(adir, limit):
-                    # Leave the spool atomically under the lock: once the path is gone,
-                    # no resync or delivery can open a fresh lock file in it.
-                    tomb = adir.with_name(".gc-" + adir.name)
-                    _remove_tomb(tomb)  # an earlier, interrupted removal
-                    os.rename(adir, tomb)
-                    removed.append(str(adir))
-            if tomb is not None:
-                _remove_tomb(tomb)
-    base = store.state_dir()
-    for rd in (base.iterdir() if base.is_dir() else []):
-        if rd.is_dir() and store.NAME_RE.match(rd.name):
-            held = runner.lock(rd.name)  # held across the check and the removal
-            if held is None:
-                continue
-            try:
-                for p in rd.iterdir():
-                    if p.name.startswith(".gc-"):
-                        _remove_tomb(p)  # an interrupted attempt removal
-                rest = [p for p in rd.iterdir()
-                        if p.name not in (".lock", "spawn.log", "blocked.json")]
-                if not rest:
-                    shutil.rmtree(rd)
-            finally:
+            row = {"path": str(adir), "keep": _hold_reason(adir), "size": _size(adir),
+                   "age": store.age_s(store.read_json(adir / "delivered.json")["at"]) / 86400}
+            rows.append(row)
+            if not dry_run and not row["keep"]:
+                # Leave the spool atomically under the lock: once the path is gone,
+                # no resync or delivery can open a fresh lock file in it.
+                tomb = adir.with_name(".gc-" + adir.name)
+                _remove_tomb(tomb)  # an earlier, interrupted removal
+                os.rename(adir, tomb)
+        finally:
+            if held is not None:
                 held.close()
-    return removed
+        if tomb is not None:
+            _remove_tomb(tomb)
+    gone = {r["path"] for r in rows if not r["keep"]}
+    base = store.state_dir()
+    for rd in (sorted(base.iterdir()) if base.is_dir() else []):
+        if rd.is_symlink() or not rd.is_dir() or not store.NAME_RE.match(rd.name):
+            continue
+        if dry_run:
+            # The real pass also deletes what an interrupted removal left.
+            if _empty_run_dir(rd, limit, gone | {str(p) for p in rd.glob(".gc-*")}):
+                size = _size(rd) - sum(r["size"] for r in rows if r["path"].startswith(f"{rd}{os.sep}"))
+                rows.append({"path": str(rd), "keep": None, "size": max(size, 0), "age": None})
+            continue
+        held = runner.lock(rd.name)  # held across the check and the removal
+        if held is None:
+            continue
+        try:
+            for p in rd.iterdir():
+                if p.name.startswith(".gc-"):
+                    _remove_tomb(p)  # an interrupted attempt removal
+            if _empty_run_dir(rd, limit):
+                rows.append({"path": str(rd), "keep": None, "size": _size(rd), "age": None})
+                shutil.rmtree(rd)
+        finally:
+            held.close()
+    return rows
+
+
+def gc(days=store.RETENTION_DAYS):
+    """``gc_rows`` for real, noted for ``daily_gc``. Return the removed attempt paths."""
+    return [r["path"] for r in run_gc(days) if r["age"] is not None and not r["keep"]]
+
+
+def run_gc(days=store.RETENTION_DAYS):
+    store.write_json(store.ensure_dir(store.state_dir()) / GC_STAMP, {"at": store.iso()})
+    return gc_rows(days)
+
+
+def gc_summary(rows, dry_run=False):
+    gone, kept = [r for r in rows if not r["keep"]], [r for r in rows if r["keep"]]
+    attempts = sum(r["age"] is not None for r in gone)
+    return (f"{'would remove' if dry_run else 'removed'} {attempts} attempts and"
+            f" {len(gone) - attempts} empty run directories ({sum(r['size'] for r in gone) / 1e6:.1f} MB),"
+            f" keeps {len(kept)} expired attempts ({sum(r['size'] for r in kept) / 1e6:.1f} MB)")
+
+
+def daily_gc():
+    """``gc`` once a day from the ``deliver`` tick, only on a host that sets AGENT_RUN_GC_DAILY=1."""
+    if os.environ.get(GC_DAILY_ENV) != "1":
+        return
+    try:
+        try:
+            last = store.age_s((store.read_json(store.state_dir() / GC_STAMP) or {}).get("at"))
+        except (ValueError, TypeError, AttributeError):
+            last = float("inf")  # a damaged stamp: due, and written anew
+        if 0 <= last < 86400:
+            return
+        runner.log(f"gc: {gc_summary(run_gc())} (reasons: agent-run gc --dry-run)")
+    except OSError as exc:
+        runner.log(f"gc: stopped ({exc}); next try in a day")

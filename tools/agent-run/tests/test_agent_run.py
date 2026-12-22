@@ -1,9 +1,11 @@
 """agent-run against a fake work app (tests/fake_server.py): runs, spool, deliver, handoff."""
 import datetime as dt
+import hashlib
 import http.client
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -570,6 +572,10 @@ class RunTests(Base):
         self.assertNotIn("not-a-number", launch.guard_reason(2, bad))
         self.assertNotIn("not-a-number", launch.guard_reason(3, bad))
         self.assertNotIn("Codex", launch.guard_reason(2, block))
+        unknown = ("codex-quota-guard: Codex limits unknown: the newest reading is from 2026-12-09 09:00 UTC, not from"
+                   " the last 30 minutes (live reading failed: secret); a Codex run now could spend paid credits.")
+        self.assertEqual("Codex limits unknown: the newest reading is from 2026-12-09 09:00 UTC",
+                         launch.guard_reason(3, unknown))
 
     def test_guard_reason_reads_the_real_guards_live_and_fallback_blocks(self):
         # The guard in this repository, with a fake `codex app-server`: the live block line and
@@ -588,22 +594,28 @@ class RunTests(Base):
             fake.chmod(0o755)
             sessions = tmp / "sessions"
             sessions.mkdir()
-            (sessions / "rollout-a.jsonl").write_text(json.dumps({
-                "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(),
-                "payload": {"rate_limits": {"primary": {
-                    "used_percent": 100, "window_minutes": 300, "resets_at": resets}}}}) + "\n")
+            now = dt.datetime.now(dt.timezone.utc)
+
+            def record(used, at):
+                (sessions / "rollout-a.jsonl").write_text(json.dumps({
+                    "timestamp": at.isoformat(), "payload": {"rate_limits": {"primary": {
+                        "used_percent": used, "window_minutes": 300, "resets_at": resets}}}}) + "\n")
             live = {"result": {"rateLimits": {"primary": {
                 "usedPercent": 100, "windowDurationMins": 10080, "resetsAt": resets}}}}
             refused = {"error": {"message": "not logged in"}}
-            for reply, label in ((live, "weekly"), (refused, "5-hour")):
+            full = r"^Codex {} limit is at 100% until .+ UTC \(reading from .+ UTC\)$"
+            for reply, used, at, shape in (
+                    (live, 100, now, full.format("weekly")), (refused, 100, now, full.format("5-hour")),
+                    (refused, 40, now - dt.timedelta(hours=1),
+                     r"^Codex limits unknown: the newest reading is from [\d-]+ [\d:]+ UTC$")):
+                record(used, at)
                 (tmp / "reply.json").write_text(json.dumps(reply))
                 env = {"PATH": "", "HOME": str(tmp), "CODEX_HOME": str(tmp),
                        "CODEX_QUOTA_CODEX_BIN": str(fake)}
                 r = subprocess.run([sys.executable, str(guard), "--quiet"], env=env, check=False,
                                    capture_output=True, text=True, timeout=60)
                 self.assertEqual(3, r.returncode, r.stderr)
-                self.assertRegex(launch.guard_reason(r.returncode, r.stderr),
-                                 rf"^Codex {label} limit is at 100% until .+ UTC \(reading from .+ UTC\)$")
+                self.assertRegex(launch.guard_reason(r.returncode, r.stderr), shape)
 
     def test_clock_uses_the_recorded_start(self):
         self.assertEqual("2026-12-09 08:15", launch.clock("2026-12-09T09:15:30+01:00"))
@@ -1796,6 +1808,143 @@ class DeliverTests(Base):
             fcntl.flock(held, fcntl.LOCK_EX)
             self.assertEqual([], ticks.gc())
         self.assertEqual([str(adir)], ticks.gc())
+
+    OLD = dt.timedelta(days=15)
+
+    def _expired(self, name, res=None, receipt=None, **att):
+        adir = self._fake_attempt(name, "ended")
+        store.update_json(adir / "attempt.json", **att)
+        runner.write_result(adir, dict(runner.make_result("finished", 0, "ok", True), **(res or {})))
+        store.write_json(adir / "delivered.json", dict({"at": store.iso(store.now() - self.OLD)}, **(receipt or {})))
+        return adir
+
+    def test_gc_keeps_what_is_not_saved_elsewhere(self):
+        handoff = {"state": "bundle", "bundle": "b", "head": "h", "base": "b", "sha256": "s", "branch": "x",
+                   "uploaded": True, "proof": "ok"}
+        demo = {"name": "proven", "kind": "implement", "repo": "ephes/demo"}
+        proven = self._expired("proven", {"handoff": handoff}, run=demo)
+        clerk = self._expired("clerk", run={"name": "clerk", "kind": "clerk"})
+        cache = self._expired("cache")
+        (cache / "logs" / "cache").mkdir(parents=True)
+        (cache / "logs" / "cache" / ".git").touch()  # uv's marker, no checkout
+        kept = {
+            "the work app refused its result": self._expired("refused", receipt={"refused": "HTTP 409"}),
+            "still running": self._expired("live", runner_pid=os.getpid(),
+                                           runner_start=proc.start_time(os.getpid())),
+            "unsaved bundle handoff.bundle": self._expired(
+                "blocked", {"handoff": {"state": "blocked", "reason": "upload refused"}},
+                run=dict(demo, name="blocked")),
+            "unsaved bundle logs/x.bundle": self._expired("stray"),
+            "git checkout logs/clone": self._expired("clone"),
+            "unreadable or invalid result.json": self._expired("damaged"),
+            "the work app holds only a shortened report": self._expired(
+                "long", {"report": "x" * (runner.MAX_REPORT + 1)}),
+            "its final message is not in the delivered report": self._expired("lost", {"state": "unknown"}),
+        }
+        for adir in (proven, clerk, kept["unsaved bundle handoff.bundle"]):
+            (adir / "handoff.bundle").write_text("x")
+        (proven / "report.out").write_text("ok\n")  # it is in the report
+        (kept["its final message is not in the delivered report"] / "report.out").write_text("the whole story\n")
+        (kept["unsaved bundle logs/x.bundle"] / "logs").mkdir()
+        (kept["unsaved bundle logs/x.bundle"] / "logs" / "x.bundle").write_text("x")
+        (kept["git checkout logs/clone"] / "logs" / "clone" / ".git").mkdir(parents=True)
+        (kept["unreadable or invalid result.json"] / "result.json").write_text("{")
+        dry = ticks.gc_rows(dry_run=True)
+        self.assertEqual({str(a): why for why, a in kept.items()}, {r["path"]: r["keep"] for r in dry if r["keep"]})
+        self.assertTrue(proven.exists() and clerk.exists() and cache.exists())  # it only looked
+        # the preview names the run directories too, which go with their last attempt
+        gone = [str(p) for a in (proven, clerk, cache) for p in (a, a.parent)]
+        self.assertEqual(sorted(gone), sorted(r["path"] for r in dry if not r["keep"]))
+        self.assertEqual(sorted(gone), sorted(r["path"] for r in ticks.run_gc() if not r["keep"]))
+        for adir in kept.values():
+            self.assertTrue((adir / "attempt.json").exists(), adir)
+
+    def test_gc_keeps_a_review_snapshot_with_an_unpushed_commit(self):
+        self.remote()
+        clone = self.tmp / "ws" / "ws-snap" / "demo"
+        clone.parent.mkdir(parents=True)
+        checkout = store.projects() / "demo"
+        for path in (clone, checkout):
+            git("clone", "-q", str(self.tmp / "remotes/ephes/demo.git"), str(path))
+        adir = self._expired("snap")
+        git("commit", "-q", "--allow-empty", "-m", "work", cwd=clone)
+        head = git("rev-parse", "HEAD", cwd=clone)
+        repo = str(clone)
+        store.write_json(store.ensure_dir(adir / "relay" / "r1") / "request.json", {"repo": repo})
+        snap = adir / "relay" / "snap" / hashlib.sha256(repo.encode()).hexdigest()[:16]
+        git("init", "-q", str(snap))
+        git("fetch", "-q", repo, "+HEAD:refs/worker/HEAD", "+refs/heads/*:refs/worker/heads/*", cwd=snap)
+        self.assertEqual([], ticks.gc())
+        self.assertEqual(f"commit {head[:12]} of demo in a review snapshot is not known to be pushed",
+                         ticks.gc_rows(dry_run=True)[0]["keep"])
+        git("push", "-q", "origin", "HEAD:main", cwd=clone)
+        self.assertEqual([], ticks.gc())  # the checkout has not fetched it yet
+        git("fetch", "-q", cwd=checkout)
+        # A round before a rebase: its head is on no branch any more, only in the snapshot.
+        git("checkout", "-q", "--detach", cwd=clone)
+        git("commit", "-q", "--allow-empty", "-m", "before the rebase", cwd=clone)
+        early = git("rev-parse", "HEAD", cwd=clone)
+        git("fetch", "-q", repo, "HEAD", cwd=snap)
+        store.write_json(store.ensure_dir(adir / "relay" / "r0") / "request.json", {"repo": repo, "head": early})
+        self.assertEqual([], ticks.gc())
+        store.write_json(adir / "relay" / "r0" / "request.json", {"repo": repo, "head": "0" * 40})
+        self.assertEqual([str(adir)], ticks.gc())  # a head the snapshot never had
+
+    def test_gc_stays_inside_the_state_directory(self):
+        outside = self.tmp / "outside"
+        self._expired("real").parent.rename(outside)
+        (store.state_dir() / "real").symlink_to(outside)
+        before = sorted(outside.rglob("*"))
+        self.assertEqual([], ticks.gc())
+        self.assertEqual(before, sorted(outside.rglob("*")))
+
+    def test_gc_keeps_the_cool_down_of_a_queued_run(self):
+        fresh, old = (store.run_dir(n) for n in ("fresh", "old"))
+        for rd in (fresh, old):
+            store.write_json(rd / "blocked.json", {"at": store.iso()})
+        then = time.time() - self.OLD.total_seconds()
+        os.utime(old / "blocked.json", (then, then))
+        ticks.gc()
+        self.assertTrue((fresh / "blocked.json").exists())
+        self.assertFalse(old.exists())
+
+    def test_gc_dry_run_counts_the_leftover_of_an_interrupted_removal(self):
+        rd = store.run_dir("cut-off")
+        (rd / ".gc-1").mkdir()
+        (rd / ".gc-1" / "worker.log").write_bytes(b"x" * 3_000_000)
+        row, = ticks.gc_rows(dry_run=True)
+        self.assertEqual((str(rd), None), (row["path"], row["keep"]))
+        self.assertGreaterEqual(row["size"], 3_000_000)
+        self.assertEqual([str(rd)], [r["path"] for r in ticks.run_gc()])
+        self.assertFalse(rd.exists())
+
+    def test_gc_dry_run_names_directory_age_and_size(self):
+        adir = self._expired("due")
+        (adir / "worker.log").write_bytes(b"x" * 3_000_000)
+        r = self.agent_run("gc", "--dry-run")
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertRegex(r.stdout, rf"(?m)^would remove\t15\.0 days\t3\.\d\d MB\t{re.escape(str(adir))}$")
+        self.assertIn("would remove 1 attempts", r.stdout)
+        self.assertTrue(adir.exists())
+        self.assertFalse((store.state_dir() / ".gc.json").exists())
+
+    def test_deliver_runs_gc_once_a_day_only_where_it_is_switched_on(self):
+        first = self._expired("first")
+        self.assertEqual(0, self.agent_run("deliver").returncode)
+        self.assertTrue(first.exists())  # off by default
+        on = {"AGENT_RUN_GC_DAILY": "1"}
+        r = self.agent_run("deliver", **on)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertFalse(first.exists())
+        self.assertIn("gc: removed 1 attempts", r.stderr)
+        second = self._expired("second")
+        self.agent_run("deliver", **on)
+        self.assertTrue(second.exists())  # not again within a day
+        for stamp in ({"at": store.iso(store.now() - dt.timedelta(days=1))}, ["damaged"]):
+            adir = self._expired("later")
+            store.write_json(store.state_dir() / ".gc.json", stamp)
+            self.agent_run("deliver", **on)
+            self.assertFalse(adir.exists(), stamp)
 
     def test_one_deliverer_per_attempt(self):
         import fcntl

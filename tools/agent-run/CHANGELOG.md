@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `gc` can run by itself: `deliver` calls it once a day on a host that sets `AGENT_RUN_GC_DAILY=1`
+  (off by default). Nothing ever called it, so the state directory only grew. `gc --dry-run` lists
+  directory, age, size and the reason something stays.
+
+- `gc` keeps an expired attempt whose result the work app refused, whose processes still run, or that
+  may hold the only copy of some work (a bundle the work app has not proved, a git checkout, a review
+  snapshot with a commit not known to be pushed). It used to delete all of them. The cool-down file
+  of a queued run (`blocked.json`) stays for 14 days, and a linked directory is never followed.
+
+- A start `codex-quota-guard` refuses because the limits are unknown names that reason.
+
 - One result the work app answers with 5xx no longer holds up the whole host: `deliver` keeps that
   attempt pending and goes on with the other results and the assigned runs. Only a missing connection
   or a timeout ends the pass. Half a character in a report (a text cut by bytes, e.g. for `agent-run

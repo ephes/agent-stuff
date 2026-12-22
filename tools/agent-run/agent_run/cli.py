@@ -122,6 +122,8 @@ def main(argv=None):
     sub.add_parser("resync", help="re-create runs/attempts after a work-app restore")
     s = sub.add_parser("gc", help="remove attempt dirs 14 days after the confirmed finish")
     s.add_argument("--days", type=int, default=store.RETENTION_DAYS)
+    s.add_argument("--dry-run", action="store_true",
+                   help="only list what is due: directory, age, size, and why one stays")
     sub.add_parser("schedule", help="planner tick (only on the scheduler_host)")
     s = sub.add_parser("plan-round", help="implement runs from a finished scout run")
     s.add_argument("scout")
@@ -184,7 +186,9 @@ def main(argv=None):
         if a.cmd == "run":
             return runner.run_attempt(a.name, run_as=a.run_as)
         if a.cmd == "deliver":
-            return 1 if ticks.deliver(_client(), start_assigned=not a.no_start) else 0
+            pending = ticks.deliver(_client(), start_assigned=not a.no_start)
+            ticks.daily_gc()
+            return 1 if pending else 0
         if a.cmd == "after-boot":
             return cmd_after_boot(a)
         if a.cmd == "resync":
@@ -195,8 +199,13 @@ def main(argv=None):
             print(f"resynced {done} attempts")
             return 0
         if a.cmd == "gc":
-            for path in ticks.gc(a.days):
-                print(f"removed {path}")
+            rows = ticks.gc_rows(a.days, dry_run=True) if a.dry_run else ticks.run_gc(a.days)
+            for r in rows:
+                what = "keep" if r["keep"] else "would remove" if a.dry_run else "removed"
+                age = "-" if r["age"] is None else f"{r['age']:.1f} days"
+                print(f"{what}\t{age}\t{r['size'] / 1e6:.2f} MB\t{r['path']}"
+                      + (f"\t{r['keep']}" if r["keep"] else ""))
+            print(ticks.gc_summary(rows, a.dry_run))
             return 0
         if a.cmd == "schedule":
             done = schedule.schedule(_client())

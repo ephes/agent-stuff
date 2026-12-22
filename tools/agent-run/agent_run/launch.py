@@ -388,12 +388,13 @@ def claude_env(pool, adir, env):
 
 GUARD_BLOCK_RE = re.compile(
     r"^codex-quota-guard: (Codex [\w-]+ limit is at [\d.]+(?:e[+-]?\d+)?% until [\d-]+ [\d:]+ UTC"
-    r" \(reading from [\d-]+ [\d:]+ UTC\))")
+    r" \(reading from [\d-]+ [\d:]+ UTC\)"
+    r"|Codex limits unknown: (?:no usable reading|the newest reading is from [\d-]+ [\d:]+ UTC))")
 
 
 def guard_reason(rc, stderr):
-    """The guard's quota-block line (window, percent, reset), or a generic text. Only that fixed
-    shape is passed on: other failures (a bad setting) may echo arbitrary environment values."""
+    """The guard's block line (window, percent, reset; or limits unknown), or a generic text. Only
+    these fixed shapes are passed on: other failures (a bad setting) may echo arbitrary environment values."""
     if rc == 3:
         for line in reversed((stderr or "").splitlines()):
             m = GUARD_BLOCK_RE.match(line.strip())

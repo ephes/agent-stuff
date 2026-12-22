@@ -153,6 +153,13 @@ def fit(text, limit):
     return text[:head] + note + text[head + len(note) - limit:]
 
 
+def shortened(res):
+    """Did ``finish`` leave something out, so that only result.json holds the whole text?"""
+    return (len(res.get("report") or "") > MAX_REPORT
+            or any(len(text or "") > MAX_NOTE for text in (
+                (res.get("handoff") or {}).get("reason"), (res.get("integration") or {}).get("deploy_result"))))
+
+
 def finish_payload(att, res):
     """The finish body by kind (docs/runs-api.md). Built only from result.json, so a retry sends
     the identical body (the server's result_digest is over the canonical body)."""
@@ -317,7 +324,7 @@ def deliver_locked(client, adir, att, res, deadline=None):
             return _not_now(name, aid, "finish", exc)
         # 409: another result is stored for this attempt; 404: the server never created the
         # attempt (start answer lost before it was stored); 400: refused body. Final for this
-        # spool; the result stays on disk for the 14 days and the reason is logged.
+        # spool; the result stays on disk (gc keeps a refused one) and the reason is logged.
         store.write_json(adir / "delivered.json", {"at": store.iso(), "state": res["state"],
                                                    "refused": str(exc), "status": exc.status})
         log(f"{name}/{aid}: finish refused: {exc}")

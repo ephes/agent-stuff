@@ -26,7 +26,7 @@ $A after-boot             # after a reboot or a new login: restart and start the
 $A schedule               # planner tick, only on the scheduler_host (every minute)
 $A plan-round scout250    # one implement run per repo of a finished scout run (--dry-run)
 $A resync                 # after a work-app restore, while dispatch is paused (work-ledger docs/runs-restore.md)
-$A gc                     # attempt dirs 14 days after the confirmed finish
+$A gc [--dry-run]         # attempt dirs 14 days after the confirmed finish (daily where switched on)
 $A status [name]          # local attempts
 $A check-secrets <paths>  # the secret check (exit 1 on a finding; kind and line, never the value)
 $A import --coord-dir <dir> --item <slug> [--list] [--proof] [--check-processes] [--apply]   # cutover (Phase 3)
@@ -147,7 +147,8 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
 - **Codex** (`codex`): `codex-quota-guard --quiet` runs directly before the process start (any
   refusal, e.g. exit 3: nothing starts, reservation released; the guard's quota-block line, which
   window is full until when, is part of the `not started` report, any other guard failure only
-  generically), then `codex exec --skip-git-repo-check -m
+  generically; likewise `Codex limits unknown`, when the live reading failed and the last local one is old),
+  then `codex exec --skip-git-repo-check -m
   <gpt-6.2-sol|gpt-6.2-astra|gpt-6.3-astra> -c model_reasoning_effort=<medium|high|xhigh> -s workspace-write -c
   sandbox_workspace_write.network_access=true -c approval_policy=never --add-dir ~/.cache/uv
   --add-dir ~/.claude --add-dir ~/.cargo --add-dir ~/.npm --add-dir ~/.cache/heavy-slot
@@ -525,7 +526,22 @@ with one try per attempt.
   resync. Under that lock it moves the attempt out of the spool (`<run>/.gc-<attempt id>`) and
   then deletes it: a path `gc` prints has left the active spool even when the deletion fails;
   such a failure is logged to stderr and a later `gc` deletes the leftover. It also removes
-  empty run directories under their run lock.
+  empty run directories under their run lock, once their last start or refused start
+  (`spawn.log`, `blocked.json`) is 14 days old too.
+  An expired attempt stays, with the reason in the output, while its runner or worker group still
+  runs, when the work app refused its result (`refused` in `delivered.json`), when its files are
+  damaged, or when it may hold the only copy of some work: a bundle the work app has not proved, a
+  git checkout outside the review snapshots, a report the work app took only shortened, a final
+  message (`report.out`) that is not in the delivered report, or a review snapshot with a branch
+  tip or reviewed commit that no remote branch in `~/projects/<clone name>` (`AGENT_RUN_PROJECTS`)
+  contains. That check runs offline and
+  compares commit ids, so work that landed rebased stays too; look at it and delete it by hand.
+  `gc --dry-run` changes nothing and lists directory, age since the delivery, size and the reason
+  something stays; `--days 0` shows everything delivered so far.
+- `gc` once a day: with `AGENT_RUN_GC_DAILY=1` in its environment `deliver` runs `gc` after its own
+  work when the last one (`.gc.json` in the state directory, also written by a manual `gc`) is 24 hours
+  old, and logs one summary line. Off by default; switch it on per host in the `deliver`
+  LaunchAgent. A host without the variable never deletes by itself.
 
 ## schedule and plan-round
 

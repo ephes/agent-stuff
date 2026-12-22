@@ -157,6 +157,41 @@ def prepare_snapshot(adir, req, baselines=()):
     return snap
 
 
+def unpublished(adir):
+    """Why the review snapshots of ``adir`` may hold the only copy of a commit, else None. Every
+    branch tip fetched from the worker's clone and every reviewed head (a later fetch replaces the
+    tips of a rebased branch) must be on a remote branch the owner's checkout
+    ``<projects>/<clone name>`` knows; git never runs in the worker's clone."""
+    root = results_dir(adir) / "snap"
+    snaps = sorted(root.iterdir()) if root.is_dir() else []
+    names, heads = {}, {}
+    for path in results_dir(adir).glob("*/request.json") if snaps else ():
+        req = store.read_json(path) or {}
+        key = hashlib.sha256(str(req.get("repo")).encode()).hexdigest()[:16]
+        names[key] = Path(str(req.get("repo"))).name
+        heads.setdefault(key, set()).add(str(req.get("head")))
+    for snap in snaps:
+        name = names.get(snap.name)
+        if not name or not (snap / ".git").is_dir():
+            return f"review snapshot {snap.name} of an unknown clone"
+        try:
+            tips = snap_git(snap, "for-each-ref", "--format=%(objectname)", "refs/worker/HEAD",
+                            "refs/worker/heads").split()
+            # A refused request may name a commit the snapshot never had.
+            tips += [head for head in heads[snap.name] if SHA_RE.match(head)
+                     and snap_git(snap, "cat-file", "-t", head, check=False)]
+        except Refused:
+            return f"review snapshot of {name} is unreadable"
+        for tip in sorted(set(tips)):
+            # fails without the checkout or without the commit in it
+            found = subprocess.run(["git", "-C", str(store.projects() / name), "rev-list", "-1", tip,
+                                    "--not", "--remotes"], env=_git_env(), capture_output=True,
+                                   text=True, timeout=600)
+            if found.returncode != 0 or found.stdout.strip():
+                return f"commit {tip[:12]} of {name} in a review snapshot is not known to be pushed"
+    return None
+
+
 def harness_argv(req, adir, snap, rid):
     harness, override, fixed = REVIEWERS[req["reviewer"]]
     argv = [os.environ.get(override) or str(harness), "--repo", str(snap),

@@ -310,7 +310,7 @@ def scan(coord_dir, ws_base=None):
 
 
 def _projects():
-    return Path(os.environ.get("AGENT_RUN_PROJECTS") or "~/projects").expanduser()
+    return store.projects()
 
 
 def _expand_sha(repo_short, sha):
