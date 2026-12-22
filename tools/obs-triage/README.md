@@ -290,7 +290,8 @@ automation's own agent directory and sends its report unchanged to macmini
 (`obs_ctl.py login-weeknotes`). Daybook reads only the login's sign-in time;
 the report holds a status, the expiry time and the days left, never a token.
 `expiring` (below five days), `expired` and `unknown` are reports like `ok`.
-Exit 1 when Daybook gave no report or macmini did not take it (logged). Nyxmon's
+Exit 1 when Daybook gave no report within 15 minutes (a background job on a busy
+Studio is slow) or macmini did not take it (logged). Nyxmon's
 "OpenAI login of Weeknotes" check is critical on an expiring or expired login and
 warns on an unknown one or a report older than three hours. `--dry-run` prints
 the report. How to renew the login: ops-control `docs/DAYBOOK_SESSIONS.md`,

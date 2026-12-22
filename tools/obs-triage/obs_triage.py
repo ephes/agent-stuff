@@ -90,6 +90,8 @@ LOOP_RUNS = 5
 # The deployed Daybook and the automation's own agent directory (ops-control docs/DAYBOOK_SESSIONS.md).
 DAYBOOK_PYTHON = "/Library/Application Support/Daybook/voice-memo-inbox/daybook/.venv/bin/python"
 WEEKNOTES_AGENT_DIR = "~/.daybook/weeknotes-reconcile/pi-agent"
+# About a second of work, but as a launchd background job it took 90 s on a busy Studio (load 47, 2026-12-22).
+LOGIN_CHECK_TIMEOUT = 900
 OPEN_STAGES = {"idea", "designed", "prototype", "implementing", "reviewed", "local", "pushed", "blocked", "parked"}
 RECENT_DAYS = 21
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{2,40}")  # used with fullmatch; created items get the "obs-" prefix
@@ -1428,7 +1430,9 @@ def cmd_login_check(args: argparse.Namespace) -> int:
         "weeknotes", "auth-expiry", "--agent-dir", os.path.expanduser(env("OBS_TRIAGE_WEEKNOTES_AGENT_DIR", WEEKNOTES_AGENT_DIR)),
     ]  # fmt: skip
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+        done = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LOGIN_CHECK_TIMEOUT, check=False
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         log(f"login check failed ({type(error).__name__})")
         return 1
