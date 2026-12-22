@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shlex
@@ -63,6 +65,7 @@ class Stubs:
                 f" echo >> {root}/all-delivered.jsonl; [ \"${{QUEUED:-1}}\" = 1 ] && echo 'obs-ctl: delivered';"
                 " exit ${DELIVER_EXIT:-0} ;;\n"
                 f"  *' launchd') cat > {root}/launchd.json; exit ${{LAUNCHD_EXIT:-0}} ;;\n"
+                f"  *' login-weeknotes') cat > {root}/login.json; exit ${{LOGIN_EXIT:-0}} ;;\n"
                 f"  *' query') cat > {root}/query-in.json; cat {root}/query-in.json >> {root}/all-queries.jsonl;"
                 f" echo >> {root}/all-queries.jsonl; cat {root}/query-out.json; exit ${{QUERY_EXIT:-0}} ;;\n"
                 "esac\n",
@@ -1022,6 +1025,49 @@ class UnitTests(unittest.TestCase):
             report = json.loads((root / "launchd.json").read_text())
             self.assertEqual(report["loops"][0]["label"], "de.x")
             self.assertEqual(report["loops"][0]["runs_since_last_sample"], 20)
+
+    def test_login_check_forwards_daybooks_report_whatever_its_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stubs = Stubs(root)
+            report = root / "login.json"
+            daybook = root / "daybook-python"
+            environ = {**stubs.env, "OBS_TRIAGE_DAYBOOK_PYTHON": str(daybook), "OBS_TRIAGE_WEEKNOTES_AGENT_DIR": "~/agent"}
+            with mock.patch.dict(os.environ, environ):
+                for code, status in ((0, "ok"), (1, "expiring"), (2, "unknown")):
+                    data: dict[str, object] = {"status": status, "warn_below_days": 5}
+                    if status == "unknown":
+                        data["reason"] = "auth_changed"
+                    else:
+                        data |= {"days_remaining": 3.4, "expires_at": "2026-12-25T10:53:37.762000Z"}
+                    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+                    script(daybook, f'printf "%s\\n" "$@" > {root}/args\nprintf %s {shlex.quote(text)}\nexit {code}\n')
+                    self.assertEqual(ot.main(["login-check"]), 0)
+                    self.assertEqual(report.read_text(), text)
+                args = (root / "args").read_text().splitlines()
+                self.assertEqual(args[-4:], ["weeknotes", "auth-expiry", "--agent-dir", os.path.expanduser("~/agent")])
+                report.unlink()
+                self.assertEqual(ot.main(["login-check", "--dry-run"]), 0)
+                self.assertFalse(report.exists())
+                with mock.patch.dict(os.environ, LOGIN_EXIT="2"):
+                    self.assertEqual(ot.main(["login-check"]), 1)
+
+    def test_login_check_without_a_report_sends_nothing_and_hides_the_error_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stubs = Stubs(root)
+            daybook = root / "daybook-python"
+            out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {**stubs.env, "OBS_TRIAGE_DAYBOOK_PYTHON": str(daybook)}),
+                contextlib.redirect_stdout(out),
+            ):
+                self.assertEqual(ot.main(["login-check"]), 1)  # not installed
+                script(daybook, "echo private-detail >&2; exit 1\n")
+                self.assertEqual(ot.main(["login-check"]), 1)
+            self.assertFalse((root / "ssh.log").exists())
+            self.assertIn("exit 1, no report", out.getvalue())
+            self.assertNotIn("private-detail", out.getvalue())
 
     def test_weekly_writes_the_dated_brief_and_runs_on_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New `login-check` (LaunchAgent `de.wersdoerfer.obs-login-check`, every hour): reports to macmini
+  when the OpenAI login of Daybook's Weeknotes automation ends, so Nyxmon warns five days ahead.
+  The report holds the status, expiry time, days left or a reason code, never a token.
+
 - Skip empty and explicitly interrupted final answers. A leading
   `INCOMPLETE:` also stops filing when the final round asks for more data. Keep the report and
   daily baseline for the catch-up and send a fixed warning in the digest.

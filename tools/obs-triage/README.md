@@ -1,6 +1,6 @@
 # obs-triage
 
-The LLM half of the daily observability routine, plus two small Studio jobs
+The LLM half of the daily observability routine, plus three small Studio jobs
 around it. Python 3 stdlib only.
 
 Owner decisions 2026-11-18/19: the daily job looks for problems **nobody
@@ -23,6 +23,7 @@ tools/obs-triage/bin/obs-triage run              # the daily triage (a manual re
 tools/obs-triage/bin/obs-triage run --unless-done  # LaunchAgent, 07:30 and the 10:30 catch-up
 tools/obs-triage/bin/obs-triage run --dry-run    # no work items, no message; prints the digest
 tools/obs-triage/bin/obs-triage launchd-check    # launchd crash loops to macmini (every 10 minutes)
+tools/obs-triage/bin/obs-triage login-check      # Weeknotes login expiry to macmini (every hour)
 tools/obs-triage/bin/obs-triage weekly           # start the weekly review worker (Monday)
 ```
 
@@ -282,6 +283,19 @@ counter, and the sample advances only after macmini accepted the report. The rep
 launchd crash loops" check is critical on a loop and warns on a report older than 45
 minutes or with `errors` above 0 (a genuine sampling failure).
 
+## `login-check`
+
+Runs the deployed Daybook's `weeknotes auth-expiry` for the Weeknotes
+automation's own agent directory and sends its report unchanged to macmini
+(`obs_ctl.py login-weeknotes`). Daybook reads only the login's sign-in time;
+the report holds a status, the expiry time and the days left, never a token.
+`expiring` (below five days), `expired` and `unknown` are reports like `ok`.
+Exit 1 when Daybook gave no report or macmini did not take it (logged). Nyxmon's
+"OpenAI login of Weeknotes" check is critical on an expiring or expired login and
+warns on an unknown one or a report older than three hours. `--dry-run` prints
+the report. How to renew the login: ops-control `docs/DAYBOOK_SESSIONS.md`,
+"Rotate the automation OAuth".
+
 ## `weekly`
 
 Writes `weekly-brief.md` (date filled in) as
@@ -315,6 +329,8 @@ The item `obs-weekly` must exist (`OBS_TRIAGE_WEEKLY_ITEM` names another).
 | `OBS_TRIAGE_AGENT_RUN` | `~/projects/agent-stuff/tools/agent-run/bin/agent-run` (work-app mode) |
 | `OBS_TRIAGE_CLAUDE_CONFIG_DIR` | `~/.claude-katharina` |
 | `OBS_TRIAGE_CLAUDE_TOKEN_FILE` | `~/.config/claude-katharina/oauth-token` (used where readable) |
+| `OBS_TRIAGE_DAYBOOK_PYTHON` | `/Library/Application Support/Daybook/voice-memo-inbox/daybook/.venv/bin/python` |
+| `OBS_TRIAGE_WEEKNOTES_AGENT_DIR` | `~/.daybook/weeknotes-reconcile/pi-agent` |
 | `OBS_TRIAGE_SSH_BIN`, `OBS_TRIAGE_WORK_BIN`, `OBS_TRIAGE_CLAUDE_BIN`, `OBS_TRIAGE_LAUNCHCTL` | `ssh`, `work`, `claude`, `launchctl` |
 
 ## Studio install
@@ -329,6 +345,9 @@ into the dotfiles repository (`private_Library/LaunchAgents/`,
 the Studio-only block of `.chezmoiignore`, see `chezmoiignore.patch`). The
 jobs run from `~/projects/agent-stuff`, so they work once that checkout is
 fast-forwarded to a commit that contains this tool.
+
+`de.wersdoerfer.obs-login-check` (hourly and at load, `login-check`) exists only
+in the dotfiles repository, with its own reload script.
 
 ## Tests
 

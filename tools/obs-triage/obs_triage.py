@@ -1,6 +1,6 @@
-"""obs-triage: the LLM half of the daily observability routine, and two small Studio jobs around it.
+"""obs-triage: the LLM half of the daily observability routine, and three small Studio jobs around it.
 
-Python 3 stdlib only. Three subcommands:
+Python 3 stdlib only. Four subcommands:
 
 ``run``
     Once a day (LaunchAgent): fetch the deterministic evidence pack that
@@ -25,6 +25,11 @@ Python 3 stdlib only. Three subcommands:
     ``LOOP_RUNS`` starts since the last sample and the last exit was
     not 0) go to macmini (``obs_ctl.py launchd``), whose status endpoint
     Nyxmon checks.
+``login-check``
+    Every hour (LaunchAgent): when the OpenAI login of Daybook's Weeknotes
+    automation ends. Daybook's ``weeknotes auth-expiry`` reads only the login's
+    sign-in time; its report goes to macmini unchanged (``obs_ctl.py
+    login-weeknotes``), whose status endpoint Nyxmon checks.
 ``weekly``
     Monday (LaunchAgent): write the weekly review brief into the Katharina
     coordination folder and start it there with ``run.sh`` on the main
@@ -82,6 +87,9 @@ DELIVER_TIMEOUT = 300
 WORK_TIMEOUT = 120
 MAX_NEW_ITEMS = 5
 LOOP_RUNS = 5
+# The deployed Daybook and the automation's own agent directory (ops-control docs/DAYBOOK_SESSIONS.md).
+DAYBOOK_PYTHON = "/Library/Application Support/Daybook/voice-memo-inbox/daybook/.venv/bin/python"
+WEEKNOTES_AGENT_DIR = "~/.daybook/weeknotes-reconcile/pi-agent"
 OPEN_STAGES = {"idea", "designed", "prototype", "implementing", "reviewed", "local", "pushed", "blocked", "parked"}
 RECENT_DAYS = 21
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{2,40}")  # used with fullmatch; created items get the "obs-" prefix
@@ -1413,6 +1421,31 @@ def cmd_launchd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_login_check(args: argparse.Namespace) -> int:
+    argv = [
+        env("OBS_TRIAGE_DAYBOOK_PYTHON", DAYBOOK_PYTHON), "-I",
+        "-c", "from daybook.cli import main; raise SystemExit(main())",
+        "weeknotes", "auth-expiry", "--agent-dir", os.path.expanduser(env("OBS_TRIAGE_WEEKNOTES_AGENT_DIR", WEEKNOTES_AGENT_DIR)),
+    ]  # fmt: skip
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log(f"login check failed ({type(error).__name__})")
+        return 1
+    # Exit 1 (expiring or expired) and 2 (unknown) come with a report too. Its own error text stays out of the log.
+    if not done.stdout.strip():
+        log(f"login check failed (exit {done.returncode}, no report)")
+        return 1
+    if args.dry_run:
+        print(done.stdout, end="")
+        return 0
+    sent = ctl("login-weeknotes", done.stdout)
+    if sent.returncode != 0:
+        log(f"login report failed (exit {sent.returncode}: {sent.stderr.strip()[-200:]})")
+        return 1
+    return 0
+
+
 RULES_FILE = "~/projects/agent-stuff/coordination/rules/common.md"
 
 
@@ -1485,6 +1518,9 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("launchd-check", help="report launchd crash loops to macmini")
     check.add_argument("--dry-run", action="store_true")
     check.set_defaults(func=cmd_launchd_check)
+    login = sub.add_parser("login-check", help="report the Weeknotes login's expiry to macmini")
+    login.add_argument("--dry-run", action="store_true", help="print the report only")
+    login.set_defaults(func=cmd_login_check)
     weekly = sub.add_parser("weekly", help="start the weekly review worker")
     weekly.add_argument("--dry-run", action="store_true", help="write the brief only")
     weekly.set_defaults(func=cmd_weekly)
