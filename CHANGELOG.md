@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- The ops-deploy pin in ops-control is moved only with `just pin-ops-deploy`, which tests the pair and
+  pushes after a passed check. `rules/common.md`, `rules/codex-common.md` and the `workspace-wrap-up`
+  skill describe it instead of the manual steps.
+
 - The review path no longer depends on the brief: a Claude run starts `codex-review-loop` itself, a Codex
   run uses `agent-run review`. `rules/common.md`, `claude-common.md`, `brief-code.md` and
   `codex-common.md` say so, and `multi-agent-coordination` tells coordinators to leave the command out.

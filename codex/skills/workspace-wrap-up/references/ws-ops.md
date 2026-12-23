@@ -47,14 +47,13 @@ affected tests, deployment and live verification.
 
 ## Pin changes
 
-An ops-control commit that moves the ops-deploy pin is a pair (ops-control
-`docs/AI_ASSISTANT_WORKFLOW.md`, "Handing off a pin change"): commit both
-sides, run the contract tests the change touches with
-`scripts/ops-deploy-pair.sh test -- scripts/pyinfra-uv.sh <test command>`
-(`env -u OPS_DEPLOY_PATH` for the pin mode), and put the printed
-`ops-deploy-pair ...` line into the report. ops-deploy is integrated first;
-`just workspace-promote` processes it first and refuses an ops-control pin
-that is not on ops-deploy `main` with a passing pair.
+Integrate ops-deploy first, then move the pin from the ops-control worktree with
+`just pin-ops-deploy "<message>" <test modules>` (`OPS_DEPLOY_PATH` unset, CHANGELOG
+entry staged; ops-control `docs/PYINFRA.md`, "Moving the pin"). It commits the pin,
+tests the pair and, unlike a workspace promotion, pushes the branch to ops-control
+`main` itself after a passed check (`--no-push` stops before that). Put the printed
+`ops-deploy-pair ...` line into the report. `just workspace-promote` still refuses
+an ops-control pin that is not on ops-deploy `main` with a passing pair.
 
 ## Sync and promotion
 
