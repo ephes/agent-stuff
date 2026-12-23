@@ -35,7 +35,7 @@ from . import launch, proc, store
 REVIEWERS = {
     # name: (harness, environment variable overriding it (tests), fixed arguments)
     "claude": (launch.CLAUDE_REVIEW_LOOP,
-               "AGENT_RUN_RELAY_CLAUDE_REVIEW", ["--model", "claude-opus-5-5", "--effort", "high"]),
+               "AGENT_RUN_RELAY_CLAUDE_REVIEW", ["--model", "claude-opus-5-6", "--effort", "high"]),
     "codex": (launch.REVIEW_LOOP,
               "AGENT_RUN_RELAY_CODEX_REVIEW", ["--model", launch.REVIEW_MODEL, "--effort", "high"]),
 }

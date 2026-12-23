@@ -70,7 +70,7 @@ class RelayRunTests(RelayBase):
         calls = self.calls()
         self.assertEqual(3, len(calls))  # the dirty request was never sent
         default, codex, claude = (c["argv"] for c in calls)
-        self.assertEqual(["--model", "claude-opus-5-5", "--effort", "high", "--record-baseline"],
+        self.assertEqual(["--model", "claude-opus-5-6", "--effort", "high", "--record-baseline"],
                          claude[claude.index("--model"):claude.index("--model") + 5])
         for argv in (default, codex):
             self.assertIn("--slice-id=s1", argv)
@@ -92,7 +92,7 @@ class RelayRunTests(RelayBase):
         self.assertIn("## (worker text) Runner review relay", report)
         head = git("rev-parse", "HEAD", cwd=clone)
         self.assertIn("codex --model gpt-6.3-astra --effort high, exit 0, CLEAN", report)
-        self.assertIn("claude --model claude-opus-5-5 --effort high, exit 0, CLEAN", report)
+        self.assertIn("claude --model claude-opus-5-6 --effort high, exit 0, CLEAN", report)
         self.assertIn(f"head {head}, full", report)
         self.assertIn("(= head tree), scope limits 0", report)
 

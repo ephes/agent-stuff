@@ -23,8 +23,10 @@ or exits with a one-line prerequisite error). Unit suites need Python 3.11+.
 Use GPT-6.3 Astra on the OpenAI subscription for independent reviews of
 either family (owner, 2026-12-20). Codex workers request this through
 `agent-run review --reviewer codex`. Pi has its own model pin. If the
-reviewer is unavailable, report the gate as blocked and keep the commits
-local. Only an explicit owner request authorizes a Claude review.
+reviewer stays unavailable after one retry, this harness still fails closed;
+the caller then reviews with `claude-review-loop --model claude-opus-5-6
+--effort high` (owner, 2026-12-23; agent-stuff `coordination/rules/common.md`,
+"Independent review") and names that reviewer in the report.
 
 ## The loop around the harness
 
