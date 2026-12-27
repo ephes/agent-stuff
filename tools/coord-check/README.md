@@ -35,7 +35,8 @@ minute; only what is there both times counts, the rest waits for the next check.
 | 143 | stopped from outside |
 
 `once` exits 1 when a part cannot be read. The output of `loop` ends with the
-command that starts it again.
+command that starts it again. Every report begins with the Lage ([`tools/lage`](../lage/README.md)): date,
+subscriptions and the owner's approvals; `COORD_CHECK_LAGE` names another program for it.
 
 - **Settled lines** are no news; only new ones end the loop. A line that
   returns after it was gone is new again.

@@ -63,6 +63,9 @@ jobs:
           - name: coord-check
             dir: tools/coord-check
             args: discover -s tests -t .
+          - name: lage
+            dir: tools/lage
+            args: discover -s tests -t .
           - name: after-reboot
             dir: tools/after-reboot
             args: discover -s tests -t .

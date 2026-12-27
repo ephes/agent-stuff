@@ -349,7 +349,7 @@ work run ack NAME --attempt UUID       # after handling a finished attempt (atte
 work run restart|cancel NAME           # coordinator; nothing restarts by itself, except runs a shutdown, reboot or logout killed (agent-run after-boot; not cancelled or acknowledged ones)
 work run release NAME --reason "dropped <why>"
 work run resolve-intent NAME --note TEXT
-work flag list | set NAME VALUE --reason R [--expires-at ISO] | clear NAME
+work flag list | set NAME VALUE --reason R [--starts-at ISO] [--expires-at ISO | --no-expiry] | clear NAME   # approval.<pool>: coordinator-start, Lage
 work heartbeat coordinator --note "periodic check"
 work heartbeats
 work hosts [--json]                    # per host: heartbeat age, load, heavy slots, placement pressure

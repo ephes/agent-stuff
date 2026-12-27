@@ -79,7 +79,11 @@ class Fixture(unittest.TestCase):
         fake.write_text(FAKE.format(python=sys.executable, home=str(self.tmp)))
         fake.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "COORD_CHECK_STATE": str(self.tmp / "state"),
-                    "AGENT_STUFF_SITE_ENV": str(self.tmp / "no-site.env")}
+                    "AGENT_STUFF_SITE_ENV": str(self.tmp / "no-site.env"),
+                    "COORD_CHECK_LAGE": str(bin_dir / "lage")}
+        lage = bin_dir / "lage"
+        lage.write_text("#!/bin/sh\necho 'Lage: heute ist So 27.12.2026, 19:00 MEZ.'\n")
+        lage.chmod(0o755)
         for name in ("COORD_CHECK_LOGIN_HOST", "COORD_CHECK_LOGIN_FILES", "WORK_COORDINATION"):
             self.env.pop(name, None)
         patch = mock.patch.dict(os.environ, self.env, clear=True)
@@ -146,7 +150,7 @@ class Fixture(unittest.TestCase):
 def news(out):
     """What a report calls new (each `loop()` of these tests ends after one check, with the full check due)."""
     head, _, _ = out.partition("Volle Prüfung fällig")
-    return [line for line in head.splitlines() if not line.startswith("Neu (")]
+    return [line for line in head.splitlines() if not line.startswith(("Neu (", "Lage: "))]
 
 
 class LoopTests(Fixture):
@@ -195,6 +199,15 @@ class LoopTests(Fixture):
         self.answers["inbox --coordination"] = {"entries": [entry(7)]}
         found = [len(news(self.loop(session=s, version=v)[1])) for s, v in (("me", 1), ("me", 1), ("new", 2))]
         self.assertEqual(found, [1, 0, 1])
+
+    def test_report_begins_with_the_lage_and_survives_without_it(self):
+        code, out = self.loop()
+        self.assertTrue(out.startswith("Lage: heute ist So 27.12.2026"), out)
+        (self.tmp / "bin/lage").unlink()
+        code, out = self.loop()
+        self.assertTrue(out.startswith("nicht lesbar: Lage: "), out)
+        self.assertEqual(self.main("once", "garten")[0], cc.EX_UNREADABLE)
+        self.assertIn("coord-check", out)
 
     def test_flicker_is_not_reported(self):
         self.answers["inbox --coordination"] = [{"entries": [entry(7)]}, {"entries": []}]
@@ -316,7 +329,7 @@ class StateTests(Fixture):
         code, out = self.main("once", topic)
         self.assertEqual(self.calls("heartbeat"), [])
         self.assertEqual(code, 0, out)
-        return out.splitlines()
+        return [line for line in out.splitlines() if not line.startswith("Lage: ")]
 
     def test_nothing_open(self):
         self.assertEqual(self.once("stamm"), ["nichts offen"])

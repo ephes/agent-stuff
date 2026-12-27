@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Section 5 **Lage**: date, subscriptions and approvals reach every coordination by themselves
+  (`tools/lage`); the Lage decides over a note, the owner's newer word is recorded with full dates. Stamm v11
+  and topic v6 start work only on pools that the Lage shows as `ERLAUBT`, instead of naming one pool as disabled.
+
 - Section 8: in Claude Desktop `tools/coord-check` replaces the cron job (owner 2026-12-27). A start
   deletes this skill's cron jobs and starts the loop as a background command; its end wakes the
   session. Every owner message checks with `coord-check status` whether an app restart ended it. Other

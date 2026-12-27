@@ -345,9 +345,11 @@ Owner decision 2026-11-16: the owner steers in the coordinator chat.
 
 Pools: Claude main (`claude`), the second Claude account (`claude-katharina`,
 a pool of its own again since 2026-12-09, **Two Claude accounts** below) and
-Codex. Read fresh usage first. The owner disabled `claude-katharina` in the
-work app on 2026-12-17: while it stays disabled, start nothing on it and
-ignore its "pool behind" pacing lines.
+Codex. Read fresh usage first. What the owner allows on each pool, and until
+when, is in the **Lage** (`coordinator-start`, section 5; `tools/lage`), never in
+this skill or an old note: start only where it says `ERLAUBT` for that work,
+and ignore the "pool behind" pacing lines of the other pools. Deadlines in
+briefs carry weekday and date.
 
 1. **Choosing the pool for a worker or review** (owner 2026-11-04). Keep only
    pools allowed for the task (account, model, review rules).

@@ -384,6 +384,7 @@ class Loop:
         return news
 
     def report(self, news: dict[str, list[str]], due: bool) -> int:
+        show_lage()
         if news:
             print(f"Neu ({self.args.topic}, {datetime.datetime.now():%d.%m. %H:%M})")
             show(news)
@@ -410,6 +411,20 @@ class Loop:
             if news or time.time() >= end:
                 return self.report(news, due=time.time() >= end)
             self.session.wait(min(next_check, end) - time.time())
+
+
+def show_lage() -> bool:
+    """Date, weekday, usage, resets and the owner's approvals (tools/lage) in front of every report;
+    False when they cannot be read."""
+    tool = Path(os.environ.get("COORD_CHECK_LAGE") or Path(__file__).resolve().parent.parent / "lage/bin/lage")
+    try:
+        code, out, err = run([str(tool), "show"], 20)
+    except Unreadable as exc:
+        code, out, err = 1, "", str(exc)
+    print(out, end="")
+    if code:
+        print(f"nicht lesbar: Lage: {(err.strip() or f'Exit {code}').splitlines()[0][:160]}")
+    return not code
 
 
 def show(sections: dict) -> None:
@@ -483,8 +498,9 @@ def main(argv: list[str] | None = None) -> int:
     args.argv = sys.argv[1:] if argv is None else argv
     if args.command == "once":
         sections = Reader(args).sections()
+        lage_read = show_lage()
         show(sections)
-        unreadable = any(isinstance(v, Unreadable) for v in sections.values())
+        unreadable = not lage_read or any(isinstance(v, Unreadable) for v in sections.values())
         if not unreadable and not any(sections.values()):
             print("nichts offen")
         return EX_UNREADABLE if unreadable else 0

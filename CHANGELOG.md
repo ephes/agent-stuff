@@ -5,6 +5,13 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- New tool `lage`: every coordination sees weekday, date and time and, per subscription, usage, next reset
+  and the owner's approval with full dates, at every check and every owner message (owner 2026-12-27: a
+  deadline of Thursday, 20:00, had held back work on Sunday). `coordinator-start` section 5 describes it and
+  how an approval is recorded; `multi-agent-coordination` and the prompts (Stamm v11, topic v6) no longer
+  name a pool as disabled but point to it. Running coordinations get the Lage at once and the new prompts at
+  their next `coordinator-start <topic>`.
+
 - New tool `coord-check`: the periodic check of a coordination runs in Claude Desktop as a background
   command of its session instead of a cron job, because Desktop starts no new sessions out of a session
   with a recurring job (owner 2026-12-27). `coordinator-start` section 8, `journal` section 6 and

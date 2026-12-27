@@ -284,6 +284,44 @@ place and version, mandate and its limits, what runs, bottlenecks (blocked
 items, open owner questions, merge backlog, paused dispatch), and your next
 steps; the Stamm adds quota per pool.
 
+### Lage: date, subscriptions and approvals
+
+Every coordination gets the **Lage** without asking for it (owner 2026-12-27;
+[`tools/lage`](../../../tools/lage/README.md)): weekday, date and time, and for each subscription
+the usage with the age of its reading, the next weekly reset and what the
+owner allowed, each with its full date. In Claude Desktop a hook adds it to
+every owner message and `coord-check` prints it at every check; in Happy it is
+the task folder's `AGENTS.md`, which Happy hands over with the next message (up to
+5 minutes old: when an approval or a stop begins or ends today, run `lage show` before you start
+new work on it).
+Missing or marked `ACHTUNG`: run
+`~/projects/agent-stuff/tools/lage/bin/lage show`, say so in chat, and repair
+it or tell the Stamm.
+
+- **The Lage decides, not a note.** Before you hold work back or start it
+  because of a deadline or an approval, compare its full date with the
+  Lage's date. A clock time without a date in a state, a note or a summary is
+  no valid deadline (on Sunday 27.12.2026 work was held back over a "20 Uhr"
+  that had been Thursday's).
+- **The owner's newer word wins, and is recorded at once**, by the
+  coordination that heard it, with the owner's words and full dates:
+
+  ```sh
+  work flag set approval.<pool> "erlaubt: <what for>" --reason "Jochen, <date>: „<words>“" \
+    --starts-at 2026-12-23T09:00:00+01:00 --expires-at 2026-12-24T20:00:00+01:00
+  ~/projects/agent-stuff/tools/lage/bin/lage refresh
+  ```
+
+  `gesperrt: <what>` records a stop, `approval.<pool>.<subject>` an approval
+  for one matter only (`approval.claude-katharina.rekorder`), `--no-expiry` one
+  whose end the owner did not name. "Bis zum Reset" is the reset's date from
+  the Lage. Leave an ended approval in place: it then shows as expired.
+- `UNBEKANNT` means that nothing is recorded: ask the owner once when it
+  matters for the next step, never derive it from old notes.
+- **Deadlines carry weekday and date** everywhere ("bis Do 24.12.2026,
+  20:00"). `work coord update --state` refuses one without a date; in chat,
+  notes and briefs you see to it yourself.
+
 ### Coordination inbox
 
 On startup and every check, immediately after a successful fenced heartbeat,
@@ -599,7 +637,7 @@ handle worker results; scheduled checks fire between turns.
 ## Periodic check prompt (Stamm, work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v10 (work app, Stamm stamm).
+Periodic coordinator check (coordinator-start) v11 (work app, Stamm stamm).
 Fence: stamm@<version> session <session id> (<client> <host> <user> <folder>); "unregistered" before registration.
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
@@ -616,8 +654,8 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    minutes without one; never send it without running this check). It also prints "pacing: <pool>: pool behind,
    N slots free" for each pool where too little work runs: start up to N more workers on that pool from the
    mandate's next work this check (work usage pacing for the details; work usage recommend still admits each
-   launch). Pool claude-katharina is disabled by the owner (work app, since 2026-12-17): while it stays disabled,
-   ignore its pacing lines and start nothing on it. Every write of this check carries --coordination stamm@<version>; agent-run does not send it, so
+   launch). Start only on pools whose approval in the Lage (coordinator-start section 5) says ERLAUBT
+   for that work; GESPERRT, ABGELAUFEN or UNBEKANNT: ignore the pool's pacing lines. Every write of this check carries --coordination stamm@<version>; agent-run does not send it, so
    run agent-run only after this step succeeded.
    A failed heartbeat permits only schedule maintenance and read-only checks. On success, before any action,
    work inbox --coordination stamm --json (coordinator-start
@@ -717,7 +755,7 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
 ## Periodic check prompt (topic)
 
 ```text
-Periodic coordinator check (coordinator-start) topic v5 (<topic>).
+Periodic coordinator check (coordinator-start) topic v6 (<topic>).
 Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show <topic> --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only: no write of any step, report in chat only.
@@ -768,7 +806,7 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    acceptance request per check (work ask
    <first slug> "<what to check>" --kind acceptance --also <the other slugs>). Dispatch only within the mandate
    (work run create ... --coordination <topic>@<version>, then agent-run, only after step 0 succeeded in this
-   check; never on pool claude-katharina while the owner keeps it disabled, since 2026-12-17); clerks, the
+   check; only on pools whose approval in the Lage says ERLAUBT for that work, coordinator-start section 5); clerks, the
    scheduler, usage, watchdog and repos-sync stay with the Stamm.
 4. State: when something material changed, one work coord update <topic> --version <version> --state "..." (Ziel,
    Stand, Offen, Nächster Schritt, "Für Jochen:" lines for [Journal]'s daily selection; "dringend" for urgent ones).
