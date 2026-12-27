@@ -413,8 +413,11 @@ applies these rules and reserves capacity atomically across coordinators.
 
 ## Periodic checks
 
-- While a campaign runs, check every 30-60 minutes (Claude Code: CronCreate or
-  `/loop`; Codex: its scheduler or herdr): unconsumed owner responses, running
+- While a campaign runs, check every 30-60 minutes (a coordination in Claude
+  Desktop: `tools/coord-check` as a background command, with `--max-s 3000` for
+  an hourly full check while workers have to be started, because a cron job or
+  `/loop` keeps Desktop from starting new sessions; Codex: its scheduler or
+  herdr): unconsumed owner responses, running
   and finished runs, clerks and the merge backlog, usage, then dispatch the
   next work within the mandate and the pacing budget. `coordinator-start` holds
   the standard prompt and keeps exactly one schedule.

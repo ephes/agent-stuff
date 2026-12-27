@@ -209,8 +209,8 @@ to keep writing. Every write for the topic carries `--coordination
 fence yet: run it only after the check's fenced heartbeat succeeded, in the
 same check, and create runs with `work run create ... --coordination
 <topic>@<version>` first. Exit 1 with `coordination_replaced` (HTTP 412) means the owner
-handed the topic to another session: stop writing for the topic, delete the
-recurring job and tell the owner.
+handed the topic to another session: stop writing for the topic, end the
+recurring check (section 8) and tell the owner.
 
 ## 4. Mandate and state
 
@@ -414,9 +414,69 @@ in its periodic check with its other items (`work items --project <topic>
 
 ## 8. Schedule exactly one recurring check
 
-### Claude Desktop (Claude Code with CronCreate)
+### Claude Desktop (`coord-check` as a background command)
 
-Start with `CronList` on every load,
+No recurring job here: while a session has one (`CronCreate`, `/loop`),
+Claude Desktop starts no new sessions out of it, which blocks the owner over
+Remote Control (owner 2026-12-27). The check is
+[`tools/coord-check`](../../../tools/coord-check/README.md), a background command that
+sends the fenced heartbeat every 30 minutes, reads what needs this
+coordination and **ends** when something is new; its end wakes the session.
+`coord-check` below is `~/projects/agent-stuff/tools/coord-check/bin/coord-check`
+(not on the PATH).
+
+**Start** (at every load of this skill, also in a resumed session): `CronList`
+and `CronDelete` every job whose prompt starts with `Periodic coordinator check
+(coordinator-start)`; leave unrelated jobs alone. After the check of section 5,
+unless `coord-check status <topic> --session <session id> --version <version>`
+says `läuft`, start with the Bash tool,
+`run_in_background: true` and `timeout: 7200000` (without it the tool stops the
+command after 10 minutes), never detached with `nohup` or `&`:
+
+```sh
+~/projects/agent-stuff/tools/coord-check/bin/coord-check loop <topic> --version <version> \
+  --session <session id> --place "<client> <host> <user> <folder>"
+```
+
+A proposed session leaves out `--version` (also at `status`) and `--place`:
+nothing is sent, and the loop ends once the register names this session as
+lead. Then start it with the version; the old lead's loop does not hold it up.
+While a campaign runs that needs new workers started, add `--max-s 3000`, so the
+whole prompt runs about every hour; when the campaign starts or ends, stop the
+running loop (`TaskStop` on its background task) and start it with or without
+the option.
+
+**When it ends**, read its output and act by its exit code; the app calls every
+exit but 0 `failed`, which is no error here. "The prompt" is the
+periodic check prompt below (Stamm, topic) or in the `journal` skill, read
+from the skill at that moment, not stored anywhere. Its "this job" means this
+loop: to delete the job is not to start the loop again, to recreate it is to
+start it with the new version.
+
+| Exit | Meaning | What the session does |
+|------|---------|-----------------------|
+| 0 | `Neu`: confirmed news | Step 0 of the prompt and the steps the listed lines concern, then start again |
+| 4 | full check due (110 minutes after the last one), with everything still open | The whole prompt, then start again. It covers what the tool does not read: deadlines, new and mail to-dos, watchdog notes, supply, the morning bundle |
+| 3 | `coordination_replaced` | Send and write nothing more for the topic, do not start again, tell the owner |
+| 6 | this coordination's loop already runs on this host | Nothing |
+| other | stopped, crashed or wrongly called | Start again; ends the same way twice: say so in chat and check at every owner message |
+
+Handle the lines **before** starting again: a line counts as told once it was
+reported and comes back only with the next full check. What arrives while the
+session works is reported right after the start. A part that stays
+unreadable is reported after three checks in a row; look for the cause.
+
+**After a restart of the app** or of the session the command is gone and
+nothing wakes the session. So on every owner message, before answering at
+length, run `coord-check status` as above; on `läuft nicht` (exit 1) run step 0
+of the prompt, start the loop, then go on with the owner's matter. Until then
+the heartbeat goes stale and coord-watchdog reports it after 2 hours, as it
+should: the tool ends with its session and never beats for a dead one.
+
+### Other clients with CronCreate
+
+Only where it is not proven that the end of a background command wakes the
+session. Start with `CronList` on every load,
 including when resuming a session. This skill's jobs are those whose prompt
 starts with `Periodic coordinator check (coordinator-start)`, including the old
 unversioned prompt. The current prompt is the Stamm prompt below for the Stamm,
@@ -437,7 +497,9 @@ current prompt's first two lines (version, topic, session, fence) is stale.
 
 ### Happy (a chain of scheduled messages)
 
-Happy has no `CronCreate`/`CronList` (owner 2026-12-17). The recurring check
+Happy has no `CronCreate`/`CronList` (owner 2026-12-17), and nothing shows that
+the end of a background command wakes a Happy session, so `coord-check` is not
+used here (checked 2026-12-27). The recurring check
 is a chain of `schedule_message` calls to this session itself (`agent_id` =
 the agent id of section 2): every check plans the next one, with the same
 prompt verbatim (the current prompt as above, placeholders filled in) and

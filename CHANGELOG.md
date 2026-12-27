@@ -5,6 +5,12 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- New tool `coord-check`: the periodic check of a coordination runs in Claude Desktop as a background
+  command of its session instead of a cron job, because Desktop starts no new sessions out of a session
+  with a recurring job (owner 2026-12-27). `coordinator-start` section 8, `journal` section 6 and
+  `multi-agent-coordination` describe it. Happy keeps its chain of scheduled messages. The prompts and
+  their versions stay the same; running coordinations change over at their next start.
+
 - The ops-deploy pin in ops-control is moved only with `just pin-ops-deploy`, which tests the pair and
   pushes after a passed check. `rules/common.md`, `rules/codex-common.md` and the `workspace-wrap-up`
   skill describe it instead of the manual steps.

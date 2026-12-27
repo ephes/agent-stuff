@@ -16,7 +16,7 @@ Skills and command prompts for Claude Code.
 | `work-ledger` (shared) | Read and update the work app via its CLI/API, including [coordination inboxes](../docs/coordination-inbox.md), loaded from `../codex/skills/work-ledger` |
 | `multi-agent-coordination` (shared) | Coordinator playbook for running many workers, loaded from `../codex/skills/multi-agent-coordination` |
 | `work-session` (shared) | Per-session routine for the work app (item under a fixed key, executing session, handover note and targeted delivery, close, "done myself"), loaded from `../codex/skills/work-session`; Happy sessions run Claude Code and load the same skills |
-| `coordinator-start` (shared) | `coordinator-start <topic>` for Claude Desktop and Happy: mandate and state from the register of coordinations, `coord-<topic>` heartbeat, inbox checks and receipts, handover only with the owner's confirmation, one recurring check, coordinations nominate for [Journal]'s daily selection; loaded from `../codex/skills/coordinator-start` |
+| `coordinator-start` (shared) | `coordinator-start <topic>` for Claude Desktop and Happy: mandate and state from the register of coordinations, `coord-<topic>` heartbeat, inbox checks and receipts, handover only with the owner's confirmation, one recurring check (Claude Desktop: `tools/coord-check`), coordinations nominate for [Journal]'s daily selection; loaded from `../codex/skills/coordinator-start` |
 | `claude-review-loop` (shared dependency) | Supervised Claude gate loaded from `../codex/skills/claude-review-loop` |
 | `tmux-transient-ui-verify` | Compare transient terminal UI states from sampled tmux frames (Codex has its own copy) |
 

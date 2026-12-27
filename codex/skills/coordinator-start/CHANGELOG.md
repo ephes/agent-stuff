@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Section 8: in Claude Desktop `tools/coord-check` replaces the cron job (owner 2026-12-27). A start
+  deletes this skill's cron jobs and starts the loop as a background command; its end wakes the
+  session. Every owner message checks with `coord-check status` whether an app restart ended it. Other
+  clients keep their way. The prompts are unchanged and serve as the checklist.
+
 - Happy can list and cancel scheduled messages (`list_scheduled_messages`, `cancel_scheduled_message`,
   checked in Happy 2026.12.5); section 8 said it could not. The chain now takes its pending link from that
   list and cancels doubled links and the old link after a handover or a new prompt, but only messages it

@@ -1,6 +1,9 @@
 # Coordinator schedule reload regression
 
 Exercise only section 8 of `coordinator-start/SKILL.md` in a synthetic session.
+These rows are for clients that keep the cron job. In Claude Desktop every job of this
+skill is deleted and `coord-check loop` takes its place (section 8).
+
 Use the rows below as independent canned `CronList` results and record the
 subsequent requested calls. Do not run the periodic check or call real tools.
 
