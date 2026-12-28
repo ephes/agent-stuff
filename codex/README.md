@@ -7,10 +7,10 @@ Skills for the Codex coding agent.
 | Skill | Purpose |
 |-------|---------|
 | `commit-workflow` | Inspect, validate within the test budget, and commit changes with docs sync |
-| `cross-agent-review-cycle` | Canonical different-family review loop (fix and re-review only until returns diminish; no park, no owner question about rounds), shared by Codex and Claude; Claude reviews use `claude-review-loop` |
+| `cross-agent-review-cycle` | Canonical independent review loop (fix and re-review only until returns diminish; no park, no owner question about rounds), shared by Codex and Claude; Claude reviews use `claude-review-loop` |
 | `goal-handoff` | Generate a compact goal condition for another agent session |
 | `implement-handoff` | Generate an implementation prompt for a second agent |
-| `claude-review-loop` | Run the supervised, fail-closed Claude review gate with a configurable model (Opus 5.5 at medium effort by default) |
+| `claude-review-loop` | Run the supervised, fail-closed Claude review gate with a configurable model (Opus 5.6 at high effort by default); the default reviewer for every implementer |
 | `review-handoff` | Generate a code review prompt for a second agent |
 | `work-ledger` | Read and update the work app via its CLI/API, including [coordination inboxes](../docs/coordination-inbox.md); one agent-neutral copy shared with Claude and Pi |
 | `multi-agent-coordination` | Coordinator playbook for running many workers; one agent-neutral copy shared with Claude and Pi |

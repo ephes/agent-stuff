@@ -22,9 +22,8 @@ exits with a one-line prerequisite error). Unit suites need Python 3.11+.
 
 ## When to use
 
-When the user asks for a Pi review. The default for a different family is
-`codex-review-loop` (Claude implementers) or `claude-review-loop` (Codex and Pi
-implementers); record a same-family Pi review as such. You implement and fix;
+When the user asks for a Pi review. The default for every implementer is
+`claude-review-loop`, with `codex-review-loop` as the fallback; record a same-family Pi review as such. You implement and fix;
 Pi reviews with fresh context.
 
 `cross-agent-review-cycle` owns the loop (review only until returns diminish,
@@ -99,7 +98,7 @@ adjudication; `2`/`3` never pass; nothing is relabeled `CLEAN`.
   paid credits instead of refusing; `INVALID`: a bad `CODEX_QUOTA_MAX_PERCENT`; see
   `tools/codex-quota-guard`). The harness never substitutes; the driver uses
   the alternative the brief or `multi-agent-coordination` (**Quota pacing**,
-  rule 5) names (`claude-review-loop --model claude-opus-5-5 --effort high`),
+  rule 5) names (`claude-review-loop --model claude-opus-5-6 --effort high`),
   recorded, or reports the gate as blocked. `CODEX_QUOTA_ALLOW_CREDITS=1` is an
   owner decision only.
 - **`pi unavailable`** is a wrapper diagnosis, not proof of missing

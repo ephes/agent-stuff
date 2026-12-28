@@ -133,11 +133,12 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   one) or two different headers refuse the start (exit 2, nothing runs), for Claude and Codex
   alike. Codex briefs get `rules/codex-common.md`; `brief-kind: deploy` adds the shared
   `brief-deploy.md` block with its workspace filled.
-- **Review path**: every Claude brief gets a note that names `codex-review-loop` as the command to
-  start directly and says that a Claude run has no review relay. The provider is picked after the
+- **Review path**: every Claude brief gets a note that names `claude-review-loop --model
+  claude-opus-5-6 --effort high` as the command to start directly, on the run's own account, with
+  `codex-review-loop` as the fallback when Claude is unavailable (owner 2026-12-28), and says that a
+  Claude run has no review relay. The provider is picked after the
   brief was written, so a brief may name the Codex way. `agent-run review` in a Claude run says the same
-  at once (exit 2) instead of waiting 15 s for a relay. Only for an explicit owner request for a Claude
-  review do both name `claude-review-loop` (`--reviewer claude`).
+  at once (exit 2) instead of waiting 15 s for a relay.
 - **`brief-needs: xcode`** (first 15 lines of the brief): the run builds or tests iOS or Swift code.
   Swift starts a sandbox of its own, which the Codex sandbox refuses, so a Codex start is refused
   before any model runs (exit 2, `needs a Claude account`). Any other value refuses the start.
@@ -287,7 +288,7 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   and `HEAD` to commit ids, writes a request to `<attempt>/logs/review-relay/<id>.json` (the
   worker's writable log directory), waits for `<attempt>/relay/<id>/done.json`, prints the
   harness output and exits with the harness's status (0 clean, 1 findings, 2 failure or refused,
-  3 lock busy, 4 not converging, 5 round gate). With `--reviewer codex`, use
+  3 lock busy, 4 not converging, 5 round gate). With `--reviewer codex` (the fallback), use
   `--continue-after` from round 3. For a finding-driven third round, supply
   `--verdicts accepted:N --continue-after "#N: <normal-use trigger>"` if the verdict
   has not been recorded. For the other reasons see codex-review-loop SKILL.md,
@@ -298,12 +299,13 @@ $A review --repo <clone> --base <start commit or ref> [--baseline-ref <previous 
   review of those fixed commits may still run and its result still lands there.
 - A thread of the runner (started for every Codex attempt, stopped when the worker's group ends)
   serves the requests one at a time. Reviewer, model and effort are fixed:
-  `codex` (default) runs `claude/skills/codex-review-loop --model gpt-6.3-astra --effort high`
-  on the OpenAI subscription. Same-family reviews are authorized (owner, 2026-12-20).
+  `claude` (default; owner, 2026-12-28) runs `codex/skills/claude-review-loop --model
+  claude-opus-5-6 --effort high`. `codex` runs `claude/skills/codex-review-loop --model
+  gpt-6.3-astra --effort high` on the OpenAI subscription, only when Claude is unavailable and a
+  second attempt failed too. Same-family reviews are authorized (owner, 2026-12-20).
   The client checks the running relay's fixed Codex arguments in `ready.json` before submitting.
   After autosync, an attempt started by an older runner needs a new attempt to use the new pin.
-  On failure keep the commits local. Only on explicit owner request use `--reviewer claude`
-  (`claude-opus-5-5`, high). Both use
+  When both are unavailable keep the commits local. Both use
   `--record-baseline`; `codex` also gets `--source-path=<the worker's clone>`, so the Codex session
   transcript names the reviewed checkout rather than only the snapshot's copy (daybook keeps reviews
   of excluded workspaces out of the session store by it). Run directory `<attempt>/relay/<id>/run` and ledger
@@ -408,8 +410,12 @@ After the worker exits:
 The start (server) moves the parent's handoff to `integrating` and reserves the reviewer. The
 runner downloads the parent's bundle with the clerk's own attempt (hash checked against
 `X-Bundle-Sha256`) to `<attempt>/handoff.bundle` and appends a closing with bundle path,
-head/base, the implementer's pool and the reserved reviewer (Codex, GPT-6.3 Astra, high, for both
-origins). Missing or incompatible reservations block integration.
+head/base, the implementer's pool and the reviewer: Claude Opus 5.6 high first, GPT-6.3 Astra high
+when Claude is unavailable, for both origins. Missing or incompatible reservations block integration.
+
+The reservation itself is the work app's: it still reserves the fallback (Codex, `gpt-6.3-astra`,
+high), so a clerk starts only while Codex has room for a review. The runner takes that reservation,
+or one for `claude` with `claude-opus-5-6` at high, as the permission to review in the order above.
 
 For a coordinated rollout, have the authorized coordinator pause dispatch
 (`dispatch_paused`) and drain active clerks and implementations using the relay
@@ -422,10 +428,12 @@ An old relay can still use Sol despite an Astra reservation. A new runner refuse
 reservation. Deploy the matching Work App and verify the review model with
 `work usage recommend --kind review --implementer-pool codex --task-hours 1 --dry-run --json`.
 Resume dispatch only after the versions match. The coordinator clears only its own pause.
-Confirm the next clerk's `review` has provider `codex`, model `gpt-6.3-astra` and effort `high`.
+Confirm the next clerk's `review` has provider `codex`, model `gpt-6.3-astra` and effort `high`
+(the reservation; the review itself runs on Claude first).
 
 A clerk running on Codex uses a fresh
-clone and requests that reviewer through `agent-run review --reviewer codex`. The clerk calls `agent-run intent` before
+clone and requests the review through `agent-run review --reviewer claude` (fallback `--reviewer
+codex`). The clerk calls `agent-run intent` before
 the push (journal line with fsync, then the work app; if the app does not take it, exit 1: do not
 push) and `agent-run integrated` after push and deploy. Only intents the work app accepted count
 (the journal gets an `intent_accepted` line after its answer); `integrated` must name one of them,

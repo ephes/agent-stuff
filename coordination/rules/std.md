@@ -3,10 +3,10 @@ Standard rules for this job (owner decisions; they override `_rules-common.txt` 
 - New dependencies only after weighing benefit against supply-chain risk (owner 2026-11-25); none for extra defensive layers. Upgrading existing ones is fine.
 - Take the simplest documented path (repo runbook, `just pyinfra-check` before every `just deploy-one`, the repo's release docs). No own helper scripts or wrappers.
 - No backup before deploys. Daybook runtime changes only outside 06:55–08:45 and 18:55–20:45.
-- Reviews only for code you write, with the reviewer `rules/common.md` names (GPT-6.3 Astra at high effort). Follow `rules/common.md`, "Review rounds" and "Test budget".
+- Reviews only for code you write, with the reviewer `rules/common.md` names (Claude Opus 5.6 at high effort, GPT-6.3 Astra only when it is unavailable). Follow `rules/common.md`, "Review rounds" and "Test budget".
 - Push only after `check-push-remote` passes, never force, verify with `git ls-remote`. No GitHub Actions.
 - Ledger: `export WORK_AGENT=claude-katharina-worker`; note each step on the item it belongs to; stages only as verified.
 - Remove your worktrees with `~/projects/agent-stuff/tools/workspace-gc/bin/workspace-gc remove --apply <path>` when done.
 - Final message: short plain German for the owner, no jargon: what is live or merged now (with versions), what you checked, what is left, and owner questions only for real C-class matters (security, money, people), never about review rounds or internal choices.
-- Implementation (owner 2026-12-01): implement yourself with Claude on this account (claude-katharina); do NOT start Codex jobs for implementation. Codex/OpenAI is only for reviews.
+- Implementation (owner 2026-12-01): implement yourself with Claude on this account (claude-katharina); do NOT start Codex jobs for implementation. Codex/OpenAI is only the fallback for reviews (owner 2026-12-28).
 - Acceptance (owner 2026-12-01): never create acceptance requests for internal fixes or robustness work; only for rare, really important things only the owner can check (real hardware, real data, key visible features), phrased as a one-or-two-line "try this" without technical detail. When in doubt, do not ask.

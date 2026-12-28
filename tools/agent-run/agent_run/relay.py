@@ -6,8 +6,8 @@ sandbox of their own, and macOS refuses a sandbox inside the Codex Seatbelt sand
 runner reviews for the worker: the worker drops a request into ``<attempt>/logs/review-relay/``
 (writable for it) with ``agent-run review``; a thread of the runner reviews the requested commits
 and writes the result to ``<attempt>/relay/`` (readable, not writable for the worker, so the
-verdict cannot be edited). The runner fixes the model and effort: Codex on the OpenAI subscription
-(GPT-6.3 Astra, high) by default. Claude requires an explicit owner request.
+verdict cannot be edited). The runner fixes the model and effort: Claude Opus 5.6 at high effort by
+default (owner 2026-12-28), GPT-6.3 Astra at high effort (``--reviewer codex``) as the fallback.
 
 The runner never runs git in the worker's clone: its configuration is the worker's to write, and
 git started outside the sandbox could be made to run a program from it. The relay fetches the
@@ -35,11 +35,11 @@ from . import launch, proc, store
 REVIEWERS = {
     # name: (harness, environment variable overriding it (tests), fixed arguments)
     "claude": (launch.CLAUDE_REVIEW_LOOP,
-               "AGENT_RUN_RELAY_CLAUDE_REVIEW", ["--model", "claude-opus-5-6", "--effort", "high"]),
+               "AGENT_RUN_RELAY_CLAUDE_REVIEW", ["--model", launch.CLAUDE_REVIEW_MODEL, "--effort", "high"]),
     "codex": (launch.REVIEW_LOOP,
               "AGENT_RUN_RELAY_CODEX_REVIEW", ["--model", launch.REVIEW_MODEL, "--effort", "high"]),
 }
-DEFAULT_REVIEWER = "codex"
+DEFAULT_REVIEWER = "claude"
 REQUESTS = "review-relay"   # under <attempt>/logs (the worker's writable log directory)
 RESULTS = "relay"           # under <attempt> (outside the sandbox's writable paths)
 MAX_REQUESTS = 40           # per attempt
@@ -465,7 +465,8 @@ def request(adir, repo, base, baseline_ref=None, slice_id=None, reviewer=None, t
     if dispatch and (dispatch.get("provider") or launch.provider_of(dispatch.get("pool"))) != "codex":
         print("agent-run review: this is a Claude run; only Codex runs have a review relay. Nothing was"
               " reviewed. Start the reviewer directly: python3"
-              f" {REVIEWERS[reviewer or DEFAULT_REVIEWER][0]} (read its SKILL.md first)", file=err)
+              f" {REVIEWERS[reviewer or DEFAULT_REVIEWER][0]}"
+              f" {' '.join(REVIEWERS[reviewer or DEFAULT_REVIEWER][2])} (read its SKILL.md first)", file=err)
         return 2
     dirty = subprocess.run(["git", "-C", repo, *CLIENT_GIT, "status", "--porcelain"],
                            capture_output=True, text=True)

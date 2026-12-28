@@ -428,12 +428,14 @@ class RunTests(Base):
                    "brief": "# x\nReview: agent-run review --reviewer codex\n"}
             text = launch.compose_brief(run, "claude", Path("/ws/ws-x"), Path("/logs"))
             note = text[text.index("Review path (runner"):]
-            self.assertIn(f"python3 {launch.REVIEW_LOOP}", note)
+            first = f"python3 {launch.CLAUDE_REVIEW_LOOP} --model claude-opus-5-6 --effort high"
             self.assertIn("no review relay", note)
-            self.assertIn(f"owner request for a Claude review: `python3 {launch.CLAUDE_REVIEW_LOOP}`", note)
+            self.assertLess(note.index(first), note.index("a second attempt fails too"))
+            self.assertGreater(note.index(f"python3 {launch.REVIEW_LOOP}"), note.index("a second attempt fails too"))
             codex = launch.compose_brief(run, "codex", Path("/ws/ws-x"), Path("/logs"))
             self.assertNotIn("Review path (runner", codex)
         self.assertTrue(launch.REVIEW_LOOP.is_file())
+        self.assertTrue(launch.CLAUDE_REVIEW_LOOP.is_file())
 
     def test_xcode_brief_never_starts_on_codex(self):
         # 10 harness problems 2026-12-16 to 22: Swift starts its own sandbox, which the Codex sandbox refuses.
@@ -2677,7 +2679,7 @@ class ClerkTests(Base):
         journal = store.read_journal(adir / "journal.jsonl")
         self.assertEqual(["intent", "intent_accepted", "integrated"], [j["type"] for j in journal])
         brief = (adir / "brief.md").read_text()
-        self.assertIn("codex-review-loop", brief)  # Claude work: Astra reviews
+        self.assertIn("claude-review-loop --model claude-opus-5-6 --effort high", brief)  # first reviewer
         self.assertIn(str(adir / "handoff.bundle"), brief)
 
     def test_clerk_without_push_is_failed_and_keeps_handoff(self):
@@ -2853,9 +2855,16 @@ class ClerkTests(Base):
                            AGENT_RUN_DIR=str(adir), AGENT_RUN_ATTEMPT=adir.name)
         self.assertEqual(1, r.returncode)
 
-    def test_review_note_requires_the_reserved_astra_review(self):
+    def test_review_note_names_claude_first_and_requires_a_reservation(self):
         review = {"provider": "codex", "model": "gpt-6.3-astra", "effort": "high"}
-        self.assertIn("codex-review-loop --model gpt-6.3-astra --effort high", launch.reviewer_note(review))
+        for reserved in (review, dict(review, provider="claude", model="claude-opus-5-6")):
+            for via_relay, first, fallback in (
+                    (False, "claude-review-loop --model claude-opus-5-6 --effort high",
+                     "codex-review-loop --model gpt-6.3-astra --effort high"),
+                    (True, "--reviewer claude", "--reviewer codex")):
+                note = launch.reviewer_note(reserved, via_relay=via_relay)
+                self.assertLess(note.index(first), note.index("unavailable"))
+                self.assertGreater(note.index(fallback), note.index("unavailable"))
         for via_relay in (True, False):
             for bad in (None, dict(review, provider="claude", model="claude-opus-5-5"),
                         dict(review, model="gpt-6.2-sol"), dict(review, effort="medium")):
@@ -2888,7 +2897,7 @@ class ClerkTests(Base):
         for old in ("clean review round", "last round is clean", "clean last round", "last clean round"):
             self.assertNotIn(old, brief)
 
-    def test_codex_clerk_reviews_both_families_with_astra_through_the_relay(self):
+    def test_codex_clerk_reviews_both_families_with_claude_first_through_the_relay(self):
         run = {"name": "merge-demo", "kind": "clerk", "parent": "demo", "repo": "ephes/demo"}
         for origin in ("codex", "claude"):
             with self.subTest(origin=origin):
@@ -2898,8 +2907,8 @@ class ClerkTests(Base):
                            "review": {"provider": "codex", "model": "gpt-6.3-astra", "effort": "high"}})
                 closing = brief.split("## Closing (runner)")[-1]
                 self.assertIn("git clone git@github.com:ephes/demo.git", closing)
-                self.assertIn("--reviewer codex", closing)
-                self.assertNotIn("--reviewer claude", closing)
+                self.assertLess(closing.index("--reviewer claude"), closing.index("--reviewer codex"))
+                self.assertIn("claude-opus-5-6", closing)
                 self.assertIn("gpt-6.3-astra", closing)
                 self.assertIn("agent-run review --repo", closing)
                 self.assertIn("agent-run intent", closing)

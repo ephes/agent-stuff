@@ -245,8 +245,8 @@ class TestCli(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         with open(os.path.join(run_dir, "result.json")) as fh:
             result = json.load(fh)
-        self.assertEqual(result["model"], "claude-opus-5-5")
-        self.assertEqual(result["effort"], "medium")
+        self.assertEqual(result["model"], "claude-opus-5-6")
+        self.assertEqual(result["effort"], "high")
 
     def test_issues_exit_one(self):
         env = dict(os.environ, CLAUDE_REVIEW_FAKE_CMD=f"{sys.executable} {FAKE} issues")
@@ -903,9 +903,9 @@ class TestClaudeCmd(unittest.TestCase):
         # xhigh belonged to the Opus 4.x generation.
         self.assertEqual(cli._default_effort("claude-opus-4-7"), "xhigh")
         self.assertEqual(cli._default_effort("claude-opus-4-8"), "xhigh")
-        # The default reviewer, Opus 5.5, reviews at medium.
         self.assertEqual(cli._default_effort("claude-opus-5-5"), "medium")
-        self.assertEqual(cli._default_effort(cli.model_mod.DEFAULT_MODEL), "medium")
+        # The default reviewer, Opus 5.6, reviews at high.
+        self.assertEqual(cli._default_effort(cli.model_mod.DEFAULT_MODEL), "high")
         # Everything else reasons well at high, whatever it costs.
         self.assertEqual(cli._default_effort("opus"), "high")
         self.assertEqual(cli._default_effort("claude-opus-5"), "high")

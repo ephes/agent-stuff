@@ -70,12 +70,13 @@ class RelayRunTests(RelayBase):
         calls = self.calls()
         self.assertEqual(3, len(calls))  # the dirty request was never sent
         default, codex, claude = (c["argv"] for c in calls)
-        self.assertEqual(["--model", "claude-opus-5-6", "--effort", "high", "--record-baseline"],
-                         claude[claude.index("--model"):claude.index("--model") + 5])
+        for argv in (default, claude):
+            self.assertEqual(["--model", "claude-opus-5-6", "--effort", "high", "--record-baseline"],
+                             argv[argv.index("--model"):argv.index("--model") + 5])
         for argv in (default, codex):
             self.assertIn("--slice-id=s1", argv)
-            self.assertEqual(["--model", "gpt-6.3-astra", "--effort", "high"],
-                             argv[argv.index("--model"):argv.index("--model") + 4])
+        self.assertEqual(["--model", "gpt-6.3-astra", "--effort", "high"],
+                         codex[codex.index("--model"):codex.index("--model") + 4])
         self.assertIn("--continue-after=#1: supported input", codex)
         self.assertIn("--verdicts=accepted:1", codex)
         clone = self.tmp / "ws" / "ws-cxr" / "demo"
@@ -152,8 +153,8 @@ class RelayUnitTests(RelayBase):
             relay.check_request(self.req(**kw), self.ws)
         self.assertIn(text, str(cm.exception))
 
-    def test_runner_defaults_to_codex_when_the_client_omits_reviewer(self):
-        self.assertEqual("codex", relay.check_request(self.req(), self.ws)["reviewer"])
+    def test_runner_defaults_to_claude_when_the_client_omits_reviewer(self):
+        self.assertEqual("claude", relay.check_request(self.req(), self.ws)["reviewer"])
 
     def test_the_round_gate_reason_reaches_only_codex_review_loop(self):
         adir = self.tmp / "attempt"
@@ -383,7 +384,7 @@ class RelayUnitTests(RelayBase):
         def no_wait(_s):
             raise AssertionError("waits for a relay a Claude run never has")
 
-        for reviewer, path in ((None, launch.REVIEW_LOOP), ("claude", launch.CLAUDE_REVIEW_LOOP)):
+        for reviewer, path in ((None, launch.CLAUDE_REVIEW_LOOP), ("codex", launch.REVIEW_LOOP)):
             rc = relay.request(self.adir, str(self.repo), "HEAD", reviewer=reviewer, out=io.StringIO(),
                                err=err, sleep=no_wait)
             self.assertEqual(2, rc)

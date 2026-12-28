@@ -59,7 +59,7 @@ instead of this section.
   `work run release <job> --reason "dropped <why>"`.
 - **Codex runs review through the relay** (2026-12-09): no review harness
   runs inside the Codex sandbox, so `agent-run review` reviews the committed
-  work outside it (`--reviewer codex`, GPT-6.3 Astra, high) and appends every round to the report
+  work outside it (`--reviewer claude`, Claude Opus 5.6, high; fallback `--reviewer codex`) and appends every round to the report
   (`## Runner review relay`; details in `cross-agent-review-cycle` and the
   agent-run README). A clerk taking over a stored bundle still runs its own
   review gate: the relay report is context for that review.
@@ -75,8 +75,9 @@ instead of this section.
   high effort on override. A model explicitly requested for the target
   provider keeps its effort. Host availability and quota still apply. The
   start log and attempt record show the override. Active attempts keep their
-  dispatch. Reviews use GPT-6.3 Astra, including the separately reserved
-  reviewer of a clerk's bundle. Clear the flag with `work flag clear account_override`.
+  dispatch. Reviews do not follow the override: Claude Opus 5.6 first, GPT-6.3
+  Astra as the fallback, for a clerk's bundle too (the work app still reserves
+  Codex for it; agent-run README, "Clerks"). Clear the flag with `work flag clear account_override`.
 - **Heartbeat and acks** (owner 2026-11-17): `work heartbeat coordinator` at
   the start of every periodic check; `work run ack <name> --attempt
   <attempt_id>` after handling a finished run (a restart needs its own ack).
@@ -175,8 +176,10 @@ has the procedure and the topic list.
   Spawn workers directly (a lead agent that spawns sub-agents hands back early
   and loses them). Workers never see your conversation: briefs are
   self-contained.
-- **Implementations and reviews** use GPT-6.3 Astra on the OpenAI subscription.
-  Same-family review is authorized (owner, 2026-12-20). Claude reviews and
+- **Codex implementations** use GPT-6.3 Astra on the OpenAI subscription.
+  **Reviews** use Claude Opus 5.6 at high effort first, also for work Claude
+  implemented, and GPT-6.3 Astra at high only when a second attempt failed too
+  (owner 2026-12-28; `cross-agent-review-cycle`, **Reviewer selection**). Claude
   escalations require an explicit owner request.
 - **OpenAI model floor** (owner 2026-11-18): nothing below GPT-6.2 in any
   role except the Daybreak model of an explicitly requested Daybreak security
@@ -193,7 +196,7 @@ campaign's values, because workers see nothing else.
 | Setting | Default | Example: a client frontend deep cleanup (owner, 2026-11-11) |
 |---------|---------|-----------------------------------------------------------|
 | Codex worker | `gpt-6.3-astra` at `high` | same |
-| Review | `codex-review-loop` with GPT-6.3 Astra at high, through `agent-run review --reviewer codex` for Codex workers | same |
+| Review | `claude-review-loop` with Claude Opus 5.6 at high, through `agent-run review --reviewer claude` for Codex workers; fallback GPT-6.3 Astra at high | same |
 | Delivery | Codex delivers its own work after relay review; Claude implement runs use a clerk. Push only the integration branch and deploy as authorized | open a merge request only; people merge in the GitLab web UI |
 
 - An override changes a value, never a rule: the independent review gate,
@@ -205,8 +208,9 @@ campaign's values, because workers see nothing else.
   model, effort or account, not the triggers. A missing usage reading of that
   account does not block one call; a quota or login error makes the call
   unavailable, never another account or model.
-- A Claude review on another account: set `CLAUDE_CONFIG_DIR` on the
-  `claude-review-loop` command.
+- Account of a Claude review: a run reviews on its own account; outside runs it
+  is claude-katharina as long as the Lage allows it (`cross-agent-review-cycle`,
+  **Running a review**: `CLAUDE_CONFIG_DIR` on the `claude-review-loop` command).
 - **Codex workers from a Claude coordinator**: Claude Code's auto mode refuses
   `codex exec --dangerously-bypass-approvals-and-sandbox`. Run the worker in
   Codex's sandbox and name what it may write:
@@ -221,7 +225,7 @@ campaign's values, because workers see nothing else.
   `<repo .git dir>` is `git rev-parse --git-common-dir` (a worktree writes its
   commits there). Run `codex-quota-guard` first and bound the call
   (`cross-agent-review-cycle`, **Supervising a noninteractive implementer**).
-  The coordinator then runs the Codex review and any escalation itself and
+  The coordinator then runs the review and any escalation itself and
   feeds findings back with `codex exec resume <session> "<prompt>"`: the one
   case where a coordinator reviews.
 
@@ -369,15 +373,17 @@ briefs carry weekday and date.
 4. Of those, pick the pool whose weekly window **resets soonest**, not the one
    with most left (Claude 20 % left, resets in 1 day; Codex more, resets in 5
    days → Claude). Never move running work.
-5. Reserve Codex for reviews of either family. If it cannot run, report the
-   blocker. Only an explicit owner request authorizes a Claude review.
+5. Reviews of either family run on Claude Opus 5.6 first; keep enough Codex
+   quota for the fallback (GPT-6.3 Astra). If neither can run, report the
+   blocker (`cross-agent-review-cycle`, **Reviewer selection**).
 6. Nothing fits → wait or report "blocked"; never fall back to paid usage.
 
 Once `work usage recommend` exists (item `quota-aware-dispatch`), use it: it
 applies these rules and reserves capacity atomically across coordinators.
 
-- A worker's review spends the reviewer's quota (Codex reviews of Claude
-  workers spend Codex).
+- A worker's review spends the reviewer's quota: a Claude worker's its own
+  account, a Codex worker's or clerk's the Claude account of the review relay
+  (agent-run README, "Review relay").
 - **Codex costs far less than it looks** (a scout round of ~15 per-repo jobs:
   ~3 % of the week in ~10 hours) and expires unused at the reset, so an empty
   Codex supply before a reset is a coordinator bug. Track completion through
@@ -488,7 +494,7 @@ add-on) and:
   and `--integrates`. Change the blocks in the repo and reference them in briefs.
 - **No review command in a brief**: the work app picks the provider at the
   start (`account_override` can change it), and the way to the reviewer differs:
-  Claude runs start `codex-review-loop` themselves, Codex runs use the review
+  Claude runs start `claude-review-loop` themselves, Codex runs use the review
   relay (`agent-run review`). agent-run appends the right one. Write only what
   is special about the review, never the relay or a harness command.
 - **iOS and Swift builds go to Claude**: a run that must build or test iOS or
@@ -557,7 +563,7 @@ add-on) and:
   `--evidence-file` and `--context-file` as its own quoted argument (a list in
   one shell variable word-splits). Use public APIs or allowlists, not home-made
   HTTP, streaming or delete-safety layers.
-- **Effort**: request GPT-6.3 Astra at high effort. When repairs stall at
+- **Effort**: request GPT-6.3 Astra at high effort for Codex implementations. When repairs stall at
   high effort, simplify the design (`cross-agent-review-cycle`).
 - **Unclear cases**: not C-class → the worker decides with a recorded reason and
   goes on; C-class → it finishes the rest and reports that part. The

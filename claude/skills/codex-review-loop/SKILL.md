@@ -20,13 +20,15 @@ or exits with a one-line prerequisite error). Unit suites need Python 3.11+.
 
 ## When to use
 
-Use GPT-6.3 Astra on the OpenAI subscription for independent reviews of
-either family (owner, 2026-12-20). Codex workers request this through
-`agent-run review --reviewer codex`. Pi has its own model pin. If the
-reviewer stays unavailable after one retry, this harness still fails closed;
-the caller then reviews with `claude-review-loop --model claude-opus-5-6
---effort high` (owner, 2026-12-23; agent-stuff `coordination/rules/common.md`,
-"Independent review") and names that reviewer in the report.
+As the fallback for independent reviews of either family: the first reviewer
+is Claude Opus 5.6 high through `claude-review-loop` (owner, 2026-12-28;
+agent-stuff `coordination/rules/common.md`, "Independent review"). Use GPT-6.3
+Astra when Claude is unavailable and a second attempt failed too, or when the
+owner asks for it, and name the reviewer in the report. Codex workers request
+it through `agent-run review --reviewer codex`. Pi has its own model pin. If
+Astra is unavailable as well, report the gate as blocked and keep the commits
+local; this harness never substitutes. A finding of either reviewer is never
+settled by switching to the other.
 
 ## The loop around the harness
 

@@ -19,7 +19,7 @@ for affected run kinds and review behavior.
 | Claude, Codex | `coordinator-start` | `coordinator-start <topic>` for every topic of the topic tree, in Claude Desktop or Happy on studio (without a topic: the Stamm in `~/projects/matters`, registered under its own key `stamm`, no subject topic): loads `multi-agent-coordination`, `work-ledger` and `work-session`, names the session `[<Topic>]` (`[Stamm]`, `[Büro-Haushalt]`; owner 2026-12-17), takes the topic list from the private `~/.config/agent-stuff/topics.md` and the register, reads mandate and state from the work app's register of coordinations, registers or proposes this session as lead (handover only with the owner's confirmation; the version is the session's fence, 412 means replaced), sends `coord-<topic>` heartbeats with client, host and user, reads old transcripts only for concrete gaps, runs the periodic check (Stamm v11, topic v6, journal v6 in the `journal` skill, all with [coordination inboxes](docs/coordination-inbox.md)), reports in German and keeps exactly one recurring check (in Claude Desktop `tools/coord-check` as a background command, no cron job; in Happy, where it runs as a task, never a thread, a chain of `schedule_message` to itself whose pending link the heartbeat note records); mail to-dos (`campaign=mail`) are looked at, nominated only where the owner must answer, closed when the mail check reports them done, never drafted unasked; topic coordinators and the Stamm nominate, [Journal] presents the owner's daily 0-5 points and records them (`work daily record`). File-flow prompt only after a rollback (`file-flow.md`). One copy under `codex/skills/`, symlinked into `~/.claude/skills` and `~/.codex/skills` |
 | Codex | `goal-handoff` | Generate a compact goal condition for another agent session |
 | Codex | `implement-handoff` | Generate an implementation prompt for a second agent |
-| Codex | `claude-review-loop` | Supervised, fail-closed Claude review gate (Opus 5.5 at medium by default; `CLAUDE_CONFIG_DIR` selects the account) in a sandboxed throwaway copy; a Suggestion-only round exits `0` as `SUGGESTIONS_ONLY`; describes the copy, bundle, baselines, ledger and slot pool shared by all three review harnesses (details in `reference.md`); only on explicit owner request |
+| Codex | `claude-review-loop` | Default reviewer for every implementer: supervised, fail-closed Claude review gate (Opus 5.6 at high by default; `CLAUDE_CONFIG_DIR` selects the account) in a sandboxed throwaway copy; a Suggestion-only round exits `0` as `SUGGESTIONS_ONLY`; describes the copy, bundle, baselines, ledger and slot pool shared by all three review harnesses (details in `reference.md`) |
 | Codex | `review-handoff` | Generate a code review prompt for a second agent |
 | Codex | `parity-improve` | pipy only: turn captured parity-loop lessons into gated edits to skills, docs, tests or the harness |
 | Codex | `pipy-parity-loop` | pipy only: drive one pi-mono parity gap end to end (select, plan, different-family review, implement, docs, review until returns diminish, commit) |
@@ -31,7 +31,7 @@ for affected run kinds and review behavior.
 | Claude | `handoff-impl` | Generate an implementation prompt for a second agent |
 | Claude | `handoff-review` | Generate a code review prompt for a second agent |
 | Claude | `pi-review-loop` | Fail-closed Pi gate pinned to `openai-codex/gpt-6.2-sol` at medium (high on request), unsandboxed throwaway copy; uses claude-review-loop's shared bundle and ledger; Pi failure classification and the quota-guard fallback |
-| Claude | `codex-review-loop` | Default reviewer on the OpenAI subscription: fail-closed Codex gate pinned to `gpt-6.3-astra` at high (medium on request), model proven from Codex's session record, sandboxed throwaway copy, quota guard before every run; Daybreak Blue (`--cyber-access-program daybreak_blue`) only for explicitly requested security reviews; details in `reference.md` |
+| Claude | `codex-review-loop` | Fallback reviewer on the OpenAI subscription when Claude is unavailable: fail-closed Codex gate pinned to `gpt-6.3-astra` at high (medium on request), model proven from Codex's session record, sandboxed throwaway copy, quota guard before every run; Daybreak Blue (`--cyber-access-program daybreak_blue`) only for explicitly requested security reviews; details in `reference.md` |
 | Claude | `claude-review-loop` (shared dependency) | Supervised gate provided by the sibling Codex skill |
 | Claude | `cmsg` (command) | Commit with a clean message, no self-references |
 | Pi | `commit-ready` | Assess commit readiness within the test budget without creating a commit |
@@ -270,9 +270,9 @@ is blocked, without a model/provider substitution.
 ## OpenAI model floor
 
 Owner rule (2026-11-18): no OpenAI model older than GPT-6.2 is used anywhere
-in the agent tooling. Since 2026-12-20 the default review runs on the OpenAI
-subscription with `gpt-6.3-astra` at high effort, including same-family work.
-Use Claude only on explicit owner request. For implementations use
+in the agent tooling. Reviews run on Claude Opus 5.6 at high effort first,
+also for work Claude implemented; `gpt-6.3-astra` at high effort is the
+fallback (owner 2026-12-28). For Codex implementations use
 `codex exec -m gpt-6.3-astra -c model_reasoning_effort=high`
 or request `--model gpt-6.3-astra --effort high` when creating a work-app run.
 For a work-app run, verify the admitted model and effort in the start log.

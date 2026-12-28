@@ -1,6 +1,6 @@
 ---
 name: claude-review-loop
-description: Run a progress-driven, fail-closed Claude Code review gate over the current git worktree with a configurable Claude model, working in a sandboxed throwaway copy of the repository. Use for fresh-context different-family reviews before commit, including requests for Opus, Fable, Sonnet, or an explicitly selected Claude model; drive fix and re-review rounds under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds).
+description: Run a progress-driven, fail-closed Claude Code review gate over the current git worktree with a configurable Claude model, working in a sandboxed throwaway copy of the repository. The default reviewer for every implementer, Claude included (owner 2026-12-28). Use for fresh-context reviews before commit, including requests for Opus, Fable, Sonnet, or an explicitly selected Claude model; drive fix and re-review rounds under cross-agent-review-cycle only until returns diminish (no park, no owner question about rounds).
 ---
 
 # Claude Review Loop
@@ -8,7 +8,7 @@ description: Run a progress-driven, fail-closed Claude Code review gate over the
 The harness hands the current worktree delta to a Claude Code model as a
 fresh-context reviewer and returns a structured verdict. It owns Claude's whole
 lifecycle (spawn, observe, kill and reap), so you never poll a process or guess
-whether it is stuck. Default reviewer: `claude-opus-5-5` (Opus 5.5) at `medium`;
+whether it is stuck. Default reviewer: `claude-opus-5-6` (Opus 5.6) at `high`;
 another model with `--model` or the calling workflow's `REVIEWER_MODEL`.
 
 This skill also holds the **shared mechanics** of all three review harnesses
@@ -54,7 +54,7 @@ caller's job.
      --slice-id "$slice_id" --record-baseline
    ```
 
-   Optional: `--context-file <path>`, `--model <model>` (default Opus 5.5),
+   Optional: `--context-file <path>`, `--model <model>` (default Opus 5.6),
    and on a re-review `--baseline-ref "$baseline_commit"` (below).
 
    - `--run-dir` must be new or empty (enforced with an atomic claim marker);
@@ -167,8 +167,8 @@ is the runner's token shim (`<run dir>/shim/claude`), which loads the worker's
 own token for every call: the review runs on the worker's account and the
 switch below does not apply. Switch accounts only from a session without that
 shim. There, to
-review on another account (e.g. the second account `~/.claude-katharina`),
-set `CLAUDE_CONFIG_DIR=<dir>` (kept
+review on another account (by default the second account `~/.claude-katharina`
+as long as the Lage, `tools/lage`, allows it), set `CLAUDE_CONFIG_DIR=<dir>` (kept
 under the home directory, so the sandbox's home read-deny covers it) and clear
 `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` with
 `env -u`, because each replaces that directory's login. A directory without a
@@ -184,16 +184,15 @@ in the cycle summary.
 - `STALLED` with only startup events in `events.jsonl`: rerun with the
   default or a longer stall timeout and a fresh run directory. Like every
   provider failure or stall this follows `cross-agent-review-cycle`,
-  "Provider and stall failures" (retries after 5, 15 and 45 minutes while the
-  clock allows) before calling the reviewer unavailable. Then the driver uses
-  the alternative the brief or `multi-agent-coordination` (**Quota pacing**,
-  rule 5) names, recorded; the harness itself never substitutes.
+  "Provider and stall failures": one second attempt, then the driver uses the
+  fallback reviewer (GPT-6.3 Astra high through `codex-review-loop`), recorded;
+  the harness itself never substitutes.
 - Ctrl-C, SIGTERM and SIGHUP kill and reap the reviewer's process group, write
   a `CRASHED` result and exit `2`; check the result before retrying.
 
 ## Flags
 
-`--model` (default `claude-opus-5-5`), `--effort` (default `medium` for Opus
+`--model` (default `claude-opus-5-6`), `--effort` (default `medium` for Opus
 5.5, `high` for every other model including the `opus` alias, `xhigh` only for
 the Opus 4.x generation; asking for a stronger model never silently raises
 effort), `--review-deadline`, `--stall-timeout`, `--retry-grace`,

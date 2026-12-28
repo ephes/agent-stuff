@@ -15,7 +15,8 @@ from pathlib import Path
 from . import problems, rules, store, vibe
 
 CODEX_MODELS = {"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"}
-REVIEW_MODEL = "gpt-6.3-astra"
+REVIEW_MODEL = "gpt-6.3-astra"  # the fallback reviewer
+CLAUDE_REVIEW_MODEL = "claude-opus-5-6"  # the first reviewer (owner 2026-12-28)
 CODEX_EFFORTS = {"medium", "high", "xhigh"}
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 HEAVY_SLOT_BIN = Path(__file__).resolve().parents[2] / "heavy-slot" / "bin"
@@ -35,9 +36,11 @@ RUNNER_NOTE = ("\n\nRunner note: you run headless (claude -p). Your process ends
 REVIEW_NOTE = ("\nReview path (runner; replaces any mention of the review relay in this brief): this is a "
                "Claude run and has no review relay; `agent-run review` works only in Codex runs. Where your "
                "task includes an independent review, start the reviewer yourself: "
-               f"`python3 {REVIEW_LOOP}` (read the SKILL.md of that skill first), in the background, and "
-               "wait for its result. If it cannot review, report the review as blocked. Only where the brief "
-               f"passes on an explicit owner request for a Claude review: `python3 {CLAUDE_REVIEW_LOOP}`.\n")
+               f"`python3 {CLAUDE_REVIEW_LOOP} --model {CLAUDE_REVIEW_MODEL} --effort high` (read the "
+               "SKILL.md of that skill first), in the background, and wait for its result. It runs on this "
+               "run's account. Only if it is unavailable and a second attempt fails too: "
+               f"`python3 {REVIEW_LOOP}` ({REVIEW_MODEL}, high). If both are unavailable, report that and "
+               "keep the commits local. A finding is never settled by switching the reviewer.\n")
 # The working rules a brief names with a `brief-kind:` header (first 15 lines), appended by the runner
 # from coordination/rules instead of a block copied into every brief by hand. Codex has its own
 # work and review rules and shares the deploy block when the brief requests a deploy.
@@ -225,13 +228,18 @@ def reviewer_note(review, *, via_relay=False):
     """Only a matching reservation authorizes the clerk to spend review quota."""
     if not review:
         return "none reserved: do not integrate; report that the reviewer is missing."
-    if (review.get("provider"), review.get("model"), review.get("effort")) != (
-            "codex", REVIEW_MODEL, "high"):
+    # The work app reserves Codex (the fallback); a reservation of the first reviewer counts too.
+    if (review.get("provider"), review.get("model"), review.get("effort")) not in (
+            ("codex", REVIEW_MODEL, "high"), ("claude", CLAUDE_REVIEW_MODEL, "high")):
         return "incompatible reservation: do not integrate; report the blocked review."
-    command = ("agent-run review --repo <clone> --base <rebased base> --slice-id <slice> --reviewer codex"
-               if via_relay else f"codex-review-loop --model {REVIEW_MODEL} --effort high")
-    return (f"`{command}` on the OpenAI subscription ({REVIEW_MODEL}, high) for every round."
-            " Same-family review is authorized. No fallback: if blocked, do not integrate.")
+    relay = "agent-run review --repo <clone> --base <rebased base> --slice-id <slice> --reviewer"
+    first, fallback = ((f"{relay} claude", f"{relay} codex") if via_relay else
+                       (f"claude-review-loop --model {CLAUDE_REVIEW_MODEL} --effort high",
+                        f"codex-review-loop --model {REVIEW_MODEL} --effort high"))
+    return (f"`{first}` ({CLAUDE_REVIEW_MODEL}, high) for every round, for either family. Only if it is"
+            f" unavailable and a second attempt fails too: `{fallback}` ({REVIEW_MODEL}, high)."
+            " A finding is never settled by switching the reviewer. If both are unavailable, do not"
+            " integrate.")
 
 
 def clock(started=None):

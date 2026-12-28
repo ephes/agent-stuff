@@ -5,8 +5,8 @@ description: Use before committing an implementation slice when an independent r
 
 # Cross-Agent Review Cycle
 
-Before committing an implementation slice, a reviewer from a different model
-family reviews it, and the slice is fixed and re-reviewed only until returns
+Before committing an implementation slice, an independent reviewer with fresh
+context reviews it, and the slice is fixed and re-reviewed only until returns
 diminish (**Review Until Diminishing Returns**). This skill is the single
 source for that policy; the review harness skills (`codex-review-loop`,
 `claude-review-loop`, `pi-review-loop`) own their mechanics. The incidents
@@ -15,12 +15,25 @@ behind these rules are in agent-stuff
 
 ## Reviewer selection
 
-- Use an independent fresh-context review on the OpenAI subscription through
-  `codex-review-loop`, `gpt-6.3-astra` at high effort, for every implementation
-  family and every round. The owner authorized same-family review on 2026-12-20.
-- `REVIEWER_AGENT` (unset or `auto` means `codex`) and `REVIEWER_MODEL` must
-  reflect the owner's choice. Claude reviews require an explicit owner request.
-  Unavailability, quota and pacing never authorize a model or provider switch.
+- First reviewer for every implementation family and every round: Claude Opus
+  5.6 (`claude-opus-5-6`) at high effort through `claude-review-loop`, also for
+  work Claude implemented (owner 2026-12-28, to spare the OpenAI subscription;
+  same-family review is authorized since 2026-12-20).
+- Fallback: when Claude is unavailable (used-up limit, capacity, provider
+  failure, stall, crash) and a second attempt fails too, `gpt-6.3-astra` at high
+  effort through `codex-review-loop`. When both are unavailable, report the gate
+  as blocked and keep the commits local. No other model or provider switch.
+- A finding is never settled by switching the reviewer: the fallback gets the
+  open findings as verification goals. The relay takes no context: re-review
+  there with the same `--baseline-ref` and check the open findings against the
+  result yourself. Name the reviewer that ran in the report,
+  and why if it was the fallback.
+- `REVIEWER_AGENT` (unset or `auto` means `claude`) and `REVIEWER_MODEL` must
+  reflect the owner's choice.
+- Account of a Claude review: inside an agent-run run the run's own account;
+  outside runs the second account claude-katharina as long as the Lage
+  (`tools/lage`: usage and approvals) allows it, otherwise the session's own
+  account (**Running a review**).
 - Claude-family reviews run only through `claude-review-loop`: no direct plan
   mode, tool-disabled mode, tmux wrapper or Bash allowlist, because the harness
   owns isolation, exact context, structured output, supervision and fail-closed
@@ -35,7 +48,7 @@ behind these rules are in agent-stuff
   runs Daybreak on `gpt-6-sol` with `-c daybreak=true`) only for a security review of
   security-critical code that the user or coordinator explicitly requested.
   Never a default, never for an ordinary slice, and never a fallback when
-  `gpt-6.3-astra` is unavailable or a normal review hits the cyber filter
+  the reviewers above are unavailable or a normal review hits the cyber filter
   (`failure_kind` `cyber_policy`): that review is blocked and reported.
 - No `--max-budget-usd`, `--dangerously-skip-permissions` or similar budget or
   permission-bypass flags on review commands; subscription use is not a per-run
@@ -47,8 +60,8 @@ with its own OS sandbox, the Codex sandbox refuses a nested one
 from there revokes the owner's Claude login. A Codex worker started by
 `agent-run` commits and then runs the review relay:
 `~/projects/agent-stuff/tools/agent-run/bin/agent-run review --repo <clone>
---base <start commit> --slice-id <id> --reviewer codex [--baseline-ref <previous
-baseline_commit>]`. It runs the default review outside the sandbox on a
+--base <start commit> --slice-id <id> --reviewer claude [--baseline-ref <previous
+baseline_commit>]` (fallback `--reviewer codex`). It runs the default review outside the sandbox on a
 runner-owned snapshot of the commits and returns the verdict and exit status.
 The runner fixes model, effort and run directory, and only committed work is reviewed; every
 other rule here applies unchanged. A Codex session without that runner has no
@@ -63,7 +76,7 @@ first review verdict) and stay cheap where the work is mechanical.
 |------|---------|--------------|
 | Orchestrator / plan | the session's own model | the design is open and a wrong shape costs a rewrite |
 | Implementer | `gpt-6.3-astra` at high | simplify the design if repairs fail |
-| Reviewer, all rounds | `gpt-6.3-astra` at high | keep the same reviewer for the repair |
+| Reviewer, all rounds | `claude-opus-5-6` at high (fallback `gpt-6.3-astra` at high) | keep the same reviewer for the repair |
 
 - `REVIEWER_MODEL` is read by this skill. `ORCHESTRATOR_MODEL`,
   `IMPLEMENTER_MODEL`, `REVIEWER_MODEL_DELTA`, `ESCALATION_MODEL` and
@@ -99,12 +112,15 @@ another round" rule.
 **Valid review.** One that completed with a parseable verdict from the selected
 reviewer. Harness, tooling and lifecycle failures (exit `2`) reviewed nothing:
 they are neither clean nor findings. Retry in a fresh run directory. If the
-reviewer stays unavailable, report the gate as blocked and resume when the reviewer is back. A blocked gate pauses on tooling; it is never
+first reviewer stays unavailable, use the fallback (**Reviewer selection**); if
+that fails too, report the gate as blocked and resume when a reviewer is back. A blocked gate pauses on tooling; it is never
 a reason to park the slice or to ask the owner.
 
-**Provider and stall failures: retry after 5, 15 and 45 minutes** (scout G
-1209, bundle 8: one immediate retry hit the same provider outage again). A
-review that ends exit `2` because of the provider or a stall (codex-review-loop
+**Provider and stall failures.** The first reviewer (Claude) gets one second
+attempt in a fresh run directory; when that fails too, switch to the fallback.
+**The fallback, and any reviewer without one, is retried after 5, 15 and 45
+minutes** (scout G 1209, bundle 8: one immediate retry hit the same provider
+outage again): a review that ends exit `2` because of the provider or a stall (codex-review-loop
 `failure_kind` `provider` or `stall`; pi-review-loop and claude-review-loop
 `PROVIDER_ERROR` other than the quota guard, `STALLED` or `STALLED_RETRY`) is
 retried in a fresh run directory after a wait of 5 minutes, then 15, then 45
@@ -115,7 +131,7 @@ the end of your run: the `Clock:` line of the brief plus your time limit
 `sleep 300`, or, where your harness refuses a foreground sleep (Claude Code
 does), a background `sleep 300` that notifies you or the `Monitor` tool with an
 until-loop; never a polling loop. A quota failure
-(`failure_kind` `quota`, the quota guard) blocks the gate immediately. Report the blocker
+of the fallback (`failure_kind` `quota`, the quota guard) blocks the gate immediately. Report the blocker
 after the last retry or when the clock leaves no room. Every other exit `2` (an invalid invocation, an oversized
 bundle, a crash) is fixed by its cause and retried once, without waiting.
 
@@ -256,10 +272,10 @@ expensive.
   that). A coordinator may re-dispatch the slice at the higher effort with a
   changed design. None of this is an owner ask or a park.
 - De-escalate at the slice boundary.
-- Reviewer effort does not escalate: `codex-review-loop` already runs
-  `gpt-6.3-astra` at `high`, the highest level its session-record check proves;
-  `claude-review-loop` and `pi-review-loop` stay at their defaults or the
-  campaign's value. For a Critical repair the lever is keeping the primary
+- Reviewer effort does not escalate: `claude-review-loop` runs
+  `claude-opus-5-6` at `high`; `codex-review-loop` runs `gpt-6.3-astra` at
+  `high`, the highest level its session-record check proves; `pi-review-loop`
+  stays at its default or the campaign's value. For a Critical repair the lever is keeping the primary
   reviewer on the delta round.
 
 ### Hard-case escalation
@@ -412,20 +428,24 @@ cap". In short:
 
 ## Running a review
 
-**Claude** (no tmux, no polling; in Claude Code start the harness with the
+**Claude**, the first reviewer for all implementers (no tmux, no polling; in Claude Code start the harness with the
 Bash tool's `run_in_background` and a `timeout` of at least 3600000 ms and wait
 for the completion notification: a foreground call ends at the tool's 10-minute
 limit):
 
 ```bash
-reviewer_model="${REVIEWER_MODEL:-claude-opus-5-5}"
+reviewer_model="${REVIEWER_MODEL:-claude-opus-5-6}"
 run_dir="$(mktemp -d -t claude-review.XXXXXX)"
 slice_id="${SLICE_ID:-$(basename "$(dirname "$PWD")")-$(basename "$PWD")-$(git rev-parse --short HEAD 2>/dev/null || echo no-head)}"
 python3 ~/projects/agent-stuff/codex/skills/claude-review-loop/bin/claude-review-loop \
-  --repo "$PWD" --run-dir "$run_dir" --model "$reviewer_model" \
+  --repo "$PWD" --run-dir "$run_dir" --model "$reviewer_model" --effort high \
   --context-file "$prompt_file" --slice-id "$slice_id" --record-baseline
 ```
 
+- Inside an agent-run run start it exactly like this: it uses the run's account.
+  Outside runs put the second account in front of `python3` (as long as the Lage
+  allows it): `env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u
+  CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CONFIG_DIR="$HOME/.claude-katharina"`.
 - `--slice-id` names the slice and is reused every round so the ledger computes
   convergence from the real round history. The default keys on the current
   commit (review rounds do not commit; it changes with the next slice). Not a
@@ -465,7 +485,7 @@ a network failure, a completed listing without the model is model availability;
 only an actual authentication failure warrants a login repair. A failed
 invocation is not a review result.
 
-**Codex**: `codex-review-loop` (default for all implementers). It pins
+**Codex**: `codex-review-loop` (the fallback for all implementers). It pins
 `gpt-6.3-astra`, proves the model from Codex's session record, confines the
 reviewer to a sandboxed copy at the reviewed state, owns the lifecycle and
 returns the same result file and exit codes; Daybreak runs through it too. Only

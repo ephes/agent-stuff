@@ -149,7 +149,8 @@ def main(argv=None):
     s.add_argument("--verdicts", metavar="SPEC",
                    help="with --slice-id and --reviewer codex: verdicts on the previous"
                         " round's findings, e.g. accepted:1,rejected:2")
-    s.add_argument("--reviewer", choices=sorted(relay.REVIEWERS), default=relay.DEFAULT_REVIEWER)
+    s.add_argument("--reviewer", choices=sorted(relay.REVIEWERS), default=relay.DEFAULT_REVIEWER,
+                   help="claude (default) or, only when it is unavailable, codex")
     s.add_argument("--timeout", type=float, default=4 * 3600,
                    help="seconds to wait for the result (default 4 h)")
     s = sub.add_parser("problem", help="inside a run: record a harness problem for the final report")

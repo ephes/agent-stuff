@@ -5,6 +5,16 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Reviews: the first reviewer is Claude Opus 5.6 high through `claude-review-loop`, also for work Claude
+  implemented; GPT-6.3 Astra high is the fallback when a second attempt failed too (owner 2026-12-28, to
+  spare the OpenAI subscription). A run reviews on its own account, a session outside runs on
+  claude-katharina as long as the Lage allows it. When both are unavailable: report, commits stay local.
+  The coordination rules and templates, `cross-agent-review-cycle`, `multi-agent-coordination` and the
+  handoff skills name this order.
+
+- `claude-review-loop`: the default model is `claude-opus-5-6` (was `claude-opus-5-5`), which reviews at
+  `high`.
+
 - `after-reboot` takes points still open after its 20 minutes up again every 10 minutes: a Mac that
   started without a network, or whose lid was closed, now loads its keys and restarts the ended agent
   runs once it can. It used to give up until the next login. It reports again only when fewer points are open.

@@ -4,7 +4,7 @@
 # Pinned to a model id rather than the `opus` alias, so the default reviewer and
 # its default effort change together, deliberately, instead of whenever the
 # alias moves.
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "claude-opus-5-6"
 
 
 def resolve_model(value=None, fallback=DEFAULT_MODEL):

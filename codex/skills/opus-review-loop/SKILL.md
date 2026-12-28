@@ -9,7 +9,7 @@ Use `claude-review-loop` for new workflows. Preserve this alias only for callers
 that have not migrated yet.
 
 The legacy executable forwards to the canonical harness unchanged, so it runs
-the canonical default reviewer (Opus 5.5 at `medium`):
+the canonical default reviewer (Opus 5.6 at `high`):
 
 ```bash
 python3 ~/projects/agent-stuff/codex/skills/opus-review-loop/bin/opus-review-loop \
