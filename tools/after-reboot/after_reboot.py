@@ -653,7 +653,7 @@ def check_agent_account(host, mem, dry, ready, p):
     text = f"Benutzer {user} ist wieder in der Gruppe {group} (macOS-Update)"
     command = cfg("AGENT_USER_REPAIR")
     if not command or mem.get("agent_user"):
-        failed = " – Reparatur ohne Erfolg" if mem.get("agent_user") else ""
+        failed = f" – Reparatur ohne Erfolg ({mem['agent_user']})" if mem.get("agent_user") else ""
         hand = command or cfg("AGENT_USER_MANUAL")
         return p.add("agent-user", "manual", text + failed + (f" – im Terminal: `{hand}`" if hand else ""))
     if not ready:
@@ -661,8 +661,8 @@ def check_agent_account(host, mem, dry, ready, p):
     if no_deploys(host.now()):
         return p.add("agent-user", "wait", text + ": wird nach 06:45 repariert")
     if not dry:
-        mem["agent_user"] = True
-        host.run(["/bin/sh", "-c", command])
+        rc, out, err = host.run(["/bin/sh", "-c", command])
+        mem["agent_user"] = f"Exit {rc}: " + (" ".join((err or out).split())[-200:] or "keine Ausgabe")
     p.add("agent-user", "wait", text + ": Reparatur " + ("wäre fällig" if dry else "angestoßen"))
 
 
@@ -691,12 +691,12 @@ def one_pass(host, host_name, boot, mem, dry, deadline):
     check_agent_run(host, mem, dry, net and (ssh_ready or dry), p, deadline)  # a dry run only lists
     if mem.get("relogin"):
         return p, None
-    check_agent_account(host, mem, dry, net and ssh_ready, p)
     # After the worker restarts, whose last minute it must not use; an error here stays in this step.
     try:
         check_coordinations(host, host_name, boot, mem, dry, p, deadline)
     except Exception as exc:  # noqa: BLE001 - never let the register or Happy stop the other checks
         p.add("coord-register", "wait", f"Koordinationen nicht geprüft ({type(exc).__name__}): `work coord list`")
+    check_agent_account(host, mem, dry, net and ssh_ready, p)  # last: its deploy uses up the others' time
     return p, pac_job
 
 

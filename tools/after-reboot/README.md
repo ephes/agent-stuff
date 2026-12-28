@@ -127,7 +127,7 @@ goes from the local LaunchAgent to an existing registered agent. [Claude Desktop
 `--once` makes one pass without waiting. Settings are `AR_*` environment variables (`STATE_DIR`,
 `WINDOW_MIN`, `DEADLINE_MIN`, `INTERVAL_S`, `TUNNEL_PORT`, `PAC_URL`, `NET_HOST`, `WORK_ITEM`,
 `WORK_BIN`, `AGENT_RUN_BIN`, `PYTHON_BIN`, `NOTIFY`, `TUNNELS`, `RELAY_SYNC`, `LABEL_PREFIXES`,
-`PROXY_HOST`).
+`PROXY_HOST`, `AGENT_USER`, `AGENT_USER_REPAIR`, `AGENT_USER_MANUAL`).
 
 ## Site file
 
@@ -144,6 +144,8 @@ neutral defaults apply (tunnel `de.wersdoerfer.staging-socks`, no relay sync job
 | `AR_LABEL_PREFIXES` | comma list of label prefixes besides `de.wersdoerfer.` for the exit hints |
 | `AR_PAC_URL` | the PAC URL the PAC server serves |
 | `AR_PROXY_HOST` | the host the browser hint names |
+| `AR_AGENT_USER_REPAIR` | command (run with `/bin/sh -c`) that puts the agent account back into its own group; must not begin or end with a quote, the file's reader strips those |
+| `AR_AGENT_USER_MANUAL` | the same for a host where only the owner can run it: shown, never run |
 
 ## Not done here
 

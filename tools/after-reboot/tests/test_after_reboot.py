@@ -107,7 +107,9 @@ class FakeHost:
         if "after-boot" in cmd:
             return self.agent_run_out
         if cmd[:2] == ["/bin/sh", "-c"]:
-            self.group = "vibe" if self.repair_works else self.group
+            if not self.repair_works:
+                return 1, "", "deploy lock busy"
+            self.group = "vibe"
             return 0, "", ""
         if cmd == ["work", "coord", "list", "--json"]:
             return 0, json.dumps({"coordinations": self.coords}), ""
@@ -819,6 +821,7 @@ class AfterRebootTests(unittest.TestCase):
         host.group, host.repair_works = "staff", False
         checks, repairs = self.agent_account(host, AR_AGENT_USER_REPAIR="repair-it")
         self.assertEqual((checks[0]["status"], repairs), ("manual", ["repair-it"]))
+        self.assertIn("Exit 1: deploy lock busy", checks[0]["text"])
 
     def test_the_agent_account_waits_at_night_and_names_the_command_without_a_repair(self):
         host = FakeHost()
