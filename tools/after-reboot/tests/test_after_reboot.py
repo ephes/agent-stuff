@@ -8,6 +8,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -49,6 +50,8 @@ class FakeHost:
                       TUNNEL: {"pid": 901, "last_exit": None},
                       ar.AGENT_RUN: {"pid": None, "last_exit": 0}}
         self.keys = 2
+        self.group = None  # of the agent account; None: no such account
+        self.repair_works = True
         self.tunnel_after = 0  # passes until the tunnel is up
         self.passes = 0
         self.kicked = []
@@ -93,6 +96,9 @@ class FakeHost:
     def http_ok(self, url):
         return True
 
+    def primary_group(self, user):
+        return self.group
+
     def network_ok(self, name):
         return True
 
@@ -100,6 +106,9 @@ class FakeHost:
         self.cmds.append(cmd)
         if "after-boot" in cmd:
             return self.agent_run_out
+        if cmd[:2] == ["/bin/sh", "-c"]:
+            self.group = "vibe" if self.repair_works else self.group
+            return 0, "", ""
         if cmd == ["work", "coord", "list", "--json"]:
             return 0, json.dumps({"coordinations": self.coords}), ""
         return 0, "", ""
@@ -790,6 +799,56 @@ class AfterRebootTests(unittest.TestCase):
         self.assertIn("smb-mount-keeper (2)", text)
         self.assertNotIn("coord-watchdog", text)
         self.assertIn("Re-apply", self.notifications(host)[0][-1])
+
+    def agent_account(self, host, night=False, **env):
+        """The agent account's checks of one boot, and the repair commands it ran."""
+        with mock.patch.dict(os.environ, env), mock.patch.object(ar, "no_deploys", lambda ts: night):
+            ar.main([], host)
+        checks = json.loads((self.tmp / "latest.json").read_text())["checks"]
+        return [c for c in checks if c["key"] == "agent-user"], [c[2] for c in host.cmds if c[:2] == ["/bin/sh", "-c"]]
+
+    def test_the_agent_account_is_put_back_into_its_group_once(self):
+        host = FakeHost()
+        host.group = "staff"
+        checks, repairs = self.agent_account(host, AR_AGENT_USER_REPAIR="repair-it")
+        self.assertEqual((checks[0]["status"], repairs), ("ok", ["repair-it"]))
+        self.assertIn("repariert", checks[0]["text"])
+
+    def test_a_failed_repair_of_the_agent_account_is_left_to_the_owner(self):
+        host = FakeHost()
+        host.group, host.repair_works = "staff", False
+        checks, repairs = self.agent_account(host, AR_AGENT_USER_REPAIR="repair-it")
+        self.assertEqual((checks[0]["status"], repairs), ("manual", ["repair-it"]))
+
+    def test_the_agent_account_waits_at_night_and_names_the_command_without_a_repair(self):
+        host = FakeHost()
+        host.group = "staff"
+        checks, repairs = self.agent_account(host, night=True, AR_AGENT_USER_REPAIR="repair-it")
+        self.assertEqual((checks[0]["status"], repairs), ("wait", []))
+        self.assertIn("06:45", checks[0]["text"])
+        host.sleep(6 * 3600)  # a 10-minute run in the morning
+        checks, repairs = self.agent_account(host, AR_AGENT_USER_REPAIR="repair-it")
+        self.assertEqual((checks[0]["status"], repairs), ("ok", ["repair-it"]))
+
+    def test_no_deploys_between_one_and_a_quarter_to_seven(self):
+        at = lambda h, m: time.mktime((2026, 12, 22, h, m, 0, 0, 0, -1))
+        self.assertEqual([ar.no_deploys(at(*t)) for t in ((0, 59), (1, 0), (6, 44), (6, 45))],
+                         [False, True, True, False])
+
+    def test_the_owner_gets_the_command_on_a_host_without_a_repair(self):
+        host = FakeHost()
+        host.group = "staff"
+        checks, repairs = self.agent_account(host, AR_AGENT_USER_MANUAL="owner-command")
+        self.assertEqual((checks[0]["status"], repairs), ("manual", []))
+        self.assertIn("owner-command", checks[0]["text"])
+
+    def test_no_agent_account_or_its_own_group_needs_nothing(self):
+        for group, statuses in ((None, []), ("vibe", ["ok"])):
+            host = FakeHost()
+            host.group = group
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            checks, repairs = self.agent_account(host, AR_AGENT_USER_REPAIR="repair-it")
+            self.assertEqual(([c["status"] for c in checks], repairs), (statuses, []))
 
     def test_launchctl_print_is_parsed(self):
         out = ("gui/501/x = {\n\tstate = not running\n\truns = 2\n\tlast exit code = 1: Operation not permitted\n"

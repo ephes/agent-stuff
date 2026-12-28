@@ -20,6 +20,7 @@ until every check passes:
 | PAC server | `AR_PAC_URL` answers 200 | waits (KeepAlive job) |
 | agent-run | `agent-run after-boot --json` exits 0 and nothing is pending | runs it once network and ssh keys are there (a restarted clerk fetches and pushes at once): attempts the shutdown, reboot or logout killed are settled, their runs restarted as `work run restart` would (coordinator token from `~/.config/work/env`) and started here; see the agent-run README. Runs it skipped (e.g. run as `vibe`) or the work app refused become a hint for the owner |
 | coordinations | active register read and any local Happy sends have an outcome | after the agent-run step: reads `work coord list --json` and sends `coordinator-start <topic>` to eligible existing Happy sessions. Shows the outcome and any manual steps in the checklist; malformed register rows are skipped, and an error in this step leaves the other checks alone |
+| agent account | `AR_AGENT_USER` (`vibe`) is not in the primary group `staff` or `admin`, or does not exist here | macOS updates put it back into `staff` (27.3 and 27.3.1), and agent-run then starts no workers as it: runs `AR_AGENT_USER_REPAIR` (site file) once per boot, after network and ssh keys and not between 01:00 and 06:45 (no deploys; the 10-minute runs do it afterwards). Without that command, or when it did not help, the checklist names the one to run by hand (`AR_AGENT_USER_MANUAL`) |
 
 A check whose LaunchAgent is not loaded on the host is skipped. Hints, which do not block:
 

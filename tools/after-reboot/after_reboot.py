@@ -17,6 +17,8 @@ What still waits at the end of that time (no network, a closed lid) is taken up 
   ``work run restart`` does, then start them here);
 - local coordination leads: send ``coordinator-start <topic>`` to eligible existing Happy
   sessions and report the remaining manual steps;
+- a macOS update put the agent account (``vibe``) back into ``staff``: run this host's repair command
+  once, or name the command the owner runs;
 - a Chromium browser restored at the login before the PAC server ran: a hint with the remedy.
 
 The result goes to ``~/.local/state/after-reboot/`` (``latest.txt`` German checklist,
@@ -35,10 +37,12 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import grp
 import hashlib
 import http.client
 import json
 import os
+import pwd
 import re
 import socket
 import subprocess
@@ -80,6 +84,9 @@ DEFAULTS = {
     "LABEL_PREFIXES": "",  # besides de.wersdoerfer.
     "PROXY_HOST": "",  # the host a browser hint names
     "NET_HOST": "github.com",
+    "AGENT_USER": "vibe",  # the unprivileged account of coding agents; not on this host: no check
+    "AGENT_USER_REPAIR": "",  # shell command that puts it back into its own group, run here
+    "AGENT_USER_MANUAL": "",  # the same for a host where only the owner can run it, only shown
     "WORK_ITEM": "reboot-resilience",
     "WORK_BIN": "work",
     "AGENT_RUN_BIN": str(TOOL_DIR.parent / "agent-run" / "bin" / "agent-run"),
@@ -272,6 +279,12 @@ class Host:
                 return r.status == 200
         except (OSError, ValueError):
             return False
+
+    def primary_group(self, user):
+        try:
+            return grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name
+        except KeyError:
+            return None
 
     def network_ok(self, name):
         try:
@@ -621,6 +634,38 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
         p.add(*result)
 
 
+def no_deploys(ts):
+    """The hours in which nothing is deployed (backups), 01:00 to 06:45."""
+    t = time.localtime(ts)
+    return (1, 0) <= (t.tm_hour, t.tm_min) < (6, 45)
+
+
+def check_agent_account(host, mem, dry, ready, p):
+    """macOS updates recreate the agent account with primary group ``staff`` (27.3, 27.3.1): agent-run
+    then refuses to start workers as it. The repair command runs once per boot."""
+    user = cfg("AGENT_USER")
+    group = host.primary_group(user)
+    if group is None:
+        return
+    if group not in ("staff", "admin"):
+        text = f"Benutzer {user}: eigene Gruppe"
+        return p.add("agent-user", "ok", text + (" (nach dem macOS-Update repariert)" if mem.get("agent_user") else ""))
+    text = f"Benutzer {user} ist wieder in der Gruppe {group} (macOS-Update)"
+    command = cfg("AGENT_USER_REPAIR")
+    if not command or mem.get("agent_user"):
+        failed = " – Reparatur ohne Erfolg" if mem.get("agent_user") else ""
+        hand = command or cfg("AGENT_USER_MANUAL")
+        return p.add("agent-user", "manual", text + failed + (f" – im Terminal: `{hand}`" if hand else ""))
+    if not ready:
+        return p.add("agent-user", "wait", text + ": wartet auf Netz und SSH-Schlüssel")
+    if no_deploys(host.now()):
+        return p.add("agent-user", "wait", text + ": wird nach 06:45 repariert")
+    if not dry:
+        mem["agent_user"] = True
+        host.run(["/bin/sh", "-c", command])
+    p.add("agent-user", "wait", text + ": Reparatur " + ("wäre fällig" if dry else "angestoßen"))
+
+
 def job_hints(host, p):
     handled = {SSH_ADD, relay_sync(), PACSERVER, AGENT_RUN, SELF, *tunnels()}
     bad = [f"{label} ({status})" for label, pid, status in host.jobs()
@@ -646,6 +691,7 @@ def one_pass(host, host_name, boot, mem, dry, deadline):
     check_agent_run(host, mem, dry, net and (ssh_ready or dry), p, deadline)  # a dry run only lists
     if mem.get("relogin"):
         return p, None
+    check_agent_account(host, mem, dry, net and ssh_ready, p)
     # After the worker restarts, whose last minute it must not use; an error here stays in this step.
     try:
         check_coordinations(host, host_name, boot, mem, dry, p, deadline)

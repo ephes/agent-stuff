@@ -206,7 +206,8 @@ only the worker runs as the agent account `vibe`, through the root-owned starter
 `/usr/local/libexec/agent-run-vibe/agent-run-vibe` (ops-deploy `agent_run_vibe`, one sudoers rule:
 `sudo -n <starter> start|stop|status|collect|cleanup`, no other argument). Off by default: a run
 goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's `dispatch` says
-`run_as: "vibe"` (the work app sends no such field yet). Valid values are `jochen` and `vibe`; a
+`run_as: "vibe"`, which it does for a run created with `work run create <name> --kind scout --run-as vibe
+--host-requirement studio ...`. Valid values are `jochen` and `vibe`; a
 missing or null field means `jochen`, any other value (also `""` or `false`) refuses the start
 (exit 2).
 

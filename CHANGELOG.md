@@ -15,6 +15,10 @@ harnesses with their own changelog record their changes there.
 - `claude-review-loop`: the default model is `claude-opus-5-6` (was `claude-opus-5-5`), which reviews at
   `high`.
 
+- `after-reboot` checks the group of the agent account `vibe`: macOS updates put it back into `staff`, and
+  agent-run then starts no workers as it. With `AR_AGENT_USER_REPAIR` in the site file it repairs this once per boot
+  (never between 01:00 and 06:45), otherwise it names the command for the owner.
+
 - `after-reboot` takes points still open after its 20 minutes up again every 10 minutes: a Mac that
   started without a network, or whose lid was closed, now loads its keys and restarts the ended agent
   runs once it can. It used to give up until the next login. It reports again only when fewer points are open.
