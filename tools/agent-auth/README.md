@@ -86,8 +86,8 @@ meant for inference. Interactive sessions keep the keychain login as well.
 - coord-watchdog (studio and atlas, LaunchAgent every 5 minutes) runs
   `check --json` every hour on its own host. A warning becomes the finding
   `agent-auth:<login>:warn`, a broken login `agent-auth:<login>:crit`; both go to the owner at
-  once, without a diagnosis run: `notifications.log`, herdr and a note on the
-  work-app item `coord-watchdog`. A warning that turns critical is sent again.
+  once, without a diagnosis run: `notifications.log` and a note on the
+  work-app item `coord-watchdog`; a broken login also goes to Telegram. A warning that turns critical is sent again.
 
 ## Codex
 

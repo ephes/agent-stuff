@@ -40,7 +40,8 @@ configuration or unreadable/invalid state, 3 another check holds the lock.
 | `agent-auth:<login>:crit` | `auth-broken` | the same reading reports that login broken: expired token, token file with a wrong mode or content, no login at all, Codex `auth.json` missing |
 | `agent-auth-check` | `auth-check-failed` | `agent-auth check` did not answer with its JSON |
 | `rebooted` | `host-rebooted` | work-app mode, only on `COORDINATOR_HOST` (studio), also as the secondary: this host booted (`sysctl kern.boottime`) after the coordinator's last work-app heartbeat. The coordinator's 30-minute check is a job of its Claude Desktop session and did not survive the reboot; the notification asks for the skill `coordinator-start`. An owner step like the logins: told at once, no diagnosis run; resolved by the coordinator's first heartbeat after the boot |
-| `coord:<topic>` | `coord-stale` | work-app mode, primary only: a topic coordination's `coord-<topic>` sign of life is older than `COORD_STALE_MIN` (registered: the heartbeat of its current version; unregistered: up to `COORD_FORGET_DAYS`), see *Work-app mode*. An owner step: told at once, no diagnosis run; resolved by the next fresh heartbeat |
+| `coord:<topic>` | `coord-stale` | work-app mode, primary only: a topic coordination's `coord-<topic>` sign of life is older than `COORD_STALE_MIN` (registered: the heartbeat of its current version; unregistered: up to `COORD_FORGET_DAYS`), see *Work-app mode*. No diagnosis run; a local Happy session is nudged first (see *Nudging a silent coordination*), any other is told at once; resolved by the next fresh heartbeat |
+| `happy` | `happy-down` | work-app mode, on every host for its own daemon: `/v0/health` of this user's Happy Agent has not answered (or said 503) for `HAPPY_DOWN_MIN`; the detail names since when and for how long. Not checked where `~/.happy/agent` is missing. The watchdog never starts the daemon; told once in the work app, no diagnosis run |
 | `swap` | `swap-high` | swap in use (`sysctl -n vm.swapusage`) stayed above `SWAP_THRESHOLD_GB` for `SWAP_SUSTAIN_MIN`; an unreadable value never opens the finding but keeps an open one open (a failed read is no recovery) |
 
 Notes:
@@ -130,11 +131,8 @@ resolved and its state dropped (a recurrence is a new episode).
    rate-limited) or useful: the `agent-auth*` findings skip stage (b) (only
    the owner can create a token) and are sent in the first cycle that sees
    them, one note per login; a warning that turns critical is a new finding
-   and is sent again. There is no phone push channel for agents today (no ntfy,
-   Pushover or similar in agent-stuff or the ops repos), so it goes to:
+   and is sent again. It goes to:
    - `watchdog/notifications.log` (always);
-   - `herdr notification show` on the Studio (when `NOTIFY_HERDR=1`; best
-     effort, shown in herdr);
    - a note on the work-app item `NOTIFY_WORK_ITEM` (`coord-watchdog`), which
      the owner sees in the work app (`work` loads its token from `~/.config/work/env`). A
      note above 1500 characters loses its middle, not the diagnosis and path at its end
@@ -142,6 +140,32 @@ resolved and its state dropped (a recurrence is a new episode).
      `outbox` of `state.json`: it is sent in the next cycle that can read the work app, marked
      "verspätet" with its original time, and after another failure once an hour. As for the
      daily duties, delivery is at least once.
+   - Telegram, only for a registered coordination that stays silent (`coord-stale`, once nudging
+     cannot help or did not), the Stamm once it has been silent for `COORD_STALE_MIN`, and a broken login (`auth-broken`), once per finding. `TELEGRAM_CMD`
+     gets the text on standard input; everything new in one cycle is one message. It holds the topic
+     or login name, the host and fixed words, nothing from a model or a log. A failed send is tried again after
+     an hour while the finding is open. Each try is a `telegram rc=…` line in `watchdog.log`.
+
+## Nudging a silent coordination
+
+In work-app mode, while `coord:<topic>` is open and the register names a Happy session of this user on this
+host as the lead, the watchdog sends it `coordinator-start <topic>` (`wake_happy` of
+[`tools/after-reboot`](../after-reboot/README.md), over Happy's local socket): at once, then every
+`COORD_NUDGE_MIN`; from the third attempt on the gap doubles, up to 4 hours. It stops with the next
+sign of life. Every attempt has its own message ID (one whose answer was lost is repeated under the
+same), and is a `nudge coord:<topic> attempt N` line in `watchdog.log`; a busy or unreachable session is
+looked at again every cycle and logged once.
+
+Only an idle session with an empty composer gets a message. The owner is told (note and Telegram):
+
+- at once when no nudge can help: an open question, a draft in the composer, an archived or unknown
+  session, another client than Happy, another host or user;
+- after two intervals (one hour) when two nudges brought no sign of life, or when the session stayed
+  busy or the daemon unreachable that long. Nudging goes on.
+
+An unregistered topic is noted in the work app but never nudged or sent to Telegram: its session may
+have ended for good. While the register cannot be read, nobody is nudged. Leads on another host than
+the primary watchdog's are not nudged.
 
 ## Work-app mode (from the coordination cutover)
 
@@ -172,8 +196,8 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   old. A coordination without a lead (the Stamm covers it), an archived one and the Stamm's register key
   (`STAMM_TOPIC`, `stamm`, judged by the `coordinator` heartbeat) are left out; `agenten` is an ordinary
   topic. `coord-stale` is an owner
-  step like `host-rebooted`: one notification "Koordination ohne Lebenszeichen" per finding at
-  once, no diagnosis run (no diagnosis can restart a Claude Desktop or Happy session; the Stamm
+  step like `host-rebooted`: one notification "Koordination ohne Lebenszeichen" per finding, for a
+  local Happy session only after nudging failed, no diagnosis run (the Stamm
   offers the takeover, the owner confirms it). A register that cannot be read (a transient failure, or
   an older `work` checkout without `coord`) keeps the last readable cycle's members (`coord_known` in
   the state, archived ones included) and their open `coord-stale` findings, and judges only the
@@ -201,7 +225,7 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   `watchdog-<host>` heartbeat is at most `PRIMARY_STALE_MIN` old; when that heartbeat is older or
   missing it reports `primary-stale` plus its own findings, and when the work app cannot be read,
   `workapp-unreachable` plus its own findings. Its own stopped heavy-slot waiters
-  (`waiter-stopped`) each host reports in every case: only it can see them;
+  (`waiter-stopped`), logins and Happy daemon each host reports in every case: only it can see them;
 - state in `~/.local/state/coord-watchdog/` (not in the frozen directory); the diagnosis run reads
   `diag-brief-workapp.md` (read-only diagnosis through `work run show` and `agent-run status`) and
   may not restart anything; `restart-feeder` refuses.
@@ -217,7 +241,7 @@ so the check process ends at once and a slow audit never makes launchd skip an i
 that finds `daily.lock` held does nothing). A duty that fails (an unreadable or malformed work-app
 answer, an incomplete audit) keeps its previous state (cursor, known findings), is logged and is
 due again an hour later; the other duty still runs. Both report only what is new, through stage
-(c) without the herdr popup (a digest is no interruption): `notifications.log` and notes on
+(c): `notifications.log` and notes on
 `NOTIFY_WORK_ITEM`, split into several notes when long. A finished duty commits its result and
 queues its notes in an outbox; `daily.json` is saved before anything is sent. Each note goes to
 two destinations, tried independently and marked done when they worked: `notifications.log` and
@@ -268,6 +292,8 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `HOST` | short hostname | name in the `watchdog-<host>` heartbeat and the primary rule |
 | `COORD_STALE_MIN` | 120 | minutes after which a `coord-<topic>` sign of life is `coord-stale` (the work app's own limit is 2 h); 0 disables the check |
 | `COORD_FORGET_DAYS` | 7 | an unregistered topic's heartbeat older than this is no longer reported |
+| `COORD_NUDGE_MIN` | 30 | minutes between the first nudges of a silent Happy coordination, and half the time until the owner is told; 0: no nudges, told at once |
+| `HAPPY_DOWN_MIN` | 10 | minutes without an answer from this host's Happy daemon before `happy-down`; 0 disables the check |
 | `STAMM_TOPIC` | `stamm` | the Stamm's register key (no subject topic, owner 2026-12-17), left to the `coordinator` heartbeat check |
 | `AUTH_CHECK_MIN` | 60 | minutes between two `agent-auth check` readings; 0 disables the check |
 | `AGENT_AUTH_BIN` | `../agent-auth/bin/agent-auth` | run with `PYTHON_BIN` |
@@ -298,7 +324,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `DIAG_MODEL` | `claude-opus-5-5` | model of the diagnosis run |
 | `MESSAGE_CMD` | empty | stage (a) command; empty skips it |
 | `FEEDER_ENV` | `BACKLOG_MAX=20 BACKLOG_HOURS=48` | environment for `restart-feeder` |
-| `NOTIFY_HERDR` | 1 | `herdr notification show` in stage (c) |
+| `TELEGRAM_CMD` | `CW_TELEGRAM_CMD` of the private site file `~/.config/agent-stuff/site.env` | command that sends its standard input as one Telegram message (exit 0: Telegram took it), split like a shell line and run without a shell; empty: no Telegram. In the site file it must neither start nor end with a quote (the file's reader strips them) |
 | `NOTIFY_WORK_ITEM` | `coord-watchdog` | work-app item for the stage (c) note; empty disables |
 | `ATLAS_SSH` | `ssh -o BatchMode=yes -o ConnectTimeout=10 atlas` | command that reaches atlas for `atlas-run.sh` workers (`bash -s` is appended) |
 | `ATLAS_COORD_DIR` | `COORD_DIR` | coordination directory on atlas (`atlas-run.sh` uses the same path on both hosts) |
@@ -313,14 +339,14 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `LOCK_AUDIT_BIN`, `LOCK_AUDIT_ALLOWLIST` | `../lock-audit/bin/lock-audit`, `../lock-audit/allowlist.toml` | run with `PYTHON_BIN` |
 | `LOCK_AUDIT_TIMEOUT_SEC` | 600 | limit of one lock-audit run |
 | `DAILY_DETACH` | 1 | run the daily duties in a detached child; 0 inline after the check (tests) |
-| `CLAUDE_BIN`, `WORK_BIN`, `HERDR_BIN`, `PYTHON_BIN` | `claude`, `work`, `herdr`, this Python | commands |
+| `CLAUDE_BIN`, `WORK_BIN`, `PYTHON_BIN` | `claude`, `work`, this Python | commands |
 | `PS_OUT`, `LOADAVG`, `SWAPUSAGE`, `NOW` | empty | test hooks: `ps -axwwS -o pid=,ppid=,time=,command=` output file, load value, `vm.swapusage` text, epoch |
 
 ## State files (`STATE_DIR`)
 
 | File | Content |
 |------|---------|
-| `state.json` | `since` (first cycle), open findings with their stage, worker progress snapshots, load-high and swap-high start, last failed work-app read, last diagnosis run, `outbox` (stage (c) notes the work app has not taken yet) |
+| `state.json` | `since` (first cycle), open findings with their stage (nudges and Telegram included), since when Happy is down, worker progress snapshots, load-high and swap-high start, last failed work-app read, last diagnosis run, `outbox` (stage (c) notes the work app has not taken yet) |
 | `daily.json` | the daily duties: `harness_problems` (cursor, first run, last run, retry time), `lock_audit` (known findings, last run, error reported), `outbox` (notes not yet taken by both destinations, each with its flags and retry time) |
 | `daily.lock` | `flock` against overlapping daily duties |
 | `daily.log` | output of the detached daily child |
@@ -360,6 +386,6 @@ cd tools/coord-watchdog && python3.14 -m unittest discover -s tests -t .
 ```
 
 Hermetic: a throwaway coordination directory, a `ps` snapshot file, and stub
-`work`, `herdr`, `claude`, `ssh` and `feeder.sh` scripts (the atlas probe
+`work`, `claude`, `ssh` and `feeder.sh` scripts (the atlas probe
 script itself also runs once under local `bash`); the diagnosis-run tests
 run the real supervisor against the stub and its timeout kill.

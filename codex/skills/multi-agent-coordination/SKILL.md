@@ -89,7 +89,7 @@ instead of this section.
   `tools/coord-watchdog` (studio and atlas, flag `watchdog_primary`) reports a
   heartbeat older than 45 minutes, unacknowledged, hung or unknown runs, stale
   usage and sustained load: one bounded diagnosis run, then a notification
-  (herdr, work item `coord-watchdog`). The periodic prompt with the exact
+  (work item `coord-watchdog`; Telegram for a silent coordination or a broken login). The periodic prompt with the exact
   commands is in `coordinator-start`.
 
 ## Coordinations by topic

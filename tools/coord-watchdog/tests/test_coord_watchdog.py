@@ -1,3 +1,4 @@
+import getpass
 import io
 import json
 import os
@@ -15,6 +16,10 @@ os.environ["COORD_SOURCE_FILE"] = os.devnull  # the host's real cutover switch n
 # The real agent-auth would read this host's logins (and start `claude auth status`): off unless a
 # test sets it (AgentAuthTest).
 os.environ["CW_AUTH_CHECK_MIN"] = "0"
+# Never this user's Happy daemon or the private site file (which names the Telegram command).
+os.environ["HAPPY_HOME_DIR"] = "/nonexistent/happy"
+os.environ["AGENT_STUFF_SITE_ENV"] = "/nonexistent/site.env"
+os.environ.pop("CW_TELEGRAM_CMD", None)
 sys.path.insert(0, str(TOOL))
 
 import coord_watchdog as cw  # noqa: E402
@@ -30,7 +35,7 @@ def write_exe(path: Path, body: str) -> Path:
 
 
 class Fixture(unittest.TestCase):
-    """A throwaway coordination dir with stubbed ps, work, herdr and claude."""
+    """A throwaway coordination dir with stubbed ps, work and claude."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="cw-test-"))
@@ -48,7 +53,6 @@ class Fixture(unittest.TestCase):
                   f'echo "work $*" >> {self.calls}\n'
                   f'rc=$(cat {self.work_rc}); [ "$1 $2" = "usage status" ] || rc=0\n'
                   f'[ "$rc" = 2 ] && printf "fresh  a\\nSTALE  claude weekly\\n"\nexit $rc\n')
-        write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
         self.claude_sleep = self.tmp / "claude.sleep"
         self.claude_sleep.write_text("0")
         write_exe(self.bin / "claude",
@@ -67,7 +71,6 @@ class Fixture(unittest.TestCase):
             "CW_LOAD_THRESHOLD": "40",
             "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
             "CW_WORK_BIN": str(self.bin / "work"),
-            "CW_HERDR_BIN": str(self.bin / "herdr"),
             "CW_CLAUDE_BIN": str(self.bin / "claude"),
             "CW_NOW": str(T0),
             # The daily duties have their own tests (DailyTest); here they would reach the network.
@@ -575,7 +578,6 @@ class EscalationTest(Fixture):
         self.assertIn("feeder-dead", notes[0])
         self.assertIn("Feeder lief nicht", notes[0])
         calls = self.calls_text()
-        self.assertIn("herdr notification show", calls)
         self.assertIn("work note coord-watchdog", calls)
         # No repeats while the finding stays open.
         for m in (26, 31, 90):
@@ -914,6 +916,26 @@ class UnitTest(unittest.TestCase):
 
 
 
+class FakeHappy:
+    """Happy's local API with one idle session; ``sends`` are the messages it got."""
+
+    def __init__(self, agent=None, draft=None, send_status=202):
+        self.agent, self.draft, self.send_status = agent or {}, draft, send_status
+        self.sends, self.paths = [], []
+
+    def request(self, _host, path, timeout, body=None):
+        self.paths.append(path)
+        if path.endswith("/mode"):
+            return 200, {"mode": {"modelId": "example"}}
+        if path.endswith("/draft"):
+            return 200, {"draft": {"value": self.draft}}
+        if path.endswith("/send"):
+            self.sends.append(body)
+            return self.send_status, {}
+        return 200, {"agent": {"id": path.rsplit("/", 1)[-1], "canSendMessages": True, "status": "idle",
+                               "pendingQuestionId": None, "wait": None, "archivedAt": None, **self.agent}}
+
+
 class WorkAppMode(unittest.TestCase):
     """SOURCE=workapp: runs, heartbeats and flags come from a stub `work` (JSON per subcommand)."""
 
@@ -941,7 +963,6 @@ class WorkAppMode(unittest.TestCase):
                   f' cat {self.data}/coord.json ;; esac ;;\n'
                   '  "usage status") exit 0 ;;\n'
                   'esac\nexit 0\n')
-        write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
         write_exe(self.bin / "heavy-slot",
                   'print(\'{"load1": 3.5, "cores": 16, "slots": 3, "held": 2, "waiting": 1, "max_load": 16}\')\n')
         self.flags([])
@@ -954,7 +975,7 @@ class WorkAppMode(unittest.TestCase):
             "CW_SOURCE": "workapp", "CW_HOST": "studio", "CW_STATE_DIR": str(self.tmp / "state"),
             "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOADAVG": "1.0", "CW_LOAD_THRESHOLD": "40",
             "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
-            "CW_WORK_BIN": str(self.bin / "work"), "CW_HERDR_BIN": str(self.bin / "herdr"),
+            "CW_WORK_BIN": str(self.bin / "work"),
             "CW_DIAG_ENABLED": "0", "CW_NOW": str(T0),
             "CW_HEAVY_SLOT_BIN": str(self.bin / "heavy-slot"),  # run with PYTHON_BIN
             "CW_PROBLEMS_INTERVAL_MIN": "0", "CW_LOCK_AUDIT_INTERVAL_MIN": "0",
@@ -1067,8 +1088,7 @@ class WorkAppMode(unittest.TestCase):
         rc, out = self.run_check(extra=boot)
         self.assertEqual((rc, self.keys(out)), (1, ["rebooted"]))
         calls = self.calls.read_text()
-        # an owner step: told at once (herdr and the work-app note), no diagnosis run
-        self.assertIn("herdr notification show Koordinations-Watchdog: Rechner neu gestartet", calls)
+        # an owner step: told at once (work-app note), no diagnosis run
         self.assertIn("work note coord-watchdog Koordinations-Watchdog: Rechner neu gestartet: rebooted: studio"
                       " neu gestartet", calls)
         self.assertIn("coordinator-start", calls)
@@ -1110,6 +1130,176 @@ class WorkAppMode(unittest.TestCase):
         self.coords([self.coord("podcast", seen_min=1)])
         rc, out = self.run_check(now=T0 + 6 * MIN)
         self.assertEqual((rc, self.keys(out)), (0, []))
+
+    def telegram(self, rc=0):
+        """A stub Telegram command that logs its standard input."""
+        write_exe(self.bin / "telegram", f'cat >> {self.data}/telegram; echo >> {self.data}/telegram; exit {rc}\n')
+        self.env["CW_TELEGRAM_CMD"] = str(self.bin / "telegram")
+
+    def sent(self):
+        path = self.data / "telegram"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def happy(self, topic="auto", minutes=130, **lead):
+        coord = self.coord(topic, seen_min=minutes, client="happy")
+        coord["lead"].update({"session": "agent123", "user": getpass.getuser(), **lead})
+        return coord
+
+    def nudges(self, api, *at_min):
+        """Checks at these minutes with a faked Happy API; the message IDs sent so far."""
+        with mock.patch.object(cw.after_reboot.Host, "happy_request", autospec=True, side_effect=api.request):
+            for m in at_min:
+                self.assertIn(self.run_check(now=T0 + m * MIN)[0], (0, 1))
+        return [body["id"] for body in api.sends]
+
+    def test_silent_happy_coordination_is_nudged_until_it_shows_a_sign_of_life(self):
+        self.telegram()
+        self.beats({"coordinator": -300, "watchdog-studio": 1})  # the Stamm stays alive
+        self.coords([self.happy()])
+        api = FakeHappy()
+        ids = self.nudges(api, 0, 5, 25)
+        self.assertEqual(1, len(ids))
+        self.assertEqual("coordinator-start auto", api.sends[0]["text"])
+        self.assertEqual("queue", api.sends[0]["delivery"])
+        self.assertNotIn("ohne Lebenszeichen", self.calls.read_text())  # the owner is not needed yet
+        self.assertEqual(2, len(self.nudges(api, 30, 55)))
+        self.assertEqual([], self.sent())
+        ids = self.nudges(api, 60, 65, 85)  # two intervals without success: told, and nudging goes on
+        self.assertEqual((3, 3), (len(ids), len(set(ids))))  # a new message ID per attempt
+        self.assertEqual(["Koordination still: auto (2 Anstöße ohne neues Lebenszeichen). Dort laufen keine Prüfungen."],
+                         self.sent())
+        self.assertEqual(1, self.calls.read_text().count("ohne Lebenszeichen: coord:auto"))
+        # then the gap doubles
+        self.assertEqual(3, len(self.nudges(api, 115)))
+        self.assertEqual(4, len(self.nudges(api, 120, 235)))
+        self.assertEqual(5, len(self.nudges(api, 240)))
+        log = (self.tmp / "state" / "watchdog.log").read_text()
+        self.assertEqual(5, log.count("nudge coord:auto attempt"))
+        self.coords([self.happy(minutes=-240)])  # a sign of life ends it; a later silence is a new incident
+        self.assertEqual(5, len(self.nudges(api, 245)))
+        self.assertEqual(1, len(self.sent()))
+
+    def test_no_nudge_into_a_running_turn_an_open_question_or_a_draft(self):
+        self.telegram()
+        self.coords([self.happy()])
+        busy = FakeHappy(agent={"status": "running_tools"})
+        self.assertEqual([], self.nudges(busy, 0, 5, 55))
+        self.assertEqual([], self.sent())  # a long turn may still end by itself
+        self.assertEqual([], self.nudges(busy, 60, 65))
+        self.assertEqual(1, len(self.sent()))
+        self.assertIn("Sitzung ist beschäftigt", self.sent()[0])
+        (self.tmp / "state" / "state.json").unlink(missing_ok=True)
+        (self.data / "telegram").unlink(missing_ok=True)
+        self.nudges(busy, 0)
+        self.assertEqual(1, len(self.nudges(FakeHappy(), 60, 85)))  # idle late: the first nudge gets its time
+        self.assertEqual([], self.sent())
+        for api, reason in ((FakeHappy(agent={"pendingQuestionId": "q1", "status": "running_tools"}), "offene Frage"),
+                            (FakeHappy(agent={"archivedAt": 1}), "archiviert"),
+                            (FakeHappy(draft={"text": "half typed"}), "Entwurf")):
+            with self.subTest(reason):
+                (self.tmp / "state" / "state.json").unlink(missing_ok=True)
+                (self.data / "telegram").unlink(missing_ok=True)
+                self.assertEqual([], self.nudges(api, 0, 5))
+                self.assertEqual(1, len(self.sent()))  # at once: no nudge helps here
+                self.assertIn(reason, self.sent()[0])
+
+    def test_a_nudge_whose_answer_was_lost_is_repeated_under_its_own_id(self):
+        self.coords([self.happy()])
+        api = FakeHappy(send_status=0)
+        ids = self.nudges(api, 0, 5)
+        self.assertEqual((2, 1), (len(ids), len(set(ids))))
+        self.assertEqual(2, (self.tmp / "state" / "watchdog.log").read_text().count("nudge coord:auto attempt 1: wait"))
+        self.nudges(FakeHappy(send_status=400), 10, 15)  # rejected: every try is logged too
+        self.assertEqual(2, (self.tmp / "state" / "watchdog.log").read_text().count("attempt 1: manual"))
+
+    def test_only_a_session_of_this_user_on_this_host_is_nudged(self):
+        self.telegram()
+        self.coords([self.happy("a", host="atlas"), self.happy("b", user="someone-else"), self.coord("c", seen_min=130),
+                     {**self.happy("d"), "archived_at": self.iso(T0)}])
+        self.beats({"coordinator": 1, "watchdog-studio": 1, "coord-e": 180})
+        api = FakeHappy()
+        self.assertEqual([], self.nudges(api, 0))
+        self.assertEqual([], api.paths)
+        # one message for the cycle, without the unregistered topic (its session may have ended for good)
+        self.assertEqual(["a", "b", "c"], [line.split(": ")[1].split(" ")[0] for line in self.sent()])
+        self.assertIn("ohne Lebenszeichen: coord:e", self.calls.read_text())
+
+    def test_unreadable_register_nudges_nobody(self):
+        self.coords([self.happy()])
+        api = FakeHappy()
+        self.assertEqual(1, len(self.nudges(api, 0)))
+        (self.data / "coord-down").write_text("")
+        self.assertEqual(1, len(self.nudges(api, 30, 60)))
+        self.assertNotIn("ohne Lebenszeichen", self.calls.read_text())
+
+    def test_failed_telegram_is_retried_after_an_hour(self):
+        self.telegram(rc=1)
+        self.beats({"coordinator": -300, "watchdog-studio": 1})  # the Stamm stays alive
+        self.coords([self.coord("podcast", seen_min=130)])
+        for m in (0, 5, 60):
+            self.run_check(now=T0 + m * MIN)
+        self.assertEqual(2, len(self.sent()))
+        self.telegram()
+        for m in (65, 120, 180, 240):
+            self.run_check(now=T0 + m * MIN)
+        self.assertEqual(3, len(self.sent()))
+
+    def test_a_long_topic_is_named_and_a_bad_command_does_not_stop_the_check(self):
+        topic = "a" * 64
+        self.telegram()
+        self.coords([self.coord(topic, seen_min=130)])
+        good, self.env["CW_TELEGRAM_CMD"] = self.env["CW_TELEGRAM_CMD"], 'send" --to x'
+        self.run_check()
+        self.assertIn("telegram rc=-1", (self.tmp / "state" / "watchdog.log").read_text())
+        self.assertIn("telegram_retry", (self.tmp / "state" / "state.json").read_text())
+        self.env["CW_TELEGRAM_CMD"] = good
+        self.run_check(now=T0 + 60 * MIN)
+        self.assertIn(topic, self.sent()[0])
+
+    def test_only_a_broken_login_goes_to_telegram(self):
+        self.telegram()
+        rows = [{"name": "codex", "status": "crit", "detail": "expired: secret-detail"},
+                {"name": "claude-main", "status": "warn", "detail": "expires"}]
+        write_exe(self.bin / "auth", f"print({json.dumps(json.dumps({'rows': rows}))})\nraise SystemExit(2)\n")
+        self.beats({"coordinator": 120, "watchdog-studio": 1})  # another finding: stays in the work app
+        extra = {"CW_AUTH_CHECK_MIN": "60", "CW_AGENT_AUTH_BIN": str(self.bin / "auth")}
+        for m in (0, 5, 65):
+            self.run_check(now=T0 + m * MIN, extra=extra)
+        self.assertEqual(["Anmeldung kaputt: codex auf studio. Arbeit über diese Anmeldung steht still."], self.sent())
+
+    def test_silent_stamm_goes_to_telegram_after_two_hours(self):
+        self.telegram()
+        self.beats({"coordinator": 46, "watchdog-studio": 1})  # `heartbeat` opens after 45 minutes
+        for m, sent in ((0, 0), (70, 0), (75, 1), (80, 1)):
+            self.run_check(now=T0 + m * MIN)
+            self.assertEqual(sent, len(self.sent()), m)
+        self.assertEqual("Koordination still: stamm. Dort laufen keine Prüfungen.", self.sent()[0])
+
+    def test_telegram_command_comes_from_the_site_file(self):
+        with mock.patch.object(cw.after_reboot, "_SITE", {"CW_TELEGRAM_CMD": "send it"}):
+            self.assertEqual("send it", cw.Config.load(None, env={}).s("TELEGRAM_CMD"))
+            self.assertEqual("x", cw.Config.load(None, env={"CW_TELEGRAM_CMD": "x"}).s("TELEGRAM_CMD"))
+
+    def test_happy_daemon_without_an_answer_is_a_finding_with_its_duration(self):
+        (self.tmp / "happy" / "agent").mkdir(parents=True)
+        extra = {"HAPPY_HOME_DIR": str(self.tmp / "happy")}
+        with mock.patch.object(cw.after_reboot.Host, "happy_request", return_value=(0, {})) as api:
+            self.assertEqual([], self.keys(self.run_check(extra=extra)[1]))
+            self.assertEqual([], self.keys(self.run_check(now=T0 + 5 * MIN, extra=extra)[1]))
+            _, out = self.run_check(now=T0 + 35 * MIN, extra=extra)
+            self.assertEqual(["happy"], self.keys(out))
+            self.assertIn("(35 min)", out)
+            self.assertIn("Happy-Dienst steht", self.calls.read_text())
+            api.return_value = (200, {"ready": True})
+            self.assertEqual([], self.keys(self.run_check(now=T0 + 40 * MIN, extra=extra)[1]))
+            self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 45 * MIN)
+            api.return_value = (503, {})
+            self.assertEqual([], self.keys(self.run_check(now=T0 + 45 * MIN, extra=extra)[1]))  # counts anew
+            # the secondary reports its own daemon too
+            self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 60 * MIN)
+            _, out = self.run_check(now=T0 + 60 * MIN, extra={**extra, "CW_HOST": "atlas"})
+            self.assertEqual(["happy"], self.keys(out))
+            self.assertEqual({"/v0/health"}, {c.args[0] for c in api.call_args_list})  # asks, starts nothing
 
     def test_unregistered_and_archived_topic_heartbeats(self):
         self.coords([self.coord("weihnachten-2026", seen_min=600, archived=True)], archived=True)
@@ -1457,7 +1647,6 @@ class DailyTest(unittest.TestCase):
                   f'  "note coord-watchdog") [ -e {self.data}/note-down ] && exit 1;'
                   f' case "$3" in *"(2/"*) [ -e {self.data}/note2-down ] && exit 1 ;; esac ;;\n'
                   'esac\nexit 0\n')
-        write_exe(self.bin / "herdr", f'echo "herdr $*" >> {self.calls}\n')
         self.audit_out = self.tmp / "audit.json"
         self.audit_rc = self.tmp / "audit.rc"
         self.audit_rc.write_text("0")
@@ -1475,7 +1664,7 @@ class DailyTest(unittest.TestCase):
             "CW_SOURCE": "workapp", "CW_HOST": "studio", "CW_STATE_DIR": str(self.tmp / "state"),
             "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOADAVG": "1.0", "CW_LOAD_THRESHOLD": "40",
             "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
-            "CW_WORK_BIN": str(self.bin / "work"), "CW_HERDR_BIN": str(self.bin / "herdr"),
+            "CW_WORK_BIN": str(self.bin / "work"),
             "CW_DIAG_ENABLED": "0", "CW_HEAVY_SLOT_BIN": str(self.tmp / "none"),
             "CW_LOCK_AUDIT_BIN": str(self.bin / "lock-audit"),
             "CW_LOCK_AUDIT_PATHS": f"{self.tmp}/repo-a {self.tmp}/missing",
@@ -1597,7 +1786,7 @@ class DailyTest(unittest.TestCase):
         text = self.calls.read_text() if self.calls.exists() else ""
         entries = []
         for line in text.splitlines():
-            if line.startswith(("work ", "herdr ")):
+            if line.startswith("work "):
                 entries.append(line)
             elif entries:
                 entries[-1] += "\n" + line
@@ -1624,7 +1813,6 @@ class DailyTest(unittest.TestCase):
         self.assertIn(f"2x {stall} (runs: r1, r3)", body)
         self.assertIn("1x heavy-slot queue hung for 2 h (runs: r2)", body)
         self.assertNotIn("not a problem", body)
-        self.assertNotIn("herdr", body)  # a digest is no interruption
         # the next day, no new report: nothing is reported, and no report is read again
         self.calls.unlink()
         self.run_check(now=T0 + 86400, extra={"CW_LOCK_AUDIT_INTERVAL_MIN": "0"})

@@ -6,7 +6,9 @@ coordination directory against thresholds and escalates each finding once:
 configured (none exists today, so this stage is skipped), (b) after the
 finding persisted for ESCALATE_MIN one bounded headless Claude diagnosis run,
 (c) a notification to the owner when that run has finished (or could not
-start). No LLM in the normal path; never reads session transcripts.
+start). A silent Happy coordination on this host is nudged first, and a silent
+coordination or a broken login also goes to Telegram. No LLM in the normal
+path; never reads session transcripts.
 
 Python 3 stdlib only. See README.md for the checks, settings and state files.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import getpass
 import json
 import math
 import os
@@ -31,6 +34,10 @@ from pathlib import Path
 
 HOME = Path.home()
 TOOL_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOL_DIR.parent / "after-reboot"))
+
+import after_reboot  # noqa: E402  (Happy's local API, wake_happy, the private site file)
+
 BRIEF_TEMPLATE = TOOL_DIR / "diag-brief.md"
 BRIEF_TEMPLATE_WORKAPP = TOOL_DIR / "diag-brief-workapp.md"
 
@@ -55,6 +62,12 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     # topic's heartbeat is forgotten COORD_FORGET_DAYS after its last beat (a session that ended for good).
     "COORD_STALE_MIN": ("120", "float"),
     "COORD_FORGET_DAYS": ("7", "float"),
+    # A stale coordination led by this user's Happy on this host gets `coordinator-start <topic>` every so many
+    # minutes (from the third attempt on the gap doubles, at most NUDGE_MAX_GAP_MIN) until it shows a sign of
+    # life; the owner hears of it after two intervals, or at once when no nudge is possible. 0: no nudges.
+    "COORD_NUDGE_MIN": ("30", "float"),
+    # Minutes this host's Happy daemon may stay without an answer before `happy-down`; 0 disables the check.
+    "HAPPY_DOWN_MIN": ("10", "float"),
     # The Stamm's register key (no subject topic, owner 2026-12-17): its life is the `coordinator` heartbeat
     # (`heartbeat` finding), not reported twice.
     "STAMM_TOPIC": ("stamm", "str"),
@@ -82,11 +95,12 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "DIAG_MODEL": ("claude-opus-5-5", "str"),
     "MESSAGE_CMD": ("", "str"),
     "FEEDER_ENV": ("BACKLOG_MAX=20 BACKLOG_HOURS=48", "str"),
-    "NOTIFY_HERDR": ("1", "bool"),
+    # Sends its standard input as one Telegram message (exit 0: Telegram took it). Empty: the private site
+    # file's CW_TELEGRAM_CMD; without one nothing is sent. Only for a silent coordination and a broken login.
+    "TELEGRAM_CMD": ("", "str"),
     "NOTIFY_WORK_ITEM": ("coord-watchdog", "str"),
     "CLAUDE_BIN": ("claude", "str"),
     "WORK_BIN": ("work", "str"),
-    "HERDR_BIN": ("herdr", "str"),
     "PYTHON_BIN": (sys.executable, "str"),
     # Workapp heartbeat: this host's load and heavy-slot queue (`heavy-slot --status --json`), read by
     # the work app's host placement (work-ledger docs/runs-api.md, "Host placement").
@@ -195,6 +209,7 @@ class Config:
         if raw["USAGE_MAX_AGE"]:
             parse_duration_minutes(raw["USAGE_MAX_AGE"])
         raw["SOURCE"] = raw["SOURCE"] or coord_source_default()
+        raw["TELEGRAM_CMD"] = raw["TELEGRAM_CMD"] or after_reboot.site_values().get("CW_TELEGRAM_CMD", "")
         if raw["SOURCE"] not in ("file", "workapp"):
             raise ConfigError(f"SOURCE: file or workapp, not {raw['SOURCE']!r}")
         return cfg
@@ -432,6 +447,9 @@ class CheckResult:
     slots: dict = field(default_factory=dict)
     # Work-app mode: the coordinator's last heartbeat (None: none or not read this cycle).
     coord_seen: float | None = None
+    # Lead of each stale coordination as the register names it this cycle ({}: not registered); a finding kept
+    # open because the register could not be read has no entry.
+    leads: dict[str, dict] = field(default_factory=dict)
 
     def add(self, key: str, kind: str, detail: str) -> None:
         self.findings.append(Finding(key, kind, detail))
@@ -865,6 +883,7 @@ def check_coordinations(cfg: Config, now: float, state: dict, beat_rows: list[di
         else:
             continue
         res.add(f"coord:{slug}", "coord-stale", detail)
+        res.leads[f"coord:{slug}"] = lead
         stale += 1
     for row in beat_rows:
         agent = str(row.get("agent") or "")
@@ -876,6 +895,7 @@ def check_coordinations(cfg: Config, now: float, state: dict, beat_rows: list[di
             place = " ".join(str(row.get("note") or "").split())[:80] or "ohne Ort"
             res.add(f"coord:{topic}", "coord-stale",
                     f"Koordination {topic} (nicht registriert, {place}): letztes Lebenszeichen vor {minutes(now - seen)}")
+            res.leads[f"coord:{topic}"] = {}
             stale += 1
     res.info.append(f"coordinations registered {len(coords) if coords is not None else '?'}, stale {stale}")
 
@@ -910,6 +930,22 @@ def check_reboot(cfg: Config, state: dict, res: CheckResult) -> None:
                 f"{cfg.host} neu gestartet ({stamp}), Koordinator-Heartbeat zuletzt "
                 f"{time.strftime('%H:%M', time.localtime(res.coord_seen))}: Koordinator-Sitzung mit "
                 "dem Skill coordinator-start neu anstoßen")
+
+
+def check_happy(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
+    """``happy-down``: this user's Happy daemon on this host has not answered (or not been ready) for
+    HAPPY_DOWN_MIN. The Stamm restarts it (coordinator-start); this tool never does."""
+    if cfg.f("HAPPY_DOWN_MIN") <= 0 or not after_reboot.happy_dir().is_dir():
+        state.pop("happy_down_since", None)
+        return
+    status, _ = after_reboot.Host().happy_request("/v0/health", 10)
+    if status not in (0, 503):
+        state.pop("happy_down_since", None)
+        return
+    since = state.setdefault("happy_down_since", now)
+    if now - since >= cfg.f("HAPPY_DOWN_MIN") * 60:
+        res.add("happy", "happy-down", f"Happy-Dienst auf {cfg.host} antwortet nicht seit"
+                f" {time.strftime('%d.%m. %H:%M', time.localtime(since))} ({minutes(now - since)})")
 
 
 def heavy_slot_status(cfg: Config) -> dict:
@@ -959,9 +995,10 @@ def check_stopped_waiters(cfg: Config, now: float, state: dict, res: CheckResult
 
 
 AUTH_KINDS = {"warn": "auth-expiring", "crit": "auth-broken"}
-AUTH_NAME = re.compile(r"[a-z0-9][a-z0-9@._-]{0,39}")
+AUTH_NAME = re.compile(r"[a-z0-9][a-z0-9@._-]{0,63}")  # a login or a topic slug (up to 64)
 # Findings only the owner can resolve: no diagnosis run, the notification goes out at once.
-OWNER_STEP_KINDS = {"auth-expiring", "auth-broken", "auth-check-failed", "host-rebooted", "coord-stale"}
+OWNER_STEP_KINDS = {"auth-expiring", "auth-broken", "auth-check-failed", "host-rebooted", "coord-stale",
+                    "happy-down"}
 # Title and reason of an owner step's notification (default: a login to check).
 OWNER_STEP_NOTES = {
     "host-rebooted": ("Koordinations-Watchdog: Rechner neu gestartet",
@@ -969,6 +1006,8 @@ OWNER_STEP_NOTES = {
     "coord-stale": ("Koordinations-Watchdog: Koordination ohne Lebenszeichen",
                     "Eigentümerschritt: die führende Sitzung öffnen und `coordinator-start <thema>` sagen, oder sie im"
                     " anderen Client starten und die Übernahme auf der Koordinationsseite bestätigen; kein Diagnoselauf"),
+    "happy-down": ("Koordinations-Watchdog: Happy-Dienst steht",
+                   "der Watchdog startet ihn nicht selbst (Skill coordinator-start), kein Diagnoselauf"),
 }
 
 
@@ -1057,6 +1096,7 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
         check_stopped_waiters(cfg, now, state, res)
         # Host-local too: only this host's watchdog can read its logins.
         check_agent_auth(cfg, now, state, res)
+        check_happy(cfg, now, state, res)
         # And its boot time.
         check_reboot(cfg, state, res)
         return res
@@ -1086,9 +1126,9 @@ def log_line(cfg: Config, name: str, text: str, now: float) -> None:
         fh.write(f"{stamp} {text}\n")
 
 
-def run_quiet(cmd: list[str], timeout: float) -> tuple[int, str]:
+def run_quiet(cmd: list[str], timeout: float, stdin: str = "") -> tuple[int, str]:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=timeout)
         return r.returncode, " ".join((r.stdout + " " + r.stderr).split())[:200]
     except (OSError, subprocess.TimeoutExpired) as exc:
         return -1, str(exc)[:200]
@@ -1105,14 +1145,8 @@ def send_message(cfg: Config, findings: list[Finding], now: float) -> bool:
 
 
 def notify(cfg: Config, state: dict, title: str, body: str, now: float) -> None:
-    """Stage (c): file always, herdr best effort, and the work-app note; a note that failed goes into
-    the outbox of the check's state, which ``check_locked`` sends on (``deliver``)."""
+    """Stage (c): file always, and the work-app note; a note that failed goes into the outbox of the check's state, which ``check_locked`` sends on (``deliver``)."""
     log_line(cfg, "notifications.log", f"{title} | {body}", now)
-    if cfg.b("NOTIFY_HERDR"):
-        rc, out = run_quiet([cfg.s("HERDR_BIN"), "notification", "show", title,
-                             "--body", body[:300], "--sound", "request"], 15)
-        if rc != 0:
-            log_line(cfg, "watchdog.log", f"herdr notification failed rc={rc} {out}", now)
     if not work_note(cfg, title, body, now):
         stamp = time.strftime("%d.%m. %H:%M", time.localtime(now))
         state.setdefault("outbox", []).append(
@@ -1134,6 +1168,81 @@ def work_note(cfg: Config, title: str, body: str, now: float) -> bool:
             log_line(cfg, "watchdog.log", f"work note failed rc={rc} {out}", now)
             return False
     return True
+
+
+NUDGE_MAX_GAP_MIN = 240
+
+
+def nudge_coordination(cfg: Config, key: str, entry: dict, lead: dict | None, now: float) -> str | None:
+    """Send ``coordinator-start <topic>`` to a stale coordination's idle Happy session when an attempt is due.
+    Returns why the owner has to hear of it (fixed words, they go to Telegram), None while nudging may still help
+    or the register could not be read."""
+    if lead is None:
+        return None
+    if not lead:
+        return "nicht registriert, kein Anstoß möglich"
+    if lead.get("client") != "happy":
+        return "kein automatischer Anstoß in diesem Client möglich"
+    topic, session, every = key[len("coord:"):], str(lead.get("session") or ""), cfg.f("COORD_NUDGE_MIN") * 60
+    if (after_reboot.short_hostname(str(lead.get("host") or "")) != cfg.host
+            or lead.get("user") != getpass.getuser()):
+        return "Sitzung auf einem anderen Rechner oder unter einem anderen Benutzer, kein Anstoß von hier"
+    if every <= 0 or not after_reboot.wakeable(topic, session):
+        return "kein automatischer Anstoß möglich"
+    sent = entry.get("nudges", 0)
+    gap = min(every * 2 ** min(max(sent - 2, 0), 10), max(every, NUDGE_MAX_GAP_MIN * 60))
+    if not sent or now - entry["nudged_at"] >= gap:
+        host = after_reboot.Host()
+        # A new message ID per attempt; one whose answer was lost is repeated under its own.
+        status, why = after_reboot.wake_happy(host, topic, session, f"watchdog:{entry['first_seen']}:{sent + 1}",
+                                              host.now() + 20)
+        # Every message posted; a state that let none be sent only once.
+        posted = status == "ok" or why.startswith((after_reboot.UNCONFIRMED, after_reboot.REJECTED))
+        if posted or why != entry.get("nudge"):
+            log_line(cfg, "watchdog.log", f"nudge {key} attempt {sent + 1}: {status} ({why})", now)
+        entry["nudge"] = why
+        if status == "ok":
+            entry["nudges"], entry["nudged_at"] = sent + 1, now
+            entry.setdefault("nudged_first", now)
+        elif status != "wait" and why != after_reboot.BUSY:
+            return why  # an open question, a draft, an archived or unknown session: no nudge helps
+    if now - entry.get("nudged_first", entry["first_seen"]) < 2 * every:
+        return None
+    return f"{sent} Anstöße ohne neues Lebenszeichen" if sent else entry["nudge"]
+
+
+def send_telegram(cfg: Config, known: dict, silent: dict[str, str], now: float) -> None:
+    """One Telegram message per silent coordination (``silent``: key -> reason) and broken login, those of one
+    cycle together; a failed send is tried again after an hour while the finding is open. The text holds
+    names and fixed words only."""
+    if not cfg.s("TELEGRAM_CMD"):
+        return
+    lines = {}
+    for key, entry in known.items():
+        if entry.get("telegram") or now < entry.get("telegram_retry", 0):
+            continue
+        name = key.split(":")[1] if ":" in key else ""
+        name = name if AUTH_NAME.fullmatch(name) else "unbekannt"
+        if key in silent:
+            lines[key] = f"Koordination still: {name} ({silent[key]}). Dort laufen keine Prüfungen."
+        elif (entry.get("kind") == "heartbeat-stale"
+              and now - entry["first_seen"] >= (cfg.f("COORD_STALE_MIN") - cfg.f("HEARTBEAT_MIN")) * 60):
+            # The Stamm: `heartbeat` opens early, the owner hears of it after as long as for a topic.
+            lines[key] = f"Koordination still: {cfg.s('STAMM_TOPIC')}. Dort laufen keine Prüfungen."
+        elif entry.get("kind") == "auth-broken":
+            lines[key] = f"Anmeldung kaputt: {name} auf {cfg.host}. Arbeit über diese Anmeldung steht still."
+    if not lines:
+        return
+    try:
+        rc, out = run_quiet(shlex.split(cfg.s("TELEGRAM_CMD")), 90, stdin="\n".join(lines.values()))
+    except ValueError as exc:  # an unbalanced quote
+        rc, out = -1, f"TELEGRAM_CMD: {exc}"
+    log_line(cfg, "watchdog.log", f"telegram rc={rc} {list(lines)} {out}", now)
+    for key in lines:
+        if rc == 0:
+            known[key]["telegram"] = True
+        else:
+            known[key]["telegram_retry"] = now + 3600
 
 
 def render_brief(cfg: Config, findings: list[Finding], run_dir: Path) -> str:
@@ -1276,12 +1385,17 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
                "owner-step": "Eigentümerschritt nötig, kein Diagnoselauf (tools/agent-auth/README.md)",
                "rate-limited": "kein neuer Diagnoselauf (letzter vor weniger als "
                                f"{cfg.f('DIAG_MIN_INTERVAL_MIN'):.0f} min)"}
-    direct = [k for k, e in known.items() if e["diag"] in reasons and not e["notified"]]
+    # A silent coordination reaches the owner only once nudging its session cannot help or did not.
+    silent = {k: nudge_coordination(cfg, k, e, res.leads.get(k), now)
+              for k, e in known.items() if e.get("kind") == "coord-stale"}
+    direct = [k for k, e in known.items() if e["diag"] in reasons and not e["notified"]
+              and (k not in silent or silent[k])]
     # Owner steps one note each: several logins failing together never overflow one work-app note.
     for k in [k for k in direct if known[k]["diag"] == "owner-step"]:
         title, why = OWNER_STEP_NOTES.get(known[k]["kind"], ("Koordinations-Watchdog: Anmeldung prüfen",
                                                              reasons["owner-step"]))
-        notify(cfg, state, title, f"{k}: {known[k]['detail']} | {why}", now)
+        cause = f" | {silent[k]}" if k in silent else ""
+        notify(cfg, state, title, f"{k}: {known[k]['detail']}{cause} | {why}", now)
         known[k]["notified"] = True
     direct = [k for k in direct if not known[k]["notified"]]
     if direct:
@@ -1290,6 +1404,8 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
                "; ".join(f"{k}: {known[k]['detail']}" for k in direct) + f" | {why}", now)
         for k in direct:
             known[k]["notified"] = True
+    # Not for an unregistered topic: its session may have ended for good.
+    send_telegram(cfg, known, {k: why for k, why in silent.items() if why and res.leads.get(k)}, now)
 
 
 # ---------------------------------------------------------------- daily duties
@@ -1773,12 +1889,14 @@ def valid_state(state: object, *, daily_file: bool) -> bool:
     if "findings" not in state and any(k in state for k in ("outbox", "harness_problems", "lock_audit")):
         return False
     if not all(number(state.get(k, 0)) for k in ("since", "workapp_since", "workapp_failed", "load_high_since",
-                                                "swap_high_since", "last_check", "last_diag_start")):
+                                                "swap_high_since", "happy_down_since", "last_check", "last_diag_start")):
         return False
     findings = state.get("findings", {})
     if not isinstance(findings, dict) or not all(
             isinstance(f, dict) and number(f.get("first_seen")) and isinstance(f.get("notified"), bool)
-            and "diag" in f and isinstance(f["diag"], (str, type(None))) for f in findings.values()):
+            and "diag" in f and isinstance(f["diag"], (str, type(None)))
+            and all(number(f.get(k, 0)) for k in ("nudges", "nudged_at", "nudged_first", "telegram_retry"))
+            and (not f.get("nudges") or "nudged_at" in f) for f in findings.values()):
         return False
     workers = state.get("workers", {})
     if not isinstance(workers, dict) or not all(
@@ -1900,7 +2018,7 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
         latest = {"checked_at": now, "info": res.info,
                   "findings": [{"key": f.key, "kind": f.kind, "detail": f.detail,
                                 **{k: v for k, v in state_after["findings"].get(f.key, {}).items()
-                                   if k in ("first_seen", "diag", "notified")}}
+                                   if k in ("first_seen", "diag", "notified", "nudges", "nudged_at", "nudge", "telegram")}}
                                for f in res.findings]}
         (cfg.state_dir / "latest.json").write_text(json.dumps(latest, indent=1))
         log_line(cfg, "watchdog.log",

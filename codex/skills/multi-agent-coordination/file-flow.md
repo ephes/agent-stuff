@@ -130,6 +130,6 @@ finished Katharina report `katharina/<name>.out` (merge clerks' `merge-*.out`
 included) the coordinator runs `touch coordination/acks/<name>`. The watchdog
 (Studio LaunchAgent, every 5 minutes) reports a heartbeat older than 45
 minutes and a report unacknowledged for 30 minutes; notifications go to
-`coordination/watchdog/notifications.log`, herdr and work-app item
+`coordination/watchdog/notifications.log` and work-app item
 `coord-watchdog`. Touch the heartbeat and acks only for checks and reports
 actually done.

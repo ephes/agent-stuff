@@ -85,7 +85,8 @@ heartbeat it checks separately) whose heartbeat is older than its age threshold.
   command in the agent's last model and permission mode. Happy has no conditional send, so the
   status is read last, right before the send: a run the owner starts in that moment gets the
   command queued behind it, never mixed into it. A confirmed send means Happy accepted the
-  message; the heartbeat confirms the coordination resumed. A boot-specific message ID
+  message; the heartbeat confirms the coordination resumed. coord-watchdog uses the same send for a
+  coordination that falls silent later, with its own message IDs. A boot-specific message ID
   deduplicates repeated sends, and `--force` keeps this boot's confirmed sends. An unavailable,
   busy or unexpected session keeps its manual instruction; after a send whose answer was lost it
   says to look in the session first. The register read runs after the agent-run step with its

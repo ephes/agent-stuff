@@ -6,6 +6,17 @@
   for the exclusive place (from `heavy-slot --status --json`; no token with an older heavy-slot).
   An older work app ignores it.
 
+- A silent coordination (`coord-stale`) led by an idle Happy session of this user on this host is sent
+  `coordinator-start <topic>` until it shows a sign of life (`COORD_NUDGE_MIN`, 30 minutes, growing to
+  4 hours; `wake_happy` of after-reboot, which now names an open question or an archived session
+  instead of "busy"; a new message ID per attempt). The owner is told only after an
+  hour without success, or at once when a nudge cannot help (open question, draft, other client or host).
+- New finding `happy-down`: this host's Happy daemon has not answered for `HAPPY_DOWN_MIN` (10), with its
+  duration. The watchdog does not start it.
+- Telegram (`TELEGRAM_CMD`, from the private site file) for a coordination that stays silent (the Stamm after 2 hours) and a broken
+  login, once per finding, names and fixed words only. Without the setting nothing is sent.
+- The herdr popup is gone (`NOTIFY_HERDR`, `HERDR_BIN`): no herdr server runs any more, so every popup failed.
+
 - A failed read of the work app no longer resolves the open findings that come from it
   (`report-unacked`, `run-unknown`, `worker-stuck`, `heartbeat-stale`, `primary-stale`; so far only
   `coord-stale` was kept), and a failed usage read no longer resolves `usage-stale`. One failed cycle used to end them and report them again as new, and

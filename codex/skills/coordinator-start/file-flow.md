@@ -78,7 +78,7 @@ Periodic coordinator check (coordinator-start) v1.1.
   heartbeat, sustained load). A finding that persists 15 minutes gets one
   bounded headless diagnosis run (`coordination/watchdog/diag-*/summary.md`,
   may only restart a dead feeder) and one owner notification
-  (`watchdog/notifications.log`, herdr, a note on work item
+  (`watchdog/notifications.log`, a note on work item
   `coord-watchdog`). State and last cycle: `watchdog/state.json`,
   `watchdog/latest.json`.
 

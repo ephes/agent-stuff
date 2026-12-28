@@ -201,6 +201,11 @@ class HappyConnection(http.client.HTTPConnection):
         self.sock.connect(str(self.path))
 
 
+def happy_dir():
+    """The state directory of this user's Happy daemon (socket, token)."""
+    return HOME / Path(os.environ.get("HAPPY_HOME_DIR", "").strip() or ".happy").expanduser() / "agent"
+
+
 class Host:
     uid = os.getuid()
 
@@ -297,8 +302,7 @@ class Host:
 
     def happy_request(self, path, timeout, body=None):
         """Return (HTTP status, data), or (0, {}) when the daemon isn't reachable."""
-        home = os.environ.get("HAPPY_HOME_DIR", "").strip() or ".happy"
-        daemon = HOME / Path(home).expanduser() / "agent"
+        daemon = happy_dir()
         conn = HappyConnection(daemon / "server.sock", timeout)
         try:
             token = (daemon / "token").read_text().strip()
@@ -525,9 +529,21 @@ def happy_idle(agent, session):
             and agent.get("wait") is None and agent.get("archivedAt") is None)
 
 
-def wake_happy(host, slug, session, boot, deadline):
+BUSY = "Sitzung ist beschäftigt"
+UNCONFIRMED = "Anstoß von Happy noch nicht bestätigt"  # posted, the answer was lost
+REJECTED = "Happy hat den Anstoß abgelehnt"
+
+
+def wakeable(slug, session):
+    """Happy agent IDs are CUID2s (its API refuses anything else); the slug becomes the prompt."""
+    return bool(re.fullmatch(r"[a-z][a-z0-9]{1,95}", session) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug))
+
+
+def wake_happy(host, slug, session, attempt, deadline):
     """Send only to an existing, idle local agent with an empty composer, in its last message mode.
 
+    ``attempt`` makes the message ID: Happy takes one message per attempt, slug and session. It is the
+    boot time here; coord-watchdog, which uses this too, names each of its attempts.
     Happy has no conditional send, so the status is read last, right before the send; a run the
     owner starts in between gets the message queued behind it (``queue`` never interrupts a run)."""
     path = f"/v0/agents/{session}"
@@ -558,17 +574,21 @@ def wake_happy(host, slug, session, boot, deadline):
     if status != 200 or not isinstance(agent, dict) or agent.get("id") != session \
             or agent.get("canSendMessages") is not True:
         return "manual", "Sitzung lokal nicht für Nachrichten verfügbar"
+    if agent.get("archivedAt") is not None:
+        return "manual", "Sitzung ist archiviert"
+    if agent.get("pendingQuestionId") is not None:
+        return "manual", "offene Frage in der Sitzung"
     if not happy_idle(agent, session):
-        return "manual", "Sitzung ist beschäftigt"
+        return "manual", BUSY
     # Happy deduplicates sends by message ID, including across interrupted or forced runs.
-    message_id = "r" + hashlib.sha256(f"{boot}:{slug}:{session}".encode()).hexdigest()[:23]
+    message_id = "r" + hashlib.sha256(f"{attempt}:{slug}:{session}".encode()).hexdigest()[:23]
     status, _ = request("/send", {"id": message_id, "text": f"coordinator-start {slug}",
                                   "mode": mode, "delivery": "queue"})
     if status == 202:
         return "ok", "Anstoß an Happy übergeben"
     if status in (0, 503):
-        return "wait", "Anstoß von Happy noch nicht bestätigt"
-    return "manual", f"Happy hat den Anstoß abgelehnt (HTTP {status})"
+        return "wait", UNCONFIRMED
+    return "manual", f"{REJECTED} (HTTP {status})"
 
 
 def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
@@ -607,9 +627,8 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
         status, reason = "manual", ""
         if since_boot(row, boot):
             status, action = "ok", "seit dem Neustart aktiv"
-        # Happy agent IDs are CUID2s (its API refuses anything else); the slug becomes the prompt.
         elif (not dry and client == "happy" and text_field(lead, "user") == getpass.getuser()
-              and re.fullmatch(r"[a-z][a-z0-9]{1,95}", session) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug)):
+              and wakeable(slug, session)):
             if sent.get(slug) == session:
                 status, reason = "ok", "Anstoß an Happy übergeben"
             elif host.now() >= deadline:
@@ -618,7 +637,7 @@ def check_coordinations(host, host_name, boot, mem, dry, p, deadline):
                 status, reason = wake_happy(host, slug, session, boot, deadline)
                 if status == "ok":
                     sent[slug] = session
-                elif reason == "Anstoß von Happy noch nicht bestätigt":
+                elif reason == UNCONFIRMED:
                     tried[slug] = session
             if status != "ok" and tried.get(slug) == session:
                 reason = "Anstoß evtl. schon übergeben, erst in der Sitzung nachsehen"
