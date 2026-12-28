@@ -707,6 +707,8 @@ def run_attempt(name, client=None, run_as=None):
     try:
         return _run_worker(client, run, name, aid, adir, spec, review_relay, signals)
     finally:
+        if spec.run_as == "vibe":
+            vibe.drop_source(spec.brief_path)
         if review_relay is not None:
             review_relay.stop()
 

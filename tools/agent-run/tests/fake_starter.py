@@ -46,7 +46,10 @@ def group_alive(pgid):
 
 
 if verb == "start":
-    job = json.loads(sys.stdin.read())
+    line = sys.stdin.buffer.readline()
+    job, code = json.loads(line), sys.stdin.buffer.read()
+    if len(code) != job.get("source", 0):
+        sys.exit(65)
     if os.environ.get("FAKE_STARTER_REFUSE"):
         print("agent-run-vibe: refused: fake refusal", file=sys.stderr)
         sys.exit(int(os.environ["FAKE_STARTER_REFUSE"]))
@@ -54,6 +57,9 @@ if verb == "start":
     os.makedirs(os.path.join(base, aid))
     with open(os.path.join(base, aid, "job.json"), "w") as fh:
         json.dump(job, fh)
+    if code:
+        with open(os.path.join(base, aid, "source"), "wb") as fh:
+            fh.write(code)
     stop = {"sig": None}
     signal.signal(signal.SIGTERM, lambda s, f: stop.update(sig=s))
     script = "\n".join(line[6:] for line in job["brief"].splitlines() if line.startswith("FAKE: ")) or "true"

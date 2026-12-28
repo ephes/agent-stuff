@@ -3287,7 +3287,7 @@ class VibeTests(Base):
         self.starter_dir = self.tmp / "starter"
         extra = dict(AGENT_RUN_VIBE_STARTER=str(FAKE_STARTER), AGENT_RUN_VIBE_SUDO="",
                      FAKE_STARTER_DIR=str(self.starter_dir), AGENT_RUN_VIBE_TRIES="2",
-                     AGENT_RUN_VIBE_RETRY="0.1")
+                     AGENT_RUN_VIBE_RETRY="0.1", AGENT_RUN_PUBLIC_GIT_URL=f"file://{self.tmp}/remotes/{{repo}}.git")
         self.env.update(extra)
         os.environ.update(extra)
         self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
@@ -3371,7 +3371,7 @@ class VibeTests(Base):
     def test_only_its_kinds_and_only_with_the_starter(self):
         for name, kind, dispatch, env, why in (
             ("vr1", "scout", {"pool": "claude-x", "provider": "claude"}, {}, "unknown pool"),
-            ("vr2", "implement", {}, {}, "needs Claude and a public repository"),
+            ("vr2", "implement", {}, {}, "needs Claude and a repository"),
             ("vr3", "worker", {}, {}, "not a worker run"),
             ("vr4", "scout", {}, {"AGENT_RUN_VIBE_STARTER": str(self.tmp / "missing")}, "not installed"),
         ):
@@ -3461,6 +3461,7 @@ class VibeTests(Base):
 
     def test_a_scout_with_a_repository_reads_a_clone(self):
         self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
+        self.remote(), self.remote("django-cast")
         for name, kind, repo, base in (("vq1", "scout", "ephes/django-cast", "develop"),
                                        ("vq2", "review", "ephes/demo", None)):
             with self.subTest(kind=kind):
@@ -3472,6 +3473,29 @@ class VibeTests(Base):
                 self.assertEqual(("claude-code", repo, base), (job["profile"], job["repo"], job.get("base")))
                 self.assertNotIn("author", job)
                 self.assertIn("read-only task", job["brief"])
+
+    def test_the_code_of_a_private_repository_goes_along_with_the_job(self):
+        self.remote()
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
+        self.st.add_run(name="vp1", kind="scout", repo="ephes/demo", brief="FAKE: true\n")
+        r = self.agent_run("vp1", AGENT_RUN_PUBLIC_GIT_URL=f"file://{self.tmp}/nowhere/{{repo}}.git")
+        self.assertEqual(0, r.returncode, r.stderr)
+        adir = self.only_attempt("vp1")
+        got = self.starter_dir / f"{adir.name}.cleaned"
+        job = json.loads((got / "job.json").read_text())
+        self.assertEqual("main", job["base"])
+        self.assertEqual((got / "source").stat().st_size, job["source"])
+        clone = self.tmp / "arrived"
+        git("clone", "-q", "-b", "main", str(got / "source"), str(clone))
+        self.assertEqual("hello\n", (clone / "README").read_text())
+        self.assertEqual(job, json.loads((adir / "vibe-start.json").read_text()))  # the code is not kept here
+        self.assertFalse((adir / vibe.SOURCE).exists())
+        # nothing starts when the owner cannot read it either
+        self.st.add_run(name="vp2", kind="scout", repo="ephes/gone", brief="FAKE: true\n")
+        r = self.agent_run("vp2")
+        self.assertEqual(2, r.returncode)
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        self.assertIn("could not fetch ephes/gone", self.st.finish_bodies[-1]["report"])
 
     def test_a_run_that_integrates_is_refused(self):
         self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}

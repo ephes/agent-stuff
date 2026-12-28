@@ -20,7 +20,7 @@ pressure block starts nothing new (`host load: …`).
 ```sh
 A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
 $A <name>                 # one attempt of a queued run (same as: $A run <name>)
-$A <name> --run-as vibe   # the same, the worker as the agent account (scouts, reviews, public code)
+$A <name> --run-as vibe   # the same, the worker as the agent account (scouts, reviews, code)
 $A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
 $A after-boot             # after a reboot or a new login: restart and start the runs it killed (coordinator token)
 $A schedule               # planner tick, only on the scheduler_host (every minute)
@@ -225,15 +225,20 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   profile `claude-scout` (`claude -p` with web search and page fetch only, no shell, no files), with
   the pool's token from the starter's store (`agent-auth sync`; a starter without the profile or the
   token refuses the job, `model_ran=false`); its final message is the report, `worker.log` has only
-  stderr. Every other run needs a Claude pool and a public repository (next point); a Claude scout
+  stderr. Every other run needs a Claude pool and a repository (next point); a Claude scout
   with one gets the same. Model and effort from `dispatch` as usual (Claude without an effort: `medium`). Any other
   kind (checked before a clerk fetches anything) or a host without the starter refuse the start with
   exit 2 and `model_ran=false`.
 - **Runs with a repository** (profile `claude-code`): the starter clones `https://github.com/<repo>` without
-  a login (so only public ones work; `develop` for django-cast and django-indieweb) and starts Claude
+  a login (`develop` for django-cast and django-indieweb) and starts Claude
   in it, with file tools and commands in Claude's own sandbox (ops-deploy `agent_run_vibe`). The
   worker's note names the limits and overrides the brief's workspace, tool, review and push rules.
   `scout` and `review` keep only the final message.
+- **A private repository's code goes along with the job.** `vibe` has no login for it, so the runner, as the
+  owner, fetches the base branch (history and tags) and sends it as a git bundle after the job on
+  stdin; it keeps no copy once the worker is done. The starter takes that only for repositories on
+  its list (`private_repos` in ops-control's host_vars) and refuses any other before a model runs.
+  Which way a run takes is asked of GitHub without a login at the start (no answer: the private way).
 - **An implementation comes back as a bundle** of `impl/<run>`, which `collect` hands over as data:
   `<attempt>/vibe.bundle` and `vibe-bundle.json`, kept for every outcome. After a finished run the
   runner fetches it into a fresh clone of the remote without a checkout, object checks on, only that

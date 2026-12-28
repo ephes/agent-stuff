@@ -109,7 +109,7 @@ def main(argv=None):
     s.add_argument("name")
     s.add_argument("--run-as", choices=["jochen", "vibe"], default=None,
                    help="vibe: the worker runs as the agent account through the root-owned starter"
-                        " agent-run-vibe (scouts, reviews and code of public repositories); default: the work app's"
+                        " agent-run-vibe (scouts, reviews and code); default: the work app's"
                         " dispatch.run_as, else the owner")
     s = sub.add_parser("deliver", help="deliver spooled results, settle dead attempts")
     s.add_argument("--no-start", action="store_true", help="do not start runs assigned here")

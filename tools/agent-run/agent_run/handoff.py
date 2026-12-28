@@ -43,6 +43,31 @@ def remote_url(repo):
     return tpl.format(repo=repo)
 
 
+def is_public(repo):
+    """Can anyone read ``repo``? Asked without a login or the owner's git configuration (which may turn
+    https into ssh). No answer counts as no. AGENT_RUN_PUBLIC_GIT_URL (with {repo}) for tests."""
+    url = (os.environ.get("AGENT_RUN_PUBLIC_GIT_URL") or "https://github.com/{repo}.git").format(repo=repo)
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/var/empty", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        return subprocess.run(["git", "ls-remote", "--quiet", "--exit-code", url, "HEAD"], env=env, cwd="/",
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def source_bundle(repo, branch, dest):
+    """The code of ``branch`` (default: the remote's default branch) with its history and tags as a git
+    bundle, for a worker without a login. Returns the branch."""
+    with tempfile.TemporaryDirectory(prefix="agent-run-source-") as tmp:
+        clone = os.path.join(tmp, "repo.git")
+        git("clone", "--quiet", "--bare", "--single-branch", *(["--branch", branch] if branch else []),
+            remote_url(repo), clone, timeout=1800)
+        branch = git("symbolic-ref", "--short", "HEAD", cwd=clone).stdout.strip()
+        git("bundle", "create", "--quiet", str(dest), f"refs/heads/{branch}", "--tags", cwd=clone, timeout=1800)
+    return branch
+
+
 def _origin_identity(url, cwd):
     """One identity for GitHub's transport spellings and for local paths; any other remote must be
     spelled exactly alike, since only its server knows which paths are the same repository."""

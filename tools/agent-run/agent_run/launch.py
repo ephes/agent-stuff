@@ -537,7 +537,7 @@ def vibe_code(run, provider):
     """What the starter's ``claude-code`` profile needs, or None for a run without a repository."""
     kind, repo = run.get("kind"), run.get("repo")
     if kind != "scout" and (provider != "claude" or not repo):
-        raise LaunchRefused(f"run as vibe: a {kind} run needs Claude and a public repository", 2)
+        raise LaunchRefused(f"run as vibe: a {kind} run needs Claude and a repository", 2)
     if provider != "claude" or not repo:
         return None
     code = {"repo": repo}
@@ -577,6 +577,14 @@ def prepare_vibe(run, attempt_id, dispatch, adir, provider, started):
     code = vibe_code(run, provider)
     if not vibe.installed():
         raise LaunchRefused(f"run as vibe: the starter {vibe.starter()} is not installed here", 2)
+    source = adir / vibe.SOURCE
+    if code and not handoff.is_public(code["repo"]):
+        # The account has no GitHub login: the code goes along with the job, for repositories the starter lists.
+        try:
+            code["base"] = handoff.source_bundle(code["repo"], code.get("base"), source)
+        except (handoff.HandoffError, subprocess.SubprocessError) as exc:
+            raise LaunchRefused(f"run as vibe: could not fetch {code['repo']}: {exc}", 2) from None
+        code["source"] = source.stat().st_size
     brief = run.get("brief", "").rstrip("\n") + "\n" + vibe_note(run, provider, code)
     if started:
         brief += CLOCK_NOTE.format(started=started)
@@ -585,6 +593,7 @@ def prepare_vibe(run, attempt_id, dispatch, adir, provider, started):
     os.chmod(brief_path, 0o600)
     job_path.write_bytes(vibe.start_job(attempt_id, run["name"], provider, model, effort, brief, account, code))
     os.chmod(job_path, 0o600)
+    vibe.append_source(job_path, source)
     if provider == "codex":
         quota_guard(dict(os.environ))
     profile = vibe.CODE_PROFILE if code else vibe.PROFILES[provider]

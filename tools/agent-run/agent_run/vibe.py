@@ -14,6 +14,7 @@ import json
 import math
 import os
 import shlex
+import shutil
 import subprocess
 import time
 
@@ -22,7 +23,7 @@ from . import store
 DEFAULT_STARTER = "/usr/local/libexec/agent-run-vibe/agent-run-vibe"
 # Codex in its read-only sandbox, Claude with web search and page fetch only.
 PROFILES = {"codex": "codex-scout", "claude": "claude-scout"}
-# Claude with files and commands in a clone of a public repository (Claude's own command sandbox).
+# Claude with files and commands in a clone of a repository (Claude's own command sandbox).
 CODE_PROFILE = "claude-code"
 # The starter's token store uses agent-auth's account names.
 CLAUDE_ACCOUNTS = {"claude": "claude-main", "claude-katharina": "claude-katharina"}
@@ -33,6 +34,8 @@ CALL_TIMEOUT_S = 120
 COLLECTED = "vibe-collected.json"
 # The commits the worker left, as they came back (a git bundle), and what the starter says about them.
 BUNDLE, BUNDLE_META = "vibe.bundle", "vibe-bundle.json"
+# The code of a private repository on its way into the job file.
+SOURCE = "vibe-source.tmp"
 
 
 def _setting(name, default, cast, minimum):
@@ -55,7 +58,7 @@ NOTE = ("\n\nRunner note (run as vibe): you run as the agent account `vibe` {too
         "reach. Your final message is the report: put everything the brief asks for into it.\n")
 CODE_NOTE = ("\n\n## Workspace (runner, run as vibe; overrides every older workspace, tool, review, push and delivery"
              " rule in this brief)\n"
-             "- You run headless as the agent account `vibe`. Your start directory is a fresh clone of the public"
+             "- You run headless as the agent account `vibe`. Your start directory is a fresh clone of the"
              " repository {repo}{base}. Work only there; `$HOME` is a throwaway folder for tool caches.\n"
              "- Your commands run in a sandbox: they read and write only these two folders and `$TMPDIR` and reach"
              " only the package registries and GitHub's public files. No local servers, databases, browsers or"
@@ -101,6 +104,22 @@ def start_job(attempt_id, run_name, provider, model, effort, brief, account=None
     if account:
         job["account"] = account
     return json.dumps(job).encode()
+
+
+def append_source(job_path, source):
+    """The starter reads the job as the first line of stdin and the code of a private repository after it."""
+    if source.exists():
+        with open(job_path, "ab") as job, open(source, "rb") as code:
+            job.write(b"\n")
+            shutil.copyfileobj(code, job)
+        source.unlink()
+
+
+def drop_source(job_path):
+    """Keep only the job once the worker is done; the code is on the remote."""
+    with open(job_path, "rb+") as job:
+        job.readline()
+        job.truncate()
 
 
 def call(verb, attempt_id, timeout=CALL_TIMEOUT_S):

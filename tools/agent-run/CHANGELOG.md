@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--run-as vibe` also takes private repositories, for those the starter lists (`private_repos`; needs that ops-deploy
+  `agent_run_vibe`): the runner sends their code along with the job, `vibe` still has no GitHub access. Public
+  repositories and every run as `jochen` work as before.
 - `--run-as vibe` also runs implementations and reviews of public repositories, with Claude (starter profile
   `claude-code`, needs that ops-deploy `agent_run_vibe`). `vibe` has no GitHub access: the commits come back
   through `collect`, are checked in a fresh clone (object checks, secrets; symbolic links, submodules and
