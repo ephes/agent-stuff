@@ -18,10 +18,9 @@ def marker():
     return store.state_dir() / MARKER
 
 
-def may_use_claude(run, run_as=None):
-    """False only for a run that says it is for Codex (or runs as the agent account, Codex only)."""
-    return not ("vibe" in (run_as, run.get("run_as"))
-                or (run.get("account") or "").startswith("codex")
+def may_use_claude(run):
+    """False only for a run that says it is for Codex."""
+    return not ((run.get("account") or "").startswith("codex")
                 or (run.get("model") or "").startswith("gpt-"))
 
 

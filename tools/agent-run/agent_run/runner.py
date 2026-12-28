@@ -591,7 +591,7 @@ def run_attempt(name, client=None, run_as=None):
             + "; ".join(str(f) for f in findings[:5]))
         return EX_CONFIG
 
-    if claudecheck.may_use_claude(run, run_as) and not claudecheck.recently_down():
+    if claudecheck.may_use_claude(run) and not claudecheck.recently_down():
         try:
             # The work app then blocks (and assigns) a start only Claude can take.
             claudecheck.refresh(client, log, START_DEADLINE_S)

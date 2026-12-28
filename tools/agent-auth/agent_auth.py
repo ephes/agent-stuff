@@ -19,7 +19,7 @@ Commands (none ever prints, logs or passes a token on a command line):
                        Happy daemon (claude-main) and the vibe Happy daemon (one sudo per host:
                        `sudo -v` asks for the password as a step of its own, then `sudo -n`).
                        Ends with one line per place.
-  sync [ACCOUNT ...] [--no-vibe]
+  sync [ACCOUNT ...] [--no-vibe | --only-starter]
                        the same distribution from this host's (checked) token file, for places a
                        `setup` could not reach (a host offline, a sudo skipped): token files that hold
                        it are left alone, the Happy daemons get it again (vibe: root over ssh, or one
@@ -161,6 +161,19 @@ def peers() -> list[str]:
 
 def vibe_ctl() -> str:
     return setting("VIBE_CTL", "/usr/local/libexec/happy-agent/happy-agent-ctl")
+
+
+def starter() -> str:
+    """The root-owned starter of agent-run workers as vibe (ops-deploy ``agent_run_vibe``)."""
+    return setting("STARTER", "/usr/local/libexec/agent-run-vibe/agent-run-vibe")
+
+
+def starter_takes_tokens() -> bool:
+    """Whether this host's starter runs Claude scouts (its config, readable for everyone)."""
+    try:
+        return "claude-scout" in json.loads(Path(starter()).with_name("config.json").read_text())["profiles"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def fingerprint(token: str) -> str:
@@ -1385,6 +1398,20 @@ def _vibe_done(host: str, account: str, token: str, created: float, rc: int,
     return place(host, "vibe", "ok", detail)
 
 
+def put_starter(host: str, account: str, token: str) -> dict:
+    """The starter's token store on ``host``, as root over ssh (the verb is not in the sudoers rule).
+    It follows the token file: the caller holds or has just written that very token."""
+    with token_lock(account) if host == this_host() else contextlib.nullcontext():
+        if host == this_host() and token_from_file(account)[0] != token:
+            return place(host, "starter", "newer", f"the token file changed meanwhile; `{COMMAND} sync`")
+        rc = run_interactive([*ssh_base(), f"root@{host}", f"{shlex.quote(starter())} token-store {account}"],
+                             input=token + "\n", text=True)
+    if rc == 0:
+        return place(host, "starter", "ok", "agent-run-vibe's token store")
+    why = f"no root login over ssh to {host}" if rc == 255 else f"agent-run-vibe token-store failed (exit {rc})"
+    return place(host, "starter", "missing", f"{why}; later: `{COMMAND} sync {account}`")
+
+
 # ---------------------------------------------------------------- other hosts
 
 # Runs this module, sent on stdin after a JSON header line, with the header's argv; the rest of stdin
@@ -1461,23 +1488,23 @@ def ship(host: str, argv: list[str], payload: str = "") -> tuple[int, str, str]:
 
 
 def put_on_peer(host: str, account: str, token: str, created: float,
-                force: bool) -> tuple[list[dict], str, str]:
-    """This user's places on ``host`` (token file, Happy daemon); also how its vibe daemon stands and
-    this user's home there."""
+                force: bool) -> tuple[list[dict], str, str, bool]:
+    """This user's places on ``host`` (token file, Happy daemon); also how its vibe daemon stands,
+    this user's home there and whether its starter takes the token."""
     argv = ["receive", account, "--created", repr(created)] + (["--force"] if force else [])
     rc, out, err = ship(host, argv, token + "\n")
     if rc == 255:
         return [place(host, "-", "missing", f"{host} not reachable over ssh; when it is back: "
-                      f"`{COMMAND} sync {account}`")], "unknown", ""
+                      f"`{COMMAND} sync {account}`")], "unknown", "", False
     try:
         data = json.loads(out.strip().splitlines()[-1])
         rows = [place(host, scrub(r["target"], 20), scrub(r["status"], 10), r.get("detail", ""))
                 for r in data["rows"]]
-        return rows, str(data.get("vibe")), str(data.get("home") or "")
+        return rows, str(data.get("vibe")), str(data.get("home") or ""), data.get("starter") is True
     except (ValueError, IndexError, KeyError, TypeError):
         lines = err.strip().splitlines()
         return [place(host, "-", "missing", f"remote step failed (exit {rc}): "
-                      f"{lines[-1] if lines else 'no output'}")], "unknown", ""
+                      f"{lines[-1] if lines else 'no output'}")], "unknown", "", False
 
 
 def cmd_receive(args) -> int:
@@ -1498,7 +1525,8 @@ def cmd_receive(args) -> int:
         happy = put_happy(args.account, token, created, args.force) if taken else None
         rows += [happy] if happy else []
         vibe = vibe_state(args.account, token, created, args.force) if taken else "absent"
-    print(json.dumps({"rows": rows, "vibe": vibe, "home": str(home())}))
+    print(json.dumps({"rows": rows, "vibe": vibe, "home": str(home()),
+                      "starter": taken and starter_takes_tokens()}))
     return 0
 
 
@@ -1516,6 +1544,7 @@ def distribute(account: str, token: str, created: float, force: bool, vibe: bool
             happy = put_happy(account, token, created, force)
             rows += [happy] if happy else []
     vibe_hosts = []
+    starters = [here] if rows[0]["status"] in ("ok", "unchanged") and starter_takes_tokens() else []
     state = vibe_state(account, token, created, force) if rows[0]["status"] in ("ok", "unchanged") else "absent"
     if state == "needed":
         vibe_hosts.append((here, str(home())))
@@ -1523,8 +1552,10 @@ def distribute(account: str, token: str, created: float, force: bool, vibe: bool
         rows.append(place(here, "vibe", "newer", f"vibe's daemon holds a newer token; `{COMMAND} sync` on {here}"))
     for host in peers():
         print(f"{host}: storing the token over ssh ...", flush=True)
-        peer_rows, peer_vibe, peer_home = put_on_peer(host, account, token, created, force)
+        peer_rows, peer_vibe, peer_home, peer_starter = put_on_peer(host, account, token, created, force)
         rows += peer_rows
+        if peer_starter:
+            starters.append(host)
         if peer_vibe == "needed":
             vibe_hosts.append((host, peer_home))
         elif peer_vibe == "newer":
@@ -1536,7 +1567,7 @@ def distribute(account: str, token: str, created: float, force: bool, vibe: bool
             rows.append(place(host, "vibe", "missing", f"{host} did not report this user's home"))
         else:
             rows.append(put_vibe(host, account, token, created, user_home))
-    return rows
+    return rows + [put_starter(host, account, token) for host in starters]
 
 
 def summary(account: str, rows: list[dict]) -> int:
@@ -1592,6 +1623,9 @@ def cmd_sync(args) -> int:
         print("agent-auth: no token file on this host; "
               f"`{COMMAND} setup ACCOUNT` first", file=sys.stderr)
         return 2
+    if args.only_starter and not starter_takes_tokens():
+        print(f"agent-auth: {starter()} runs no Claude scouts here (its `profiles`)", file=sys.stderr)
+        return 2
     worst = 0
     for account in accounts:
         token, created = token_from_file(account)
@@ -1606,7 +1640,9 @@ def cmd_sync(args) -> int:
                   f"({fix_hint(account)})", file=sys.stderr)
             worst = max(worst, 1)
             continue
-        worst = max(worst, summary(account, distribute(account, token, created, False, not args.no_vibe)))
+        rows = ([put_starter(this_host(), account, token)] if args.only_starter
+                else distribute(account, token, created, False, not args.no_vibe))
+        worst = max(worst, summary(account, rows))
     return worst
 
 
@@ -1620,6 +1656,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("sync", help="this host's token file to the other places again (newer tokens stay)")
     p.add_argument("accounts", nargs="*", metavar="ACCOUNT", help=" or ".join(sorted(ACCOUNTS)))
     p.add_argument("--no-vibe", action="store_true", help="leave the vibe Happy daemons alone (no sudo)")
+    p.add_argument("--only-starter", action="store_true",
+                   help="only this host's starter for agent-run workers as vibe (no Happy daemon, no other host)")
     p = sub.add_parser("check", help="status and expiry of this host's agent logins")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("store", help="store a `claude setup-token` token (read from stdin)")

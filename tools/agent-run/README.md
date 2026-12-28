@@ -20,7 +20,7 @@ pressure block starts nothing new (`host load: …`).
 ```sh
 A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
 $A <name>                 # one attempt of a queued run (same as: $A run <name>)
-$A <name> --run-as vibe   # the same, the worker as the agent account (read-only Codex scouts)
+$A <name> --run-as vibe   # the same, the worker as the agent account (read-only scouts)
 $A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
 $A after-boot             # after a reboot or a new login: restart and start the runs it killed (coordinator token)
 $A schedule               # planner tick, only on the scheduler_host (every minute)
@@ -207,7 +207,7 @@ runs as `vibe` gets none of them (next section).
 
 ### Workers as the agent account (`--run-as vibe`)
 
-Step 1 of ops-meta `reviews/agent-run-vibe-starter-plan-20261216.md`: the runner stays the owner,
+Steps 1 and 2 of ops-meta `reviews/agent-run-vibe-starter-plan-20261216.md`: the runner stays the owner,
 only the worker runs as the agent account `vibe`, through the root-owned starter
 `/usr/local/libexec/agent-run-vibe/agent-run-vibe` (ops-deploy `agent_run_vibe`, one sudoers rule:
 `sudo -n <starter> start|stop|status|collect|cleanup`, no other argument). Off by default: a run
@@ -217,14 +217,17 @@ goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's
 missing or null field means `jochen`, any other value (also `""` or `false`) refuses the start
 (exit 2).
 
-- Only read-only Codex scouts so far (`kind=scout`, profile `codex-scout`: `codex exec --ephemeral
-  --json -s read-only`, model and effort from `dispatch` as usual). Any other kind (checked before a
-  clerk fetches anything), a Claude pool (the starter's token store comes in step 2) or a host
-  without the starter refuse the start with exit 2 and `model_ran=false`. `codex-quota-guard` still
-  runs first, as the owner.
+- Only read-only scouts so far (`kind=scout`). On a Codex pool: profile `codex-scout` (`codex exec
+  --ephemeral --json -s read-only`), after `codex-quota-guard` as the owner. On a Claude pool:
+  profile `claude-scout` (`claude -p` with web search and page fetch only, no shell, no files), with
+  the pool's token from the starter's store (`agent-auth sync`; a starter without the profile or the
+  token refuses the job, `model_ran=false`); its final message is the report, `worker.log` has only
+  stderr. Model and effort from `dispatch` as usual (Claude without an effort: `medium`). Any other
+  kind (checked before a clerk fetches anything) or a host without the starter refuse the start with
+  exit 2 and `model_ran=false`.
 - The job goes to the starter on stdin (`<attempt>/vibe-start.json`: attempt id, run name, profile,
-  model, effort, brief); `brief.md` keeps the same brief. It is the run's brief, a note that the
-  worker runs read-only as `vibe` in a throwaway workspace and that its final message is the
+  model, effort, brief, for Claude also the token account); `brief.md` keeps the same brief. It is the run's brief, a note that the
+  worker runs as `vibe`, what it can use there and that its final message is the
   report, and the `Clock:` line; no Codex rules, no previous-report pointer (the worker cannot
   read the owner's files).
 - The worker's event stream (`--json`) and the starter's messages go to `worker.log`; the
@@ -241,8 +244,8 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   `vibe-collected.json` the kept `report.out`, else the message collected now (same order as
   above); an unreadable starter, a failed `collect` or an unwritable attempt directory keep the
   attempt pending, and a job the starter never had (refused) is settled with `model_ran=false`.
-- Not yet: Claude profiles, implementation runs (bundle way back), the review relay, `agent-run
-  problem` and heavy-slot for `vibe` (plan steps 2 to 4).
+- Not yet: implementation runs (bundle way back), the review relay, `agent-run
+  problem` and heavy-slot for `vibe` (plan steps 3 and 4).
 
 ### Harness problems (`agent-run problem`)
 

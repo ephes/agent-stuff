@@ -652,6 +652,7 @@ class SetupTest(HappyBase):
             "FAKE_HOSTS": str(self.hosts), "FAKE_SSH_LOG": str(self.tmp / "ssh.log"),
             "FAKE_SUDO_LOG": str(self.tmp / "sudo.log"), "FAKE_VIBE": str(self.tmp / "vibe"),
             "LOCAL_HOST": "studio", "LOCAL_HOME": str(self.home),
+            "AGENT_AUTH_STARTER": str(self.tmp / "starter/agent-run-vibe"),
         })
         import pty
         master, slave = pty.openpty()  # the owner's terminal: sudo asks there, ssh -t gets it as stdin
@@ -696,6 +697,46 @@ class SetupTest(HappyBase):
         self.assertEqual(rows["happy-claude"]["status"], "ok")
         remote_dates = json.loads((self.atlas / ".config/agent-auth/dates.json").read_text())
         self.assertEqual(remote_dates["vibe-claude"]["fp"], aa.fingerprint(TOKEN))
+
+    def make_starter(self, profiles=("codex-scout", "claude-scout"), rc=0):
+        folder = self.tmp / "starter"
+        folder.mkdir(exist_ok=True)
+        (folder / "config.json").write_text(json.dumps({"profiles": profiles}))
+        (folder / "agent-run-vibe").write_text(
+            f'#!/bin/sh\n[ {rc} = 0 ] || exit {rc}\necho "$1 $2" >> "{folder}/log"\ncat > "{folder}/$2"\n')
+        (folder / "agent-run-vibe").chmod(0o755)
+        return folder
+
+    def test_the_starter_of_vibe_workers_gets_the_token_where_it_runs_claude(self):
+        folder = self.make_starter(profiles=["codex-scout"])
+        rc, out, err = self.setup()
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("studio starter", self.lines(out))  # Codex only: no token there
+        self.make_starter()
+        rc, out, err = self.run_cli("sync", "claude-main")
+        self.assertEqual(rc, 0, out + err)
+        found = self.lines(out)
+        self.assertEqual((found["studio starter"], found["atlas starter"]), ("ok", "ok"))
+        self.assertEqual((folder / "claude-main").read_text(), TOKEN + "\n")
+        self.assertEqual((folder / "log").read_text(), "token-store claude-main\n" * 2)
+        for text in (out, err, (self.tmp / "ssh.log").read_text()):
+            self.assertNotIn(TOKEN, text)
+        self.make_starter(rc=70)
+        rc, out, _ = self.run_cli("sync", "claude-main")
+        self.assertEqual((rc, self.lines(out)["studio starter"]), (1, "missing"))
+
+    def test_only_starter_touches_nothing_else(self):
+        self.make_starter()
+        self.setup()
+        (self.tmp / "ssh.log").unlink()
+        ctl, calls = (self.tmp / "vibe/ctl.log").read_text(), len(FakeHappy.calls)
+        rc, out, err = self.run_cli("sync", "--only-starter")
+        self.assertEqual(rc, 0, out + err)
+        self.assertEqual(self.lines(out), {"studio starter": "ok"})
+        self.assertEqual((ctl, calls), ((self.tmp / "vibe/ctl.log").read_text(), len(FakeHappy.calls)))
+        self.assertEqual(len((self.tmp / "ssh.log").read_text().splitlines()), 1)
+        self.make_starter(profiles=["codex-scout"])
+        self.assertEqual(self.run_cli("sync", "--only-starter")[0], 2)
 
     def test_offline_host_is_reported_and_sync_catches_up(self):
         (self.hosts / "atlas.offline").write_text("")

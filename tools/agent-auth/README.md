@@ -160,9 +160,13 @@ login in `~/.codex/auth.json` and refreshes it itself, also headless. Rules:
      password, no further sudo is tried (each refused sudo mails the owner):
      the place is `missing` and `sync` catches up.
      `--no-vibe` skips these.
-  5. Ends with one line per place (`ok`, `unchanged`, `newer`, `skipped`,
+  5. The starter of agent-run workers as vibe (`agent-run-vibe`, ops-deploy
+     `agent_run_vibe`), on each host whose starter config lists `claude-scout`:
+     as `ssh root@HOST` its `token-store ACCOUNT`, the token on stdin (no sudo
+     route; where root is not let in the place is `missing`).
+  6. Ends with one line per place (`ok`, `unchanged`, `newer`, `skipped`,
      `missing` with the reason); exit 1 when one is missing.
-- `sync [ACCOUNT ...] [--no-vibe]`: the same steps 2 to 5 from this host's token
+- `sync [ACCOUNT ...] [--no-vibe | --only-starter]`: the same steps 2 to 6 from this host's token
   file (all accounts that have one, or the named ones) for the places a `setup`
   missed (a host offline, a failed sudo). The token is checked here first (one
   inference call); a failing one is not handed on. A token file that already
@@ -170,7 +174,8 @@ login in `~/.codex/auth.json` and refreshes it itself, also headless. Rules:
   store may have been reset; for vibe that is root over ssh, or one sudo where
   root is not let in). A place holding another token created at the same time
   or later is never overwritten (`newer`: run `sync` on the host that has it);
-  the dates file keeps the exact creation time for that.
+  the dates file keeps the exact creation time for that. `--only-starter`: only
+  step 5, only on this host.
 - `check [--json]`: one row per login (`claude-main`, `claude-katharina`,
   `codex`, noted names) with status, source, detail and, for tokens, the
   expiry date. Starts `claude auth status` only for an account without a token

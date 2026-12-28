@@ -19,7 +19,10 @@ import time
 from . import store
 
 DEFAULT_STARTER = "/usr/local/libexec/agent-run-vibe/agent-run-vibe"
-PROFILE = "codex-scout"  # step 1: read-only Codex scouts only
+# Read-only scouts only: Codex in its read-only sandbox, Claude with web search and page fetch.
+PROFILES = {"codex": "codex-scout", "claude": "claude-scout"}
+# The starter's token store uses agent-auth's account names.
+CLAUDE_ACCOUNTS = {"claude": "claude-main", "claude-katharina": "claude-katharina"}
 COLLECT_LIMIT = 8 << 20
 CALL_TIMEOUT_S = 120
 # Written into the attempt directory once report.out holds the collected final message, before
@@ -39,8 +42,10 @@ def _setting(name, default, cast, minimum):
 
 TRIES = _setting("AGENT_RUN_VIBE_TRIES", "3", int, 1)
 RETRY_S = _setting("AGENT_RUN_VIBE_RETRY", "10", float, 0.0)
-NOTE = ("\n\nRunner note (run as vibe): you run as the agent account `vibe` in a read-only Codex sandbox, "
-        "in a throwaway workspace that is removed after you exit. You cannot write files, and the "
+TOOLS = {"codex": "in a read-only Codex sandbox, in a throwaway workspace that is removed after you exit. You cannot"
+                  " write files, and the",
+         "claude": "with two tools: web search and page fetch. You have no shell and no files, and the"}
+NOTE = ("\n\nRunner note (run as vibe): you run as the agent account `vibe` {tools} "
         "owner's files, `~/projects`, `agent-run`, `heavy-slot` and the review relay are out of your "
         "reach. Your final message is the report: put everything the brief asks for into it.\n")
 
@@ -65,9 +70,12 @@ def installed():
     return os.path.isfile(starter()) and os.access(starter(), os.X_OK)
 
 
-def start_job(attempt_id, run_name, model, effort, brief):
-    return json.dumps({"attempt": attempt_id, "run": run_name, "profile": PROFILE, "model": model,
-                       "effort": effort, "brief": brief}).encode()
+def start_job(attempt_id, run_name, provider, model, effort, brief, account=None):
+    job = {"attempt": attempt_id, "run": run_name, "profile": PROFILES[provider], "model": model,
+           "effort": effort, "brief": brief}
+    if account:
+        job["account"] = account
+    return json.dumps(job).encode()
 
 
 def call(verb, attempt_id, timeout=CALL_TIMEOUT_S):

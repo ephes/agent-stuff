@@ -3324,6 +3324,22 @@ class VibeTests(Base):
         # the heartbeat's CPU time comes from the starter's status (the fake says 7)
         self.assertTrue(self.st.attempts[att["attempt_id"]]["progress"].startswith("cpu=7 "))
 
+    def test_a_claude_scout_names_the_starters_token_account(self):
+        for name, pool, account in (("vc1", "claude", "claude-main"),
+                                    ("vc2", "claude-katharina", "claude-katharina")):
+            with self.subTest(pool=pool):
+                self.st.dispatch = {"pool": pool, "provider": "claude", "model": "claude-opus-5-6", "effort": "",
+                                    "run_as": "vibe"}
+                self.st.add_run(name=name, kind="scout", brief="FAKE: true\nSearch the web.\n")
+                r = self.agent_run(name, FAKE_GUARD_RC="3")  # Codex's quota guard has no say here
+                self.assertEqual(0, r.returncode, r.stderr)
+                self.assertIn(f"{pool} model=claude-opus-5-6 effort=medium run-as=vibe profile=claude-scout", r.stderr)
+                aid = self.only_attempt(name).name
+                job = json.loads((self.starter_dir / f"{aid}.cleaned" / "job.json").read_text())
+                self.assertEqual(("claude-scout", account, "medium"), (job["profile"], job["account"], job["effort"]))
+                self.assertIn("web search and page fetch", job["brief"])
+                self.assertNotIn("Codex sandbox", job["brief"])
+
     def test_default_is_the_owner_and_dispatch_can_switch(self):
         argv_file = self.tmp / "argv"
         self.st.add_run(name="vs2", kind="scout", brief="FAKE: true\n")
@@ -3350,9 +3366,9 @@ class VibeTests(Base):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("workspace-write", argv_file.read_text())  # null: the owner
 
-    def test_only_codex_scouts_and_only_with_the_starter(self):
+    def test_only_scouts_and_only_with_the_starter(self):
         for name, kind, dispatch, env, why in (
-            ("vr1", "scout", {"pool": "claude", "provider": "claude"}, {}, "only Codex scouts"),
+            ("vr1", "scout", {"pool": "claude-x", "provider": "claude"}, {}, "unknown pool"),
             ("vr2", "implement", {}, {}, "bundle way back"),
             ("vr3", "worker", {}, {}, "only scouts"),
             ("vr4", "scout", {}, {"AGENT_RUN_VIBE_STARTER": str(self.tmp / "missing")}, "not installed"),

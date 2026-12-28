@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `setup` and `sync` also hand the token to the starter of agent-run workers as vibe (`agent-run-vibe
+  token-store`), on hosts whose starter runs Claude scouts; `sync --only-starter` does only that, on this host.
+
 - `check` has a row `claude-program`: critical when `claude --version` gives no answer on this host (macOS holds
   the first start after an update until someone confirms it on the screen). coord-watchdog passes it on.
 

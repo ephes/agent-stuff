@@ -508,29 +508,36 @@ def check_vibe_kind(run):
 
 
 def prepare_vibe(run, attempt_id, dispatch, adir, provider, started):
-    """A read-only Codex scout as the agent account (step 1 of the plan): the job goes to the
+    """A read-only scout as the agent account (steps 1 and 2 of the plan): the job goes to the
     root-owned starter on stdin, the worker's event stream to worker.log. The previous attempt's
     report and the Codex rules are not appended: the worker cannot read the owner's files and
     cannot write any."""
     check_vibe_kind(run)
-    if provider != "codex":
-        raise LaunchRefused("run as vibe: only Codex scouts so far (claude-scout waits for the"
-                            " starter's token store)", 2)
-    model, effort = codex_model(run, dispatch)
+    pool, account = dispatch.get("pool") or "", None
+    if provider == "codex":
+        model, effort = codex_model(run, dispatch)
+    else:
+        account = vibe.CLAUDE_ACCOUNTS.get(pool)
+        if account is None:
+            raise LaunchRefused(f"run as vibe: unknown pool {pool!r}", 2)
+        model = dispatch.get("model") or CLAUDE_DEFAULT_MODEL
+        effort = dispatch.get("effort") or "medium"
     if not vibe.installed():
         raise LaunchRefused(f"run as vibe: the starter {vibe.starter()} is not installed here", 2)
-    brief = run.get("brief", "").rstrip("\n") + "\n" + vibe.NOTE
+    brief = run.get("brief", "").rstrip("\n") + "\n" + vibe.NOTE.format(tools=vibe.TOOLS[provider])
     if started:
         brief += CLOCK_NOTE.format(started=started)
     brief_path, job_path = adir / "brief.md", adir / "vibe-start.json"
     brief_path.write_text(brief)
     os.chmod(brief_path, 0o600)
-    job_path.write_bytes(vibe.start_job(attempt_id, run["name"], model, effort, brief))
+    job_path.write_bytes(vibe.start_job(attempt_id, run["name"], provider, model, effort, brief, account))
     os.chmod(job_path, 0o600)
-    quota_guard(dict(os.environ))
+    if provider == "codex":
+        quota_guard(dict(os.environ))
     return Launch(vibe.command("start"), vibe.env(), str(adir), job_path, adir / "report.out",
                   adir / "worker.log", stdout_to_log=True, run_as="vibe",
-                  notes=[f"codex model={model} effort={effort} run-as=vibe profile={vibe.PROFILE}",
+                  notes=[(f"{pool if account else 'codex'} model={model} effort={effort} run-as=vibe"
+                          f" profile={vibe.PROFILES[provider]}"),
                          "no previous report (run as vibe)"])
 
 

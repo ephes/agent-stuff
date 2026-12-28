@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `--run-as vibe` also runs Claude scouts (starter profile `claude-scout`: web search and page fetch only, no
+  shell, no files), where the starter on that host has the profile and the account's token (`agent-auth sync`).
+
 - While `claude --version` gives no answer on a host (macOS can hold the first start after an update), Claude
   runs there stay queued instead of ending as failed. The `deliver` tick and each start that may use Claude ask
   first and report it to the work app (`POST /api/runs/hosts/<host>/claude`, flag `claude_down.<host>`; needs the
