@@ -6,7 +6,8 @@ State in $FAKE_STARTER_DIR/<attempt>/ (job.json, record.json, report.out); every
 to $FAKE_STARTER_DIR/calls. `start` runs the brief's "FAKE: " lines with sh in a process group of
 its own, prints one JSON event per line and writes the final message; FAKE_STARTER_REFUSE=<code>
 refuses the job before anything runs (no record, as the real starter); FAKE_STARTER_FAIL=<verb>
-makes that verb fail (exit 70), FAKE_STARTER_RUNNING=1 makes status report a running worker."""
+makes that verb fail (exit 70), FAKE_STARTER_RUNNING=1 makes status report a running worker, FAKE_STARTER_BUNDLE=<JSON file> is the
+`bundle` part of the collect answer."""
 import json
 import os
 import signal
@@ -100,7 +101,11 @@ elif verb == "collect":
             files = {"report.out": {"text": fh.read(), "truncated": False}}
     except FileNotFoundError:
         files = {"report.out": {"skipped": "missing"}}
-    print(json.dumps({"files": files}))
+    answer = {"files": files}
+    if os.environ.get("FAKE_STARTER_BUNDLE"):  # the commits of a claude-code job, as the real starter sends them
+        with open(os.environ["FAKE_STARTER_BUNDLE"]) as fh:
+            answer["bundle"] = json.load(fh)
+    print(json.dumps(answer))
 elif verb == "cleanup":
     rec = read_record(aid)
     os.rename(os.path.join(base, aid), os.path.join(base, aid + ".cleaned"))

@@ -230,20 +230,70 @@ def prepare_bundle(clone, branch, dest, base_branch=None, fetch=True, *, failed_
         if failed_push_head != head:
             return dict(info, state="blocked", reason=f"{head} in {clone} is unpublished,"
                         " with no matching failed-push report")
-    findings = scan_objects(clone, head, base)
+    info = _checked_bundle(clone, branch, dest, info)
+    if not clean and info["state"] == "bundle":
+        info["note"] = "the clone had uncommitted changes; only committed work is in the bundle"
+    return info
+
+
+def _checked_bundle(clone, branch, dest, info):
+    findings = scan_objects(clone, info["head"], info["base"])
     if findings:
         return dict(info, state="blocked", reason="secret check: " + "; ".join(
             str(f) for f in findings[:20]))
-    git("bundle", "create", str(dest), branch, f"^{base}", cwd=clone)
+    git("bundle", "create", str(dest), branch, f"^{info['base']}", cwd=clone)
     os.chmod(dest, 0o600)
     size = os.path.getsize(dest)
     if size > MAX_BUNDLE:
         os.unlink(dest)
         return dict(info, state="blocked", reason=f"bundle {size} bytes over the 50 MB limit")
-    info.update(state="bundle", bundle=str(dest), size=size, sha256=sha256_file(dest))
-    if not clean:
-        info["note"] = "the clone had uncommitted changes; only committed work is in the bundle"
-    return info
+    return dict(info, state="bundle", bundle=str(dest), size=size, sha256=sha256_file(dest))
+
+
+RAW_LINE = re.compile(r"^:\d{6} (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]\d*\t(.*)$", re.MULTILINE)
+
+
+def held_back(clone, head, base):
+    """Changes in a stranger's commits that act without anyone running them (GitHub workflows) or
+    reach outside the checkout (symbolic links, submodules): a person looks at them first."""
+    raw = git("log", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=", f"{base}..{head}", "--", cwd=clone)
+    found = []
+    for mode, path in RAW_LINE.findall(raw.stdout):
+        why = {"120000": "symbolic link", "160000": "submodule"}.get(mode)
+        if path.strip('"').split("/")[0].lower() in (".github", ".gitmodules"):
+            why = why or "GitHub or submodule configuration"
+        if why:
+            found.append(f"{why} {path[:200]}")
+    return list(dict.fromkeys(found))
+
+
+def prepare_foreign(source, meta, repo, branch, dest, base_branch=None):
+    """The bundle for the work app from commits another account made (``source``). They are fetched as
+    data into a fresh clone of the remote: object checks on, only the expected branch, no checkout, so
+    no file, hook or configuration of theirs is used. Result as ``prepare_bundle``."""
+    tmp = tempfile.mkdtemp(prefix="agent-run-foreign-")
+    try:
+        clone = os.path.join(tmp, "repo")
+        git("clone", "--quiet", "--no-checkout", "--no-tags", remote_url(repo), clone, timeout=1800)
+        ref = f"refs/heads/{branch}"
+        git("-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags",
+            "--no-recurse-submodules", str(source), f"{ref}:{ref}", cwd=clone)
+        head = git("rev-parse", "--verify", f"{ref}^{{commit}}", cwd=clone).stdout.strip()
+        if head != meta.get("head"):
+            raise HandoffError("the bundle holds another head than the starter reported")
+        base_branch = pick_base(clone, branch, base_branch)
+        base = git("merge-base", head, f"origin/{base_branch}", cwd=clone).stdout.strip()
+        count = int(git("rev-list", "--count", f"{base}..{head}", cwd=clone).stdout)
+        info = {"branch": branch, "base_branch": base_branch, "head": head, "base": base, "commits": count,
+                "clean": meta.get("clean") is True, "clone": str(source)}
+        if count == 0:
+            return dict(info, state="none", reason=f"{head} is on origin/{base_branch}")
+        held = held_back(clone, head, base)
+        if held:
+            return dict(info, state="blocked", reason=f"held back for a look at {source}: " + "; ".join(held[:20]))
+        return _checked_bundle(clone, branch, dest, info)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def fetch_proof(bundle, repo, head, branch):

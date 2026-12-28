@@ -471,7 +471,36 @@ def _clerk_setup(client, run, aid, adir, open_intents):
         return None, make_result("finished", 0, f"integration {p['sha']} was already on the"
                                  f" remote (branch: {p.get('branch') or 'unknown'}); completion recorded", False,
                                  integration=integ)
-    return {"bundle": bundle, "meta": meta, "prior": prior}, None
+    try:
+        parent = api.retry(lambda: client.get_run(run["parent"]), START_DEADLINE_S, RETRY_DELAY_S)
+    except (api.ApiError, api.Unreachable, ValueError) as exc:
+        return None, make_result("failed", 4, f"could not read the implementation run: {exc}", False)
+    return {"bundle": bundle, "meta": meta, "prior": prior, "foreign": parent.get("run_as") == "vibe"}, None
+
+
+def _finish_vibe_implement(run, adir, state):
+    """Handoff for an implementation run as the agent account: its commits came back as a bundle."""
+    kept, branch = adir / vibe.BUNDLE, f"impl/{run['name']}"
+    if state != "finished":
+        return None, (f"\n\nRunner: run {state}; its commits are in {kept} on {branch} (not handed off, not"
+                      " checked).\n" if kept.exists() else "")
+    meta = store.read_json(adir / vibe.BUNDLE_META) or {}
+    if meta.get("state") == "bundle":
+        try:
+            ho = handoff.prepare_foreign(kept, meta, run["repo"], branch, adir / "handoff.bundle",
+                                         launch.integration_base(run))
+        except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
+            ho = {"state": "blocked", "reason": f"the commits in {kept} did not pass the checks: {exc}"}
+    elif meta.get("state") == "none" and meta.get("clean"):
+        ho = {"state": "none", "reason": f"nothing committed on {branch}"}
+    elif meta.get("state") == "none":
+        ho = {"state": "blocked", "reason": "uncommitted changes and no commit; they went with the workspace"}
+    else:
+        ho = {"state": "blocked", "reason": f"no commits came back: {meta.get('reason') or 'unknown'}"}
+    note = f"\n\nRunner: handoff {ho['state']}" + (f": {ho['reason']}" if ho.get("reason") else "")
+    if ho["state"] == "bundle" and not ho["clean"]:
+        note += " (the clone had uncommitted changes; only committed work is in the bundle)"
+    return ho, note + "\n"
 
 
 def _finish_implement(run, adir, state, failed_push_head=None):
@@ -495,10 +524,7 @@ def _finish_implement(run, adir, state, failed_push_head=None):
     if clone is None:
         return {"state": "none", "reason": "no clone in the workspace, nothing committed"}, ""
     try:
-        base = run.get("base_branch")
-        if failed_push_head is not None and not base and launch.repo_short(run.get("repo")) in (
-                "django-cast", "django-indieweb"):
-            base = "develop"
+        base = launch.integration_base(run) if failed_push_head is not None else run.get("base_branch")
         ho = handoff.prepare_bundle(clone, branch, adir / "handoff.bundle", base,
                                     failed_push_head=failed_push_head)
     except (handoff.HandoffError, OSError, subprocess.SubprocessError) as exc:
@@ -746,7 +772,8 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay, signals):
                    " or logout sent it, `agent-run after-boot` restarts the run after the next login,"
                    " unless it is cancelled or acknowledged.\n")
     if run.get("kind") == "implement":
-        extra["handoff"], note = _finish_implement(run, adir, state, failed_push_head)
+        extra["handoff"], note = (_finish_vibe_implement(run, adir, state) if spec.run_as == "vibe" else
+                                  _finish_implement(run, adir, state, failed_push_head))
         report += note
     elif run.get("kind") == "clerk":
         integ = _finish_clerk(run, adir)

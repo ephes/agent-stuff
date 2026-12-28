@@ -1,4 +1,5 @@
 """agent-run against a fake work app (tests/fake_server.py): runs, spool, deliver, handoff."""
+import base64
 import datetime as dt
 import hashlib
 import http.client
@@ -3366,11 +3367,11 @@ class VibeTests(Base):
         self.assertEqual(0, r.returncode, r.stderr)
         self.assertIn("workspace-write", argv_file.read_text())  # null: the owner
 
-    def test_only_scouts_and_only_with_the_starter(self):
+    def test_only_its_kinds_and_only_with_the_starter(self):
         for name, kind, dispatch, env, why in (
             ("vr1", "scout", {"pool": "claude-x", "provider": "claude"}, {}, "unknown pool"),
-            ("vr2", "implement", {}, {}, "bundle way back"),
-            ("vr3", "worker", {}, {}, "only scouts"),
+            ("vr2", "implement", {}, {}, "needs Claude and a public repository"),
+            ("vr3", "worker", {}, {}, "not a worker run"),
             ("vr4", "scout", {}, {"AGENT_RUN_VIBE_STARTER": str(self.tmp / "missing")}, "not installed"),
         ):
             with self.subTest(name=name):
@@ -3382,6 +3383,98 @@ class VibeTests(Base):
                 body = self.st.finish_bodies[-1]
                 self.assertFalse(body["model_ran"])
                 self.assertIn(why, body["report"])
+        self.assertEqual([], self.calls())
+
+    def commits(self, name, change="echo w > w.txt", push=False, **meta):
+        """What the starter hands back for run ``name``: a clone of ephes/demo with one commit."""
+        clone = self.tmp / f"worker-{name}"
+        if not (self.tmp / "remotes").exists():
+            self.remote()
+        git("clone", "-q", str(self.tmp / "remotes/ephes/demo.git"), str(clone))
+        base = git("rev-parse", "HEAD", cwd=clone)
+        git("switch", "-q", "-c", f"impl/{name}", cwd=clone)
+        subprocess.run(["sh", "-c", change], cwd=clone, check=True, env=self.env)
+        git("add", "-A", cwd=clone)
+        git("commit", "-qm", "work", cwd=clone)
+        bundle = self.tmp / f"{name}.bundle"
+        git("bundle", "create", "-q", str(bundle), f"refs/heads/impl/{name}", f"^{base}", cwd=clone)
+        out = {"state": "bundle", "head": git("rev-parse", "HEAD", cwd=clone), "base": base, "clean": True,
+               "branch": f"impl/{name}", "data": base64.b64encode(bundle.read_bytes()).decode(), **meta}
+        path = self.tmp / f"{name}.json"
+        path.write_text(json.dumps({k: v for k, v in out.items() if v is not None}))
+        return out["head"], str(path)
+
+    def vibe_implement(self, name, bundle, **env):
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "effort": "high",
+                            "run_as": "vibe"}
+        self.st.add_run(name=name, kind="implement", repo="ephes/demo", run_as="vibe", brief="FAKE: true\nAdd w.\n")
+        r = self.agent_run(name, FAKE_STARTER_BUNDLE=bundle, **env)
+        return r, self.st.finish_bodies[-1]
+
+    def test_an_implementation_hands_its_commits_to_the_clerk(self):
+        head, bundle = self.commits("vi1")
+        r, body = self.vibe_implement("vi1", bundle)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertIn("run-as=vibe profile=claude-code", r.stderr)
+        self.assertEqual({"kind": "bundle", "fetched_head": head}, body["handoff"])
+        aid = self.only_attempt("vi1").name
+        job = json.loads((self.starter_dir / f"{aid}.cleaned" / "job.json").read_text())
+        self.assertEqual(("claude-code", "ephes/demo", "claude-main"), (job["profile"], job["repo"], job["account"]))
+        self.assertEqual({"name", "email"}, set(job["author"]))
+        self.assertNotIn("base", job)
+        self.assertIn("current branch `impl/vi1`", job["brief"])
+        # the clerk that takes it over is told whose commits these are
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "effort": "high"}
+        self.st.add_run(name="merge-vi1", kind="clerk", parent="vi1", repo="ephes/demo", integrates=True,
+                        brief="FAKE: true\n")
+        self.agent_run("merge-vi1")
+        self.assertIn("treat them as a stranger's", (self.only_attempt("merge-vi1") / "brief.md").read_text())
+
+    def test_what_does_not_hold_blocks_the_handoff(self):
+        for name, change, meta, why in (
+                ("vb1", "ln -s /etc/hosts w", {}, "symbolic link w"),
+                ("vb2", "mkdir -p .github/workflows; echo x > .github/workflows/a.yml", {}, ".github/workflows/a.yml"),
+                ("vb3", "echo w > w", {"head": "0" * 40}, "another head"),
+                ("vb4", "echo ghp_abcdefghijklmnopqrstuvwxyz0123 > w", {}, "secret check"),
+                ("vb5", "echo w > w", {"state": "none", "data": None, "clean": False}, "uncommitted changes"),
+                ("vb6", "echo w > w", {"state": "failed", "data": None, "reason": "too large"}, "too large"),
+                ("vb7", "echo w > w", {"data": base64.b64encode(b"nonsense").decode()}, "did not pass the checks")):
+            with self.subTest(name=name):
+                r, body = self.vibe_implement(name, self.commits(name, change, **meta)[1])
+                self.assertEqual("blocked", body["handoff"]["kind"], r.stderr)
+                self.assertIn(why, body["handoff"]["reason"])
+        r, body = self.vibe_implement("vb8", self.commits("vb8", state="none", data=None)[1])
+        self.assertEqual({"kind": "none", "worktree_clean": True}, body["handoff"], r.stderr)
+
+    def test_commits_of_a_failed_run_are_kept_but_not_handed_off(self):
+        _, bundle = self.commits("vf1")
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
+        self.st.add_run(name="vf1", kind="implement", repo="ephes/demo", brief="FAKE: exit 3\n")
+        self.agent_run("vf1", FAKE_STARTER_BUNDLE=bundle)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("failed", body["state"])
+        self.assertNotIn("handoff", body)
+        self.assertIn("not handed off", body["report"])
+        self.assertTrue((self.only_attempt("vf1") / vibe.BUNDLE).exists())
+
+    def test_a_scout_with_a_repository_reads_a_clone(self):
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
+        for name, kind, repo, base in (("vq1", "scout", "ephes/django-cast", "develop"),
+                                       ("vq2", "review", "ephes/demo", None)):
+            with self.subTest(kind=kind):
+                self.st.add_run(name=name, kind=kind, repo=repo, brief="FAKE: true\n")
+                r = self.agent_run(name)
+                self.assertEqual(0, r.returncode, r.stderr)
+                aid = self.only_attempt(name).name
+                job = json.loads((self.starter_dir / f"{aid}.cleaned" / "job.json").read_text())
+                self.assertEqual(("claude-code", repo, base), (job["profile"], job["repo"], job.get("base")))
+                self.assertNotIn("author", job)
+                self.assertIn("read-only task", job["brief"])
+
+    def test_a_run_that_integrates_is_refused(self):
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
+        self.st.add_run(name="vg1", kind="implement", repo="ephes/demo", integrates=True, brief="FAKE: true\n")
+        self.assertEqual(2, self.agent_run("vg1").returncode)
         self.assertEqual([], self.calls())
 
     def test_a_refused_job_ran_no_model(self):

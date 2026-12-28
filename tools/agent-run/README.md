@@ -207,26 +207,43 @@ runs as `vibe` gets none of them (next section).
 
 ### Workers as the agent account (`--run-as vibe`)
 
-Steps 1 and 2 of ops-meta `reviews/agent-run-vibe-starter-plan-20261216.md`: the runner stays the owner,
+Steps 1 to 3 of ops-meta `reviews/agent-run-vibe-starter-plan-20261216.md`: the runner stays the owner,
 only the worker runs as the agent account `vibe`, through the root-owned starter
 `/usr/local/libexec/agent-run-vibe/agent-run-vibe` (ops-deploy `agent_run_vibe`, one sudoers rule:
 `sudo -n <starter> start|stop|status|collect|cleanup`, no other argument). Off by default: a run
 goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's `dispatch` says
-`run_as: "vibe"`, which it does for a run created with `work run create <name> --kind scout --run-as vibe
---host-requirement studio ...`. Valid values are `jochen` and `vibe`; a
+`run_as: "vibe"`, which it does for a run created with `work run create <name> --kind
+scout|review|implement --run-as vibe --host-requirement studio ...`. Valid values are `jochen` and `vibe`; a
 missing or null field means `jochen`, any other value (also `""` or `false`) refuses the start
 (exit 2).
 
-- Only read-only scouts so far (`kind=scout`). On a Codex pool: profile `codex-scout` (`codex exec
+- Kinds: `scout`, `review` and `implement`, never one that integrates: `vibe` has no GitHub access. A
+  scout without a repository, on a Codex pool: profile `codex-scout` (`codex exec
   --ephemeral --json -s read-only`), after `codex-quota-guard` as the owner. On a Claude pool:
   profile `claude-scout` (`claude -p` with web search and page fetch only, no shell, no files), with
   the pool's token from the starter's store (`agent-auth sync`; a starter without the profile or the
   token refuses the job, `model_ran=false`); its final message is the report, `worker.log` has only
-  stderr. Model and effort from `dispatch` as usual (Claude without an effort: `medium`). Any other
+  stderr. Every other run needs a Claude pool and a public repository (next point); a Claude scout
+  with one gets the same. Model and effort from `dispatch` as usual (Claude without an effort: `medium`). Any other
   kind (checked before a clerk fetches anything) or a host without the starter refuse the start with
   exit 2 and `model_ran=false`.
+- **Runs with a repository** (profile `claude-code`): the starter clones `https://github.com/<repo>` without
+  a login (so only public ones work; `develop` for django-cast and django-indieweb) and starts Claude
+  in it, with file tools and commands in Claude's own sandbox (ops-deploy `agent_run_vibe`). The
+  worker's note names the limits and overrides the brief's workspace, tool, review and push rules.
+  `scout` and `review` keep only the final message.
+- **An implementation comes back as a bundle** of `impl/<run>`, which `collect` hands over as data:
+  `<attempt>/vibe.bundle` and `vibe-bundle.json`, kept for every outcome. After a finished run the
+  runner fetches it into a fresh clone of the remote without a checkout, object checks on, only that
+  branch; the head must be the reported one. Commits that add a symbolic link or a submodule or touch
+  `.github/` are held back (handoff `blocked`, the bundle stays for a look by hand), then the secret
+  check runs as for every bundle. The result is a normal stored handoff, and a clerk as `jochen`
+  reviews, tests and pushes it. That clerk's closing says the commits are a stranger's: whole diff
+  and review first, nothing from the tree runs before, hooks off. Commits carry the runner's git
+  author.
 - The job goes to the starter on stdin (`<attempt>/vibe-start.json`: attempt id, run name, profile,
-  model, effort, brief, for Claude also the token account); `brief.md` keeps the same brief. It is the run's brief, a note that the
+  model, effort, brief, for Claude also the token account, with a clone also repository, base branch and
+  author); `brief.md` keeps the same brief. It is the run's brief, a note that the
   worker runs as `vibe`, what it can use there and that its final message is the
   report, and the `Clock:` line; no Codex rules, no previous-report pointer (the worker cannot
   read the owner's files).
@@ -244,8 +261,8 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   `vibe-collected.json` the kept `report.out`, else the message collected now (same order as
   above); an unreadable starter, a failed `collect` or an unwritable attempt directory keep the
   attempt pending, and a job the starter never had (refused) is settled with `model_ran=false`.
-- Not yet: implementation runs (bundle way back), the review relay, `agent-run
-  problem` and heavy-slot for `vibe` (plan steps 3 and 4).
+- Not there for `vibe`: private repositories, the review relay, `agent-run problem` and heavy-slot; checks
+  that need local servers, databases, browsers or simulators stay with the clerk.
 
 ### Harness problems (`agent-run problem`)
 

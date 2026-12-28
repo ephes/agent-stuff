@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `--run-as vibe` also runs implementations and reviews of public repositories, with Claude (starter profile
+  `claude-code`, needs that ops-deploy `agent_run_vibe`). `vibe` has no GitHub access: the commits come back
+  through `collect`, are checked in a fresh clone (object checks, secrets; symbolic links, submodules and
+  `.github/` are held back) and become a normal handoff for a clerk, whose closing tells it to review
+  the diff before anything of it runs. A Claude scout with a repository reads a clone.
+
 - `--run-as vibe` also runs Claude scouts (starter profile `claude-scout`: web search and page fetch only, no
   shell, no files), where the starter on that host has the profile and the account's token (`agent-auth sync`).
 
