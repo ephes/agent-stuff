@@ -76,8 +76,8 @@ instead of this section.
   provider keeps its effort. Host availability and quota still apply. The
   start log and attempt record show the override. Active attempts keep their
   dispatch. Reviews do not follow the override: Claude Opus 5.6 first, GPT-6.3
-  Astra as the fallback, for a clerk's bundle too (the work app still reserves
-  Codex for it; agent-run README, "Clerks"). Clear the flag with `work flag clear account_override`.
+  Astra as the fallback, for a clerk's bundle too (the work app reserves
+  in the same order; agent-run README, "Clerks"). Clear the flag with `work flag clear account_override`.
 - **Heartbeat and acks** (owner 2026-11-17): `work heartbeat coordinator` at
   the start of every periodic check; `work run ack <name> --attempt
   <attempt_id>` after handling a finished run (a restart needs its own ack).

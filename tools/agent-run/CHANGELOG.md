@@ -5,8 +5,8 @@
 - Reviews run on Claude Opus 5.6 high first, GPT-6.3 Astra high is the fallback (owner 2026-12-28).
   `agent-run review` and the relay default to `--reviewer claude`; the note in Claude briefs and a
   clerk's closing name `claude-review-loop` first and `codex-review-loop` for the case that Claude is
-  unavailable. The work app still reserves Codex for a clerk; the runner accepts that reservation and
-  one for `claude-opus-5-6` at high.
+  unavailable. The work app reserves a clerk's review in the same order; the runner accepts a
+  reservation for either.
 
 - A `claude` that hangs, does not start or is killed during the check before a start is no longer
   reported as "not logged in". The refusal (still exit 3, nothing runs) says so and names the likely

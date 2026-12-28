@@ -228,7 +228,7 @@ def reviewer_note(review, *, via_relay=False):
     """Only a matching reservation authorizes the clerk to spend review quota."""
     if not review:
         return "none reserved: do not integrate; report that the reviewer is missing."
-    # The work app reserves Codex (the fallback); a reservation of the first reviewer counts too.
+    # The work app reserves the first reviewer, or the fallback when no Claude pool has room.
     if (review.get("provider"), review.get("model"), review.get("effort")) not in (
             ("codex", REVIEW_MODEL, "high"), ("claude", CLAUDE_REVIEW_MODEL, "high")):
         return "incompatible reservation: do not integrate; report the blocked review."

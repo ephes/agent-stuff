@@ -413,9 +413,10 @@ runner downloads the parent's bundle with the clerk's own attempt (hash checked 
 head/base, the implementer's pool and the reviewer: Claude Opus 5.6 high first, GPT-6.3 Astra high
 when Claude is unavailable, for both origins. Missing or incompatible reservations block integration.
 
-The reservation itself is the work app's: it still reserves the fallback (Codex, `gpt-6.3-astra`,
-high), so a clerk starts only while Codex has room for a review. The runner takes that reservation,
-or one for `claude` with `claude-opus-5-6` at high, as the permission to review in the order above.
+The reservation itself is the work app's: `claude-opus-5-6` at high (a Claude clerk: on its own
+account; a Codex clerk: on a Claude pool, whose account the relay then uses), or Codex with
+`gpt-6.3-astra` at high when no Claude pool has room. The runner takes either as the permission to
+review in the order above.
 
 For a coordinated rollout, have the authorized coordinator pause dispatch
 (`dispatch_paused`) and drain active clerks and implementations using the relay
@@ -428,8 +429,8 @@ An old relay can still use Sol despite an Astra reservation. A new runner refuse
 reservation. Deploy the matching Work App and verify the review model with
 `work usage recommend --kind review --implementer-pool codex --task-hours 1 --dry-run --json`.
 Resume dispatch only after the versions match. The coordinator clears only its own pause.
-Confirm the next clerk's `review` has provider `codex`, model `gpt-6.3-astra` and effort `high`
-(the reservation; the review itself runs on Claude first).
+Confirm the next clerk's `review` has provider `claude`, model `claude-opus-5-6` and effort `high`
+(without room on Claude: `codex`, `gpt-6.3-astra`, `high`).
 
 A clerk running on Codex uses a fresh
 clone and requests the review through `agent-run review --reviewer claude` (fallback `--reviewer
@@ -716,7 +717,7 @@ The tests run the real CLI against an in-memory fake of the runs API (`tests/fak
 with fake `claude`/`codex` binaries and local bare git remotes.
 
 Before the local handoff test, run
-`just test tests/test_runs_handoff.py -k codex_made_bundle_gets_an_astra_reviewer`
+`just test tests/test_runs_handoff.py -k codex_made_bundle_gets_a_claude_reviewer`
 in the matching work-ledger checkout. This checks the actual reservation, including high
 effort. Keep the older Sol pool defaults in the local setup to exercise the admission
 override. A scripted merge alone does not verify reviewer selection.
