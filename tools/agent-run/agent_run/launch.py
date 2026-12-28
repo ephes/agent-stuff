@@ -175,7 +175,7 @@ def implement_closing(run, ws, logs, direct_delivery):
 
 FOREIGN_NOTE = (
     "- These commits were made by the agent account `vibe`: treat them as a stranger's (overrides the order of the"
-    " steps above). First read the whole diff yourself and have the reviewer review it (step 4); the gate (step 3)"
+    " steps above and the checks before review round 1). First read the whole diff yourself and have the reviewer review it (step 4); the gate (step 3)"
     " comes after that. Until then run nothing from the tree: no tests, build, `just`, package install or sync, and"
     " commit, rebase and check out with `git -c core.hooksPath=/dev/null`. Look above all at test setup (conftest),"
     " build, dependency, hook and tool configuration, scripts, and code that reaches for the network, for files"
