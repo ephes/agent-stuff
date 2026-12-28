@@ -106,7 +106,8 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     # the work app's host placement (work-ledger docs/runs-api.md, "Host placement").
     "HEAVY_SLOT_BIN": (str(Path(__file__).resolve().parents[1] / "heavy-slot/bin/heavy-slot"), "str"),
     # Agent logins of this host (tools/agent-auth): token files, keychain, Codex; checked every
-    # AUTH_CHECK_MIN minutes on every host (0 disables). A warning (expiring within the tool's 30 days,
+    # AUTH_CHECK_MIN minutes on every host (0 disables), and in every cycle while a login is broken,
+    # so that its end shows at once. A warning (expiring within the tool's 30 days,
     # keychain only) and a broken or expired login are separate findings; both go to the owner at
     # once, without a diagnosis run (only the owner can create a token).
     "AUTH_CHECK_MIN": ("60", "float"),
@@ -1012,12 +1013,13 @@ OWNER_STEP_NOTES = {
 
 
 def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
-    """This host's agent logins (``agent-auth check --json``), read every AUTH_CHECK_MIN minutes; between
-    reads the last reading stands. The tool prints names, states and dates, never a token."""
+    """This host's agent logins (``agent-auth check --json``), read every AUTH_CHECK_MIN minutes, and in
+    every cycle while a login is broken; between reads the last reading stands. The tool prints names, states and dates, never a token."""
     if cfg.f("AUTH_CHECK_MIN") <= 0:
         return
     cached = state.get("agent_auth") if isinstance(state.get("agent_auth"), dict) else {}
-    if now - cached.get("checked", 0) >= cfg.f("AUTH_CHECK_MIN") * 60:
+    broken = any(r.get("status") == "crit" for r in cached.get("rows") or [])
+    if broken or now - cached.get("checked", 0) >= cfg.f("AUTH_CHECK_MIN") * 60:
         # A failed reading keeps the last good rows: its open findings stay open, and the next good
         # reading does not report them to the owner a second time.
         cached = {"checked": now, "rows": cached.get("rows") or []}

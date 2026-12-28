@@ -747,6 +747,22 @@ class AgentAuthTest(Fixture):
         self.assertEqual(len(self.notifications()), 3)
         self.assertIn("codex", self.notifications()[-1])
 
+    def test_a_broken_login_is_read_in_every_cycle_until_it_works(self):
+        self.auth_rows(("claude-program", "crit", "does not answer"))
+        self.run_check(T0)
+        _, out = self.run_check(T0 + 5 * MIN)
+        self.assertEqual((self.runs(), self.keys(out)), (2, ["agent-auth:claude-program:crit"]))
+        # A failed reading in between neither ends the finding nor the quick readings.
+        good = self.auth_out.read_text()
+        self.auth_out.write_text("Traceback: boom")
+        _, out = self.run_check(T0 + 10 * MIN)
+        self.assertIn("agent-auth:claude-program:crit", self.keys(out))
+        self.auth_out.write_text(good.replace("crit", "ok"))
+        rc, out = self.run_check(T0 + 15 * MIN)
+        self.assertEqual((rc, self.keys(out), self.runs()), (0, [], 4))
+        self.run_check(T0 + 20 * MIN)  # hourly again
+        self.assertEqual(self.runs(), 4)
+
     def test_unreadable_output_is_a_finding(self):
         self.auth_out.write_text("Traceback: boom")
         _, out = self.run_check(T0)

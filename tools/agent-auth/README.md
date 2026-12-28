@@ -90,7 +90,7 @@ meant for inference. Interactive sessions keep the keychain login as well.
   `vibe-claude`, `vibe-claude-2`) names the one command that fixes it:
   `agent-auth setup ACCOUNT`; Codex warnings name the Codex steps below.
 - coord-watchdog (studio and atlas, LaunchAgent every 5 minutes) runs
-  `check --json` every hour on its own host. A warning becomes the finding
+  `check --json` every hour (every cycle while a login is broken) on its own host. A warning becomes the finding
   `agent-auth:<login>:warn`, a broken login `agent-auth:<login>:crit`; both go to the owner at
   once, without a diagnosis run: `notifications.log` and a note on the
   work-app item `coord-watchdog`; a broken login also goes to Telegram. A warning that turns critical is sent again.

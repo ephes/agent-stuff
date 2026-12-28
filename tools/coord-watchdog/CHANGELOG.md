@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- While a login is broken (`auth-broken`), the logins are read in every cycle instead of every
+  `AUTH_CHECK_MIN`: on 2026-12-28 the finding stayed open for 37 minutes after Claude answered again.
+
 - The heartbeat `watchdog-<host>` carries `waiting_exclusive=<n>`, the part of `waiting` that asks
   for the exclusive place (from `heavy-slot --status --json`; no token with an older heavy-slot).
   An older work app ignores it.
