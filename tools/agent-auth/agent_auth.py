@@ -28,7 +28,7 @@ Commands (none ever prints, logs or passes a token on a command line):
   store ACCOUNT        read a `claude setup-token` token from stdin (hidden prompt on a terminal),
                        check it with one tiny inference call, then write the file atomically
                        (mode 600). The file's modification time is the token's creation date.
-  check [--json]       one line per login: token files (mode, owner, shape, age against the token
+  check [--json]       whether `claude --version` answers, and one line per login: token files (mode, owner, shape, age against the token
                        lifetime), the keychain login where no token file exists, Codex's ChatGPT
                        login (~/.codex/auth.json: mode, refresh age, refused when the usage
                        collector last asked) and dates recorded with `note`.
@@ -248,6 +248,29 @@ def auth_status(account: str, token: str | None = None) -> dict | None:
 # ---------------------------------------------------------------- check
 
 
+PROGRAM_TIMEOUT_S = 60
+
+
+def check_claude_program() -> dict:
+    """`claude --version`: after an update macOS can hold the first start for a confirmation on the
+    screen, and until then no Claude login works here at all."""
+    try:
+        r = subprocess.run([claude_bin(), "--version"], env=claude_env("claude-main", None),
+                           capture_output=True, timeout=PROGRAM_TIMEOUT_S, stdin=subprocess.DEVNULL,
+                           check=False)
+        # As agent-run judges it: any other exit status is an answer, 126 and 127 mean a failed exec.
+        problem = f"exit {r.returncode}" if r.returncode < 0 or r.returncode in (126, 127) else None
+    except subprocess.TimeoutExpired:
+        problem = f"no answer within {PROGRAM_TIMEOUT_S} s"
+    except OSError as exc:
+        problem = exc.strerror or type(exc).__name__
+    if problem is None:
+        return row("claude-program", OK, "program", "`claude --version` answers")
+    return row("claude-program", CRIT, "program",
+               f"`claude --version` does not answer ({problem}): no Claude runs start on this host. After an update "
+               f"macOS may wait for a confirmation on this Mac's screen; run `claude --version` there")
+
+
 def file_problem(path: Path, st: os.stat_result) -> str | None:
     if not stat.S_ISREG(st.st_mode):
         return f"{path} is not a regular file"
@@ -380,7 +403,7 @@ def check_noted() -> list[dict]:
 
 
 def check_all() -> list[dict]:
-    return [check_claude(a) for a in ACCOUNTS] + [check_codex()] + check_noted()
+    return [check_claude_program()] + [check_claude(a) for a in ACCOUNTS] + [check_codex()] + check_noted()
 
 
 def cmd_check(args) -> int:

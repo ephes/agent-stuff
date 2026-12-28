@@ -449,27 +449,37 @@ def quota_guard(env):
                             f" {guard_reason(rc, guard_run.stderr)}", 3)
 
 
-def check_login(claude, pool, env):
-    """Refuses the start unless `claude auth status` reports a login. A program that does not run is
-    named as such: after a Homebrew update macOS held the first start for a confirmation on the
-    screen, and the refusal sent everyone looking for a lost login (atlas, 2026-12-22)."""
+def run_claude(claude, args, env):
+    """Runs a quick `claude` command. A program that does not run is named as such: after a Homebrew
+    update macOS held the first start for a confirmation on the screen, and the refusal sent everyone
+    looking for a lost login (atlas, 2026-12-22)."""
+    command = f"claude {' '.join(args)}"
     hint = ("; on macOS the first start after an update may wait for a confirmation on the screen:"
             " run `claude --version` there")
     try:
-        status = subprocess.run([claude, "auth", "status"], env=env, capture_output=True, text=True,
-                                timeout=AUTH_STATUS_TIMEOUT_S)
+        done = subprocess.run([claude, *args], env=env, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=AUTH_STATUS_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        raise LaunchRefused(f"{pool}: the claude program does not respond (`claude auth status` gave"
+        raise LaunchRefused(f"the claude program does not respond (`{command}` gave"
                             f" no answer within {AUTH_STATUS_TIMEOUT_S} s){hint}", 3) from None
     except OSError as exc:
-        raise LaunchRefused(f"{pool}: the claude program does not start"
+        raise LaunchRefused("the claude program does not start"
                             f" ({exc.strerror or type(exc).__name__}){hint}", 3) from None
-    if status.returncode < 0:
-        raise LaunchRefused(f"{pool}: the claude program was killed by signal {-status.returncode}"
-                            f" during `claude auth status`{hint}", 3)
-    if status.returncode in (126, 127):  # the token shim is a shell script: its exec failed
-        raise LaunchRefused(f"{pool}: the claude program does not start (missing or not executable,"
-                            f" exit {status.returncode}){hint}", 3)
+    if done.returncode < 0:
+        raise LaunchRefused(f"the claude program was killed by signal {-done.returncode}"
+                            f" during `{command}`{hint}", 3)
+    if done.returncode in (126, 127):  # the token shim is a shell script: its exec failed
+        raise LaunchRefused("the claude program does not start (missing or not executable,"
+                            f" exit {done.returncode}){hint}", 3)
+    return done
+
+
+def check_login(claude, pool, env):
+    """Refuses the start unless `claude auth status` reports a login."""
+    try:
+        status = run_claude(claude, ["auth", "status"], env)
+    except LaunchRefused as exc:
+        raise LaunchRefused(f"{pool}: {exc}", exc.code) from None
     if '"loggedIn": true' not in status.stdout:
         raise LaunchRefused(f"{pool} is not logged in", 3)
 

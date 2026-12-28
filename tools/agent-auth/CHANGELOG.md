@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `check` has a row `claude-program`: critical when `claude --version` gives no answer on this host (macOS holds
+  the first start after an update until someone confirms it on the screen). coord-watchdog passes it on.
+
 - `check` reports a Codex login the account refuses (HTTP 401) as critical. It only looked at the file and its
   age, so a revoked login read as ok for hours. The usage collector leaves the marker
   `~/.local/state/usage-collect/codex.login-refused`; a newer `auth.json` ends it.

@@ -553,15 +553,64 @@ class RunTests(Base):
         self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
         self.assertIn("is not logged in", json.dumps(self.st.finish_bodies[-1]))
 
-    def test_claude_that_does_not_start_is_not_a_missing_login(self):
+    def test_run_waits_while_claude_does_not_answer_and_starts_afterwards(self):
+        # atlas 2026-12-22 and 23: three runs ended as failed while macOS held `claude` after an update.
+        claude = self.tmp / "claude"
         self.st.add_run(name="w10b")
-        r = self.agent_run("w10b", AGENT_RUN_CLAUDE=str(self.tmp / "absent"))
-        self.assertEqual(3, r.returncode)
-        body = json.dumps(self.st.finish_bodies[-1])
-        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
-        self.assertIn("the claude program does not start (No such file or directory)", body)
-        self.assertIn("confirmation on the screen", body)
-        self.assertNotIn("not logged in", body)
+        r = self.agent_run("w10b", AGENT_RUN_CLAUDE=str(claude))
+        self.assertEqual(runner.EX_BUSY, r.returncode, r.stderr)
+        self.assertEqual("queued", self.st.runs["w10b"]["state"])
+        self.assertEqual([], self.st.finish_bodies)
+        self.assertEqual([], self.attempt_dirs("w10b"))
+        self.assertIn("the claude program does not start (No such file or directory)",
+                      self.st.claude_down["studio"])
+        self.assertIn("confirmation on the screen", self.st.claude_down["studio"])
+        # The next tick still gets no answer; the run is offered again, but nothing starts.
+        with mock.patch.dict(os.environ, AGENT_RUN_CLAUDE=str(claude)), \
+                mock.patch.object(ticks, "spawn") as spawn, mock.patch.object(ticks, "COOLDOWN_S", 0):
+            ticks.deliver(self.client)
+            self.assertIn("studio", self.st.claude_down)
+            # It answers again: the tick takes the report back and starts the run.
+            claude.symlink_to(FAKE)
+            spawn.reset_mock()
+            ticks.deliver(self.client)
+            spawn.assert_called_once_with("w10b")
+        self.assertEqual({}, self.st.claude_down)
+        self.assertEqual(0, self.agent_run("w10b").returncode)
+
+    def test_codex_run_does_not_ask_claude(self):
+        self.st.dispatch = {"pool": "codex", "provider": "codex", "model": "gpt-6.3-astra", "effort": "high"}
+        self.st.add_run(name="w10c", account="codex")
+        self.assertEqual(0, self.agent_run("w10c", AGENT_RUN_CLAUDE=str(self.tmp / "absent")).returncode)
+        self.assertEqual({}, self.st.claude_down)
+
+    def test_no_start_while_the_missing_answer_cannot_be_reported(self):
+        self.st.add_run(name="w10d")
+        self.st.answers.append(("/claude", 404, b'{"error": "not found"}'))
+        r = self.agent_run("w10d", AGENT_RUN_CLAUDE=str(self.tmp / "absent"))
+        self.assertEqual(runner.EX_BUSY, r.returncode, r.stderr)
+        self.assertNotIn("/api/runs/w10d/start", [path for _, path in self.st.calls])
+        self.assertTrue(runner.recently_blocked("w10d", 600))
+
+    def test_a_lost_report_is_repeated_before_the_start(self):
+        self.st.add_run(name="w10e")
+        self.st.answers.append(("/claude", 503, b"away"))
+        r = self.agent_run("w10e", AGENT_RUN_CLAUDE=str(self.tmp / "absent"), AGENT_RUN_START_DEADLINE="20")
+        self.assertEqual(runner.EX_BUSY, r.returncode, r.stderr)
+        self.assertEqual("studio", self.st.runs["w10e"]["assigned_host"])
+
+    def test_waiting_claude_runs_leave_the_starts_of_a_tick_to_codex(self):
+        for i in range(ticks.SPAWN_MAX):
+            self.st.add_run(name=f"a-claude-{i}", assigned_host="studio")
+        self.st.add_run(name="z-codex", account="codex", assigned_host="studio")
+        with mock.patch.dict(os.environ, AGENT_RUN_CLAUDE=str(self.tmp / "absent")), \
+                mock.patch.object(ticks, "spawn") as spawn:
+            ticks.deliver(self.client)
+        self.assertEqual(mock.call("z-codex"), spawn.call_args_list[0])
+
+    def test_a_tick_with_a_working_claude_reports_nothing(self):
+        ticks.deliver(self.client)
+        self.assertFalse([path for _, path in self.st.calls if path.endswith("/claude")])
 
     def test_missing_claude_behind_the_token_shim_is_not_a_missing_login(self):
         token = self.tmp / "home/.config/claude-main/oauth-token"

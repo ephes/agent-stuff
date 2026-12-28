@@ -34,6 +34,7 @@ class State:
         self.refuse_finish = False  # answer 400 to every finish
         self.answers = []          # [(end of the path, status, body bytes)]: each answers one request
         self.restarts = []         # run names restarted
+        self.claude_down = {}      # host -> reason (POST /api/runs/hosts/<host>/claude)
 
     def add_run(self, **fields):
         run = {"state": "queued", "host_requirement": "any", "assigned_host": "", "integrates": False,
@@ -131,6 +132,13 @@ class Handler(BaseHTTPRequestHandler):
                 r["state"], r["current_attempt"] = "running", att["attempt_id"]
                 return self._send(201, {"run": r, "attempt": st.attempts[att["attempt_id"]]})
             return self._send(200, {"run": r, "attempt": st.attempts[att["attempt_id"]]})
+        m = re.fullmatch(r"/api/runs/hosts/([^/]+)/claude", path)
+        if m and method == "POST":
+            if body["answers"]:
+                st.claude_down.pop(m.group(1), None)
+            else:
+                st.claude_down[m.group(1)] = body["reason"]
+            return self._send(200, {})
         m = re.fullmatch(r"/api/runs/attempts/([^/]+)/(\w+)", path)
         if m:
             return self._attempt(method, m.group(1), m.group(2), query, raw, body)
@@ -175,6 +183,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(409, {"error": "not queued"})
         if run.get("assigned_host") and run["assigned_host"] != body["host"]:
             return self._send(409, {"error": "wrong host"})
+        if body["host"] in st.claude_down and st.dispatch["provider"] == "claude":
+            run["assigned_host"] = run.get("assigned_host") or body["host"]
+            return self._send(200, {"status": "blocked", "reason": f"claude does not answer on {body['host']}"})
         if st.block:
             run["blocked_reason"] = st.block
             return self._send(200, {"status": "blocked", "reason": st.block})

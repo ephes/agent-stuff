@@ -71,6 +71,8 @@ meant for inference. Interactive sessions keep the keychain login as well.
 - Rotation: when the warning comes, run `agent-auth setup ACCOUNT` again (every
   place gets the new token, the dates restart). If claude.ai lists the old
   token, revoke it there.
+- `check` first asks `claude --version` (row `claude-program`): without an answer it is critical, because
+  macOS can hold the first start after an update for a confirmation on the screen.
 - `check` also warns about a Claude account with no token file (keychain only)
   and reports one with no login at all as critical; it warns about a Codex login
   that has not refreshed for 14 days (`AGENT_AUTH_CODEX_REFRESH_WARN_DAYS`; Codex

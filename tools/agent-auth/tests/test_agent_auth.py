@@ -130,8 +130,8 @@ class CheckTest(Base):
         self.assertEqual(rows["claude-main"]["expires"], "2027-12-05")
         self.assertEqual(rows["claude-katharina"]["days_left"], 265)
         self.assertEqual(rows["codex"]["status"], "ok")
-        # A token file is judged without starting claude.
-        self.assertFalse(self.log.exists())
+        # A token file is judged without asking claude about the login.
+        self.assertNotIn("auth status", self.log.read_text())
 
     def test_expiring_and_expired(self):
         self.token_file("claude-main", 340)
@@ -180,6 +180,21 @@ class CheckTest(Base):
         self.assertIn("must be 600", self.rows()[1]["codex"]["detail"])
         (self.home / ".codex/auth.json").unlink()
         self.assertEqual(self.rows()[1]["codex"]["status"], "crit")
+
+    def test_a_claude_that_does_not_answer_is_critical(self):
+        self.token_file("claude-main")
+        self.token_file("claude-katharina")
+        rc, rows = self.rows()
+        self.assertEqual((rc, rows["claude-program"]["status"]), (0, "ok"))
+        hanging = self.tmp / "hanging"
+        hanging.write_text("#!/bin/sh\nexec sleep 30\n")
+        hanging.chmod(0o755)
+        for program, why in ((hanging, "no answer within 1 s"), (self.tmp / "absent", "No such file")):
+            with mock.patch.dict(os.environ, AGENT_AUTH_CLAUDE_BIN=str(program)), \
+                    mock.patch.object(aa, "PROGRAM_TIMEOUT_S", 1):
+                rc, rows = self.rows()
+            self.assertEqual((rc, rows["claude-program"]["status"]), (2, "crit"))
+            self.assertIn(why, rows["claude-program"]["detail"])
 
     def test_codex_login_the_account_refuses_is_broken(self):
         self.token_file("claude-main")

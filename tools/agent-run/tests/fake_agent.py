@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fake `claude` / `codex` for the runner tests.
 
-claude auth status -> logged in. Otherwise the brief arrives on stdin; every line starting with
+claude auth status -> logged in, --version -> a version. Otherwise the brief arrives on stdin; every line starting with
 "FAKE: " is run with sh (env passed through), then a final message is printed (claude) or written
 to the -o file (codex), with FAKE_REPORT_APPEND appended. FAKE_ARGV_FILE records the argv; FAKE_STARTED records start time."""
 import os
@@ -12,6 +12,9 @@ import time
 args = sys.argv[1:]
 if args[:2] == ["auth", "status"]:
     print('{"loggedIn": %s}' % os.environ.get("FAKE_LOGGED_IN", "true"))
+    sys.exit(0)
+if args == ["--version"]:
+    print("0.0.0 (fake)")
     sys.exit(0)
 if os.environ.get("FAKE_ARGV_FILE"):
     with open(os.environ["FAKE_ARGV_FILE"], "w") as fh:

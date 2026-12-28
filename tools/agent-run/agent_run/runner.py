@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, handoff, launch, problems, proc, relay, rules, store, vibe
+from . import api, claudecheck, handoff, launch, problems, proc, relay, rules, store, vibe
 
 HEARTBEAT_S = float(os.environ.get("AGENT_RUN_HEARTBEAT", "60"))
 START_DEADLINE_S = float(os.environ.get("AGENT_RUN_START_DEADLINE", "120"))
@@ -590,6 +590,16 @@ def run_attempt(name, client=None, run_as=None):
         log(f"{name}: the rule files have secret-check findings, no start: "
             + "; ".join(str(f) for f in findings[:5]))
         return EX_CONFIG
+
+    if claudecheck.may_use_claude(run, run_as) and not claudecheck.recently_down():
+        try:
+            # The work app then blocks (and assigns) a start only Claude can take.
+            claudecheck.refresh(client, log, START_DEADLINE_S)
+        except (api.Unreachable, api.ApiError) as exc:
+            store.write_json(store.ensure_dir(store.run_dir(name)) / "blocked.json",
+                             {"at": store.iso(), "reason": "claude does not answer on this host"})
+            log(f"{name}: no start: claude does not answer here and the work app could not be told ({exc})")
+            return EX_NOAPP if isinstance(exc, api.Unreachable) else EX_BUSY
 
     aid = str(uuid.uuid4())
     adir = store.attempt_dir(name, aid)

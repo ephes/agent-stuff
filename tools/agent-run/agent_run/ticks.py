@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from . import api, problems, proc, relay, runner, store, vibe
+from . import api, claudecheck, problems, proc, relay, runner, store, vibe
 
 SPAWN_MAX = int(os.environ.get("AGENT_RUN_SPAWN_MAX", "3"))
 COOLDOWN_S = 600
@@ -279,6 +279,11 @@ def deliver(client, start_assigned=True):
     if start_assigned:
         host = store.host()
         try:
+            down = claudecheck.refresh(client, runner.log)
+        except (api.Unreachable, api.ApiError) as exc:
+            runner.log(f"deliver: the work app could not be told that claude does not answer ({exc})")
+            down = True
+        try:
             try:
                 queued = client.list_runs(state="queued", host=host)
             except api.Unreachable as exc:
@@ -289,6 +294,8 @@ def deliver(client, start_assigned=True):
         except (api.Unreachable, api.ApiError) as exc:
             runner.log(f"deliver: cannot list runs assigned to {host} ({exc})")
             queued = []
+        if down:  # the waiting Claude runs must not take the few starts of a tick from Codex runs
+            queued = sorted(queued, key=claudecheck.may_use_claude)
         spawned = 0
         for run in queued:
             if spawned >= SPAWN_MAX:

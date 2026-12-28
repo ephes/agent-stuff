@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- While `claude --version` gives no answer on a host (macOS can hold the first start after an update), Claude
+  runs there stay queued instead of ending as failed. The `deliver` tick and each start that may use Claude ask
+  first and report it to the work app (`POST /api/runs/hosts/<host>/claude`, flag `claude_down.<host>`; needs the
+  work app of the same day). Once it answers, the runs start by themselves.
+
 - Reviews run on Claude Opus 5.6 high first, GPT-6.3 Astra high is the fallback (owner 2026-12-28).
   `agent-run review` and the relay default to `--reviewer claude`; the note in Claude briefs and a
   clerk's closing name `claude-review-loop` first and `codex-review-loop` for the case that Claude is

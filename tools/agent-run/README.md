@@ -112,7 +112,13 @@ effort=medium`; `effort=-` means no `--effort` was passed (the provider's defaul
   must report a login (else exit 3, reservation released). A program that gives no answer within
   60 s, does not start or is killed is refused the same way, but named as such instead of "not
   logged in": on macOS the first start after an update may wait for a confirmation on the screen
-  (run `claude --version` there). `claude` is the owner's main account
+  (run `claude --version` there). Such a run normally does not get that far: `deliver` (every tick)
+  and each start that may use Claude first ask `claude --version`. Without an answer the runner tells
+  the work app, which sets the flag `claude_down.<host>` and starts no Claude run on this host: the
+  runs stay queued with that reason (exit 75) or, when free, go to another host with room; Codex runs
+  go on. (A run fixed to Codex skips the question; if the flag `account_override` sends it to Claude
+  before the next tick has asked, it can still be refused as above.) Once `claude --version` answers, the next tick takes the report back and starts the waiting
+  runs (at most the 10-minute cool-down later). `claude` is the owner's main account
   (default `~/.claude`, `CLAUDE_CONFIG_DIR` unset); `claude-katharina` (the second account, a pool of
   its own again since 2026-12-09, offered on both hosts) sets `CLAUDE_CONFIG_DIR=~/.claude-katharina`.
   Admission checks each pool against its own usage reading (`claude/katharina` for the second

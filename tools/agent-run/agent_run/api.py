@@ -246,6 +246,12 @@ class Client:
     def assign(self, name, host):
         return self.call("POST", f"/api/runs/{self._q(name)}/assign", {"host": host})
 
+    def report_claude(self, host, reason=None):
+        """Whether Claude Code answers on ``host`` (``reason``: why not). While it does not, the work
+        app admits no Claude run there."""
+        body = {"answers": True} if reason is None else {"answers": False, "reason": reason}
+        return self.call("POST", f"/api/runs/hosts/{self._q(host)}/claude", body)
+
     def restart(self, name):
         """Coordinator token: the run back to queued (``work run restart``)."""
         return self.call("POST", f"/api/runs/{self._q(name)}/restart", {})
