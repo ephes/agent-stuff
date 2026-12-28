@@ -40,6 +40,16 @@ instead of this section.
   **Quota pacing** (an `implement` run has no fixed account) and records the
   attempt, heartbeat, report and result. Briefs reference `rules/common.md`
   and `rules/std.md` as binding instead of copying them.
+- **Research on the open web runs as `vibe`** (2026-12-28), the account without
+  the owner's files and logins, because it reads strangers' pages: `work run
+  create <name> --kind scout --run-as vibe --host-requirement studio
+  --no-integrates --item <slug> --brief-file <file>`, on atlas with `--model
+  gpt-6.3-astra`. The brief carries everything the worker needs: it sees no
+  local file, repository or work app, and its final message is the report. Research
+  that needs any of those stays with `jochen`. Reviews and implementations in public
+  repositories can run there too (studio, Claude, `--repo owner/name`,
+  `--no-integrates`; a clerk as `jochen` delivers). Limits: agent-run README,
+  "Workers as the agent account".
 - **Codex implementers deliver directly** (2026-12-18). `plan-round` creates
   implementation runs with `integrates=true` to take the repository lock.
   Codex reviews through the relay, fetches and rebases, runs the gate, pushes

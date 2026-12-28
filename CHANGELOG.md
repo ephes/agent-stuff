@@ -5,6 +5,8 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Research on the open web runs as `vibe` by default. `multi-agent-coordination` did not name `--run-as vibe` at all, so
+  no coordination used it; it now says what goes there, how to create such a run and what stays with `jochen`.
 - Implementations and workers run on Claude Opus 5.6 at high effort like clerks and reviews, Codex (GPT-6.3 Astra)
   only stands in when Claude is out (owner 2026-12-28; the work app's default for runs without model and account).
   `multi-agent-coordination` and `cross-agent-review-cycle` name the new default, and when to name the model.
