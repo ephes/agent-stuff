@@ -35,7 +35,7 @@ COLLECTED = "vibe-collected.json"
 # The commits the worker left, as they came back (a git bundle), and what the starter says about them.
 BUNDLE, BUNDLE_META = "vibe.bundle", "vibe-bundle.json"
 # The code of a private repository on its way into the job file.
-SOURCE = "vibe-source.tmp"
+SOURCE, JOB = "vibe-source.tmp", "vibe-start.json"
 
 
 def _setting(name, default, cast, minimum):
@@ -115,11 +115,15 @@ def append_source(job_path, source):
         source.unlink()
 
 
-def drop_source(job_path):
-    """Keep only the job once the worker is done; the code is on the remote."""
-    with open(job_path, "rb+") as job:
-        job.readline()
-        job.truncate()
+def drop_source(adir):
+    """Keep only the job once no worker reads it any more; the code is on the remote."""
+    (adir / SOURCE).unlink(missing_ok=True)
+    try:
+        with open(adir / JOB, "rb+") as job:
+            job.readline()
+            job.truncate()
+    except FileNotFoundError:
+        pass
 
 
 def call(verb, attempt_id, timeout=CALL_TIMEOUT_S):

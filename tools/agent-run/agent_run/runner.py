@@ -378,6 +378,7 @@ def _undelivered(client, adir):
 def _abort_before_model(client, adir, code, reason):
     """End an attempt that never started a model: finish(failed, model_ran=false) releases
     the reservation."""
+    vibe.drop_source(adir)
     write_result(adir, make_result("failed", code, reason, False))
     _try_deliver(client, adir)
     log(reason)
@@ -708,7 +709,7 @@ def run_attempt(name, client=None, run_as=None):
         return _run_worker(client, run, name, aid, adir, spec, review_relay, signals)
     finally:
         if spec.run_as == "vibe":
-            vibe.drop_source(spec.brief_path)
+            vibe.drop_source(adir)
         if review_relay is not None:
             review_relay.stop()
 

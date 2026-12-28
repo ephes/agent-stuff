@@ -244,6 +244,7 @@ def _deliver_attempt(client, adir, deadline=None):
                 model_ran = outcome != "refused"
             # A start answer may have been lost. A 404 settles the spool in that case.
             try:
+                vibe.drop_source(adir)
                 if rebooted:
                     store.update_json(adir / REBOOTED, boot=boot_iso(rebooted), at=store.iso())
                 res = dead_attempt_result(adir, att, model_ran, rebooted)

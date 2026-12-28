@@ -236,7 +236,7 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   `scout` and `review` keep only the final message.
 - **A private repository's code goes along with the job.** `vibe` has no login for it, so the runner, as the
   owner, fetches the base branch (history and tags) and sends it as a git bundle after the job on
-  stdin; it keeps no copy once the worker is done. The starter takes that only for repositories on
+  stdin (`source` in the job is its size); it keeps no copy once the worker is done. The starter takes that only for repositories on
   its list (`private_repos` in ops-control's host_vars) and refuses any other before a model runs.
   Which way a run takes is asked of GitHub without a login at the start (no answer: the private way).
 - **An implementation comes back as a bundle** of `impl/<run>`, which `collect` hands over as data:
@@ -268,7 +268,7 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   `vibe-collected.json` the kept `report.out`, else the message collected now (same order as
   above); an unreadable starter, a failed `collect` or an unwritable attempt directory keep the
   attempt pending, and a job the starter never had (refused) is settled with `model_ran=false`.
-- Not there for `vibe`: private repositories, the review relay, `agent-run problem` and heavy-slot; checks
+- Not there for `vibe`: private repositories the starter does not list, the review relay, `agent-run problem` and heavy-slot; checks
   that need local servers, databases, browsers or simulators stay with the clerk.
 
 ### Harness problems (`agent-run problem`)

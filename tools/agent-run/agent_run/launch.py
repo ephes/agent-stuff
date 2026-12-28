@@ -588,7 +588,7 @@ def prepare_vibe(run, attempt_id, dispatch, adir, provider, started):
     brief = run.get("brief", "").rstrip("\n") + "\n" + vibe_note(run, provider, code)
     if started:
         brief += CLOCK_NOTE.format(started=started)
-    brief_path, job_path = adir / "brief.md", adir / "vibe-start.json"
+    brief_path, job_path = adir / "brief.md", adir / vibe.JOB
     brief_path.write_text(brief)
     os.chmod(brief_path, 0o600)
     job_path.write_bytes(vibe.start_job(attempt_id, run["name"], provider, model, effort, brief, account, code))

@@ -3496,6 +3496,12 @@ class VibeTests(Base):
         self.assertEqual(2, r.returncode)
         self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
         self.assertIn("could not fetch ephes/gone", self.st.finish_bodies[-1]["report"])
+        # a start that fails half way leaves no code behind
+        self.st.add_run(name="vp3", kind="scout", repo="ephes/demo", brief="FAKE: true\n")
+        r = self.agent_run("vp3", AGENT_RUN_PUBLIC_GIT_URL=f"file://{self.tmp}/nowhere/{{repo}}.git",
+                           FAKE_STARTER_REFUSE="65")
+        self.assertEqual(1, r.returncode)
+        self.assertNotIn(b"PACK", (self.only_attempt("vp3") / vibe.JOB).read_bytes())
 
     def test_a_run_that_integrates_is_refused(self):
         self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
@@ -3659,12 +3665,17 @@ class VibeTests(Base):
 
     def test_dead_runner_collects_and_cleans_up(self):
         adir = self.dead_vibe_attempt("vd1")
+        (adir / vibe.JOB).write_bytes(b'{"source": 4}\nPACK')
+        (adir / vibe.SOURCE).write_bytes(b"PACK")
         ticks.deliver(self.client, start_assigned=False)
         body = self.st.finish_bodies[-1]
         self.assertEqual("unknown", body["state"])
         self.assertIn("scout report from vibe", body["report"])
         self.assertIn("scout report from vibe", (adir / "report.out").read_text())
         self.assertEqual(["status", "collect", "cleanup"], self.calls())
+        self.assertEqual(b'{"source": 4}\n', (adir / vibe.JOB).read_bytes())  # no copy of the code stays
+        self.assertFalse((adir / vibe.SOURCE).exists())
+
 
 if __name__ == "__main__":
     unittest.main()
