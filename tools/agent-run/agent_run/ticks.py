@@ -446,7 +446,8 @@ def _hold_reason(adir):
         report = res.get("report") or ""
         if final not in report and problems.neutralize(final) not in report:
             return "its final message is not in the delivered report"  # the runner died before that
-        # The runner's own bundle is saved once the work app proved it; a clerk's is a download.
+        # The runner's own bundle is saved once the work app proved it, and with it the one it came from
+        # (vibe.bundle, the same commits); a clerk's is a download.
         saved = (att.get("run", {}).get("kind") == "clerk"
                  or (res.get("handoff") or {}).get("proof") == "ok")
         for root, dirs, files in os.walk(adir, onerror=_raise):
@@ -459,7 +460,7 @@ def _hold_reason(adir):
                 return f"git checkout {here}"
             for name in files:
                 path = os.path.normpath(os.path.join(here, name))
-                if name.endswith(".bundle") and not (saved and path == "handoff.bundle"):
+                if name.endswith(".bundle") and not (saved and path in ("handoff.bundle", vibe.BUNDLE)):
                     return f"unsaved bundle {path}"
                 if path.startswith("logs" + os.sep) and not _runner_log(adir, path) \
                         and os.lstat(os.path.join(root, name)).st_size:

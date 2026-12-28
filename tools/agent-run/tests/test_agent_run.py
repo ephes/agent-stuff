@@ -1971,6 +1971,7 @@ class DeliverTests(Base):
         }
         for adir in (proven, clerk, kept["unsaved bundle handoff.bundle"]):
             (adir / "handoff.bundle").write_text("x")
+        (proven / vibe.BUNDLE).write_text("x")  # the same commits, as the starter returned them
         (proven / "report.out").write_text("ok\n")  # it is in the report
         (kept["its final message is not in the delivered report"] / "report.out").write_text("the whole story\n")
         (kept["unsaved bundle logs/x.bundle"] / "logs").mkdir()
@@ -3377,7 +3378,8 @@ class VibeTests(Base):
             with self.subTest(name=name):
                 self.st.dispatch = dict({"pool": "codex", "provider": "codex", "model": "gpt-6.2-sol",
                                          "effort": "medium"}, **dispatch)
-                self.st.add_run(name=name, kind=kind, brief="FAKE: true\n", parent="x", repo="ephes/demo")
+                self.st.add_run(name=name, kind=kind, brief="FAKE: true\n", parent="x", repo="ephes/demo",
+                                run_as="vibe")
                 r = self.agent_run(name, "--run-as", "vibe", **env)
                 self.assertEqual(2, r.returncode, r.stderr)
                 body = self.st.finish_bodies[-1]
@@ -3385,7 +3387,7 @@ class VibeTests(Base):
                 self.assertIn(why, body["report"])
         self.assertEqual([], self.calls())
 
-    def commits(self, name, change="echo w > w.txt", push=False, **meta):
+    def commits(self, name, change="echo w > w.txt", **meta):
         """What the starter hands back for run ``name``: a clone of ephes/demo with one commit."""
         clone = self.tmp / f"worker-{name}"
         if not (self.tmp / "remotes").exists():
@@ -3449,7 +3451,7 @@ class VibeTests(Base):
     def test_commits_of_a_failed_run_are_kept_but_not_handed_off(self):
         _, bundle = self.commits("vf1")
         self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
-        self.st.add_run(name="vf1", kind="implement", repo="ephes/demo", brief="FAKE: exit 3\n")
+        self.st.add_run(name="vf1", kind="implement", repo="ephes/demo", run_as="vibe", brief="FAKE: exit 3\n")
         self.agent_run("vf1", FAKE_STARTER_BUNDLE=bundle)
         body = self.st.finish_bodies[-1]
         self.assertEqual("failed", body["state"])
@@ -3475,6 +3477,12 @@ class VibeTests(Base):
         self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
         self.st.add_run(name="vg1", kind="implement", repo="ephes/demo", integrates=True, brief="FAKE: true\n")
         self.assertEqual(2, self.agent_run("vg1").returncode)
+        # its clerk could not tell whose commits it gets
+        self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6"}
+        self.st.add_run(name="vg2", kind="implement", repo="ephes/demo", brief="FAKE: true\n")
+        r = self.agent_run("vg2", "--run-as", "vibe")
+        self.assertEqual(2, r.returncode)
+        self.assertIn("must be created with --run-as vibe", r.stderr)
         self.assertEqual([], self.calls())
 
     def test_a_refused_job_ran_no_model(self):

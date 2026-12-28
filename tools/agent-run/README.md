@@ -20,7 +20,7 @@ pressure block starts nothing new (`host load: …`).
 ```sh
 A=~/projects/agent-stuff/tools/agent-run/bin/agent-run
 $A <name>                 # one attempt of a queued run (same as: $A run <name>)
-$A <name> --run-as vibe   # the same, the worker as the agent account (read-only scouts)
+$A <name> --run-as vibe   # the same, the worker as the agent account (scouts, reviews, public code)
 $A deliver                # spool delivery + dead-attempt check + start runs assigned here (every 5 min)
 $A after-boot             # after a reboot or a new login: restart and start the runs it killed (coordinator token)
 $A schedule               # planner tick, only on the scheduler_host (every minute)
@@ -213,7 +213,8 @@ only the worker runs as the agent account `vibe`, through the root-owned starter
 `sudo -n <starter> start|stop|status|collect|cleanup`, no other argument). Off by default: a run
 goes to `vibe` only with `agent-run <name> --run-as vibe` or when the work app's `dispatch` says
 `run_as: "vibe"`, which it does for a run created with `work run create <name> --kind
-scout|review|implement --run-as vibe --host-requirement studio ...`. Valid values are `jochen` and `vibe`; a
+scout|review|implement --run-as vibe --host-requirement studio ...`. An implementation must be created that way: `--run-as vibe` alone is refused, because its clerk
+learns from the work app whose commits it gets. Valid values are `jochen` and `vibe`; a
 missing or null field means `jochen`, any other value (also `""` or `false`) refuses the start
 (exit 2).
 

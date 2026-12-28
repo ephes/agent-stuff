@@ -522,6 +522,9 @@ def check_vibe_kind(run):
         raise LaunchRefused(f"run as vibe: only {', '.join(VIBE_KINDS)} runs, not a {str(kind)[:20]} run", 2)
     if run.get("integrates") is True:
         raise LaunchRefused("run as vibe: it cannot push; create the run without integrates, a clerk delivers", 2)
+    if kind == "implement" and run.get("run_as") != "vibe":
+        # The clerk learns from the work app's run whose commits it gets.
+        raise LaunchRefused("run as vibe: an implementation must be created with --run-as vibe", 2)
 
 
 def integration_base(run):
