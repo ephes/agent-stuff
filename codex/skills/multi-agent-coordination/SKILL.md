@@ -46,10 +46,18 @@ instead of this section.
   --no-integrates --item <slug> --brief-file <file>`, on atlas with `--model
   gpt-6.3-astra`. The brief carries everything the worker needs: it sees no
   local file, repository or work app, and its final message is the report. Research
-  that needs any of those stays with `jochen`. Reviews and implementations in public
-  repositories can run there too (studio, Claude, `--repo owner/name`,
-  `--no-integrates`; a clerk as `jochen` delivers). Limits: agent-run README,
-  "Workers as the agent account".
+  that needs any of those stays with `jochen`.
+- **Code without credentials moves to `vibe` step by step** (Jochen, 2026-12-28: everything
+  that needs no credentials in the end, but a careful start so that nothing stops working).
+  For now: small, self-contained changes and reviews in public repositories and the
+  private ones listed as `private_repos` (ops-control `host_vars/macstudio.yml`), on the
+  Studio with Claude: `work run create <name> --kind implement --run-as vibe
+  --host-requirement studio --repo owner/name --no-integrates ...` (`review`, `scout`
+  alike). A clerk as `jochen` reviews, tests and pushes by itself. Keep with `jochen`:
+  deploys, pushes, servers, native apps, work across repositories, tests that need a browser,
+  a database or a local server, and everything urgent. Convert no queued or running
+  work. A run that gets stuck there: create it again without `--run-as vibe` and note why on
+  the item `vibe-programmieren-1228`. Limits: agent-run README, "Workers as the agent account".
 - **Codex implementers deliver directly** (2026-12-18). `plan-round` creates
   implementation runs with `integrates=true` to take the repository lock.
   Codex reviews through the relay, fetches and rebases, runs the gate, pushes

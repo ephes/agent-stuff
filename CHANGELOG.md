@@ -8,6 +8,8 @@ harnesses with their own changelog record their changes there.
 - `work-session` and `work-ledger` start a search with `work find`, which looks through everything at once, private
   things included. Valid owner decisions stand first in a subject's summary ("Gilt seit ... Ersetzt ..."), on trial
   with ten subjects (owner 2026-12-28, ops-meta `reviews/second-brain-konzept-20261228.md`).
+- Code without credentials moves to `vibe` step by step: `multi-agent-coordination` says what may go there for now
+  (public and listed private repositories), what stays with `jochen` and what to do when a run gets stuck.
 - Research on the open web runs as `vibe` by default. `multi-agent-coordination` did not name `--run-as vibe` at all, so
   no coordination used it; it now says what goes there, how to create such a run and what stays with `jochen`.
 - Implementations and workers run on Claude Opus 5.6 at high effort like clerks and reviews, Codex (GPT-6.3 Astra)
@@ -361,7 +363,6 @@ harnesses with their own changelog record their changes there.
   warning (39 such commands in the transcripts of 2026-11-15 to 2026-12-10, mails from
   2026-11-12 on). The rule itself (SSH as root only) stays in `coordination/rules`; the hook
   enforces its sudo part: a non-root login in a command without sudo stays allowed.
-||||||| parent of 093c33a (Review only until returns diminish, no longer until the last round is clean)
 - Campaign add-ons before their 2026-12-16 expiry (scout N 1210, bundle 1): the add-ons of the
   finished campaigns (coordstate, infra, infra-fix, mailfix, mailrev, ph-r3; no active run cites
   them) are deleted; `pipy-durable`, still dispatching, takes over the two rules its source gained
