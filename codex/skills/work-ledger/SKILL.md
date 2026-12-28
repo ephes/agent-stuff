@@ -163,11 +163,23 @@ WORK_AGENT=<name>` (lowercase letters, digits, dashes, max 40) or `--agent
   `--checked` records that the state was checked now. `work subject link
   <slug> <item>... [--primary]` and `work subject unlink <slug> <item>...`
   assign items (`--primary` makes this the items' primary subject).
+  **Valid decisions stand first in the summary** (owner 2026-12-28), one line
+  each: `Gilt seit 19.12.2026 (Jochen): <rule>. Ersetzt: <what it replaces>.`
+  `(Jochen)` only for what the owner said, after it the state as
+  `Stand <day>: ...`. The session that hears the decision writes it at once
+  and rewrites the line it replaces, so there is one valid line per question.
+  First on trial with ten subjects: `upgrades`, `ai-coding-strategie`,
+  `kontingente-ausnutzen`, `agent-stuff`, `deploy-werkzeug`, `homepage`,
+  `python-podcast-site`, `django-cast`, `delve`, `work-app`.
   The item API is unchanged by subjects. Subjects are not `--topics` (free
   theme tags on items) and not campaigns. The owner's Home shows the subjects
   the coordinations mark `--featured` and the ones the owner pins; the agents'
   filters (project, owner, campaign, running by stage, open mail to-dos) are
   on the app's agents view (`/agents/`).
+- **Search** (`work find <3-7 words, German and English>`) looks through items with
+  notes, subjects, repository docs, rules, reports, the vault and the Claude
+  memories at once, private things included, and names a session running on a
+  hit. Use it before recommending, planning, reporting a fault or asking.
 - Workers inside a project slice do not write to the app; their coordinator
   does, after verifying the report.
 

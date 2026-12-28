@@ -5,6 +5,9 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `work-session` and `work-ledger` start a search with `work find`, which looks through everything at once, private
+  things included. Valid owner decisions stand first in a subject's summary ("Gilt seit ... Ersetzt ..."), on trial
+  with ten subjects (owner 2026-12-28, ops-meta `reviews/second-brain-konzept-20261228.md`).
 - Research on the open web runs as `vibe` by default. `multi-agent-coordination` did not name `--run-as vibe` at all, so
   no coordination used it; it now says what goes there, how to create such a run and what stays with `jochen`.
 - Implementations and workers run on Claude Opus 5.6 at high effort like clerks and reviews, Codex (GPT-6.3 Astra)

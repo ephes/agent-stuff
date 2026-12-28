@@ -92,7 +92,10 @@ Leave something out of the work app only after asking the owner. Unchanged:
      (`<client>-<host>-$(date +%Y%m%d%H%M)-<4 random hex>`) and keep it;
    - host `hostname -s`, user `id -un` (`jochen` or `vibe`);
    - `--link` only when you know the session's own http(s) link.
-2. **Search** before creating: `work items --search "<2-3 key words>"` (both
+2. **Search** before creating: `work find <3-7 words, German and English>`
+   (items with notes, subjects, docs, rules, reports, vault and memories at
+   once; `RUNNING` names a session already on it), then for the exact list
+   `work items --search "<2-3 key words>"` (both
    kinds), `work today --all` for the owner's to-dos, `work rejected --search
    "<words>"`, and for a topic `work coord show <topic>` (its open items).
    A search that failed or printed "showing N of M" is not "nothing there".
