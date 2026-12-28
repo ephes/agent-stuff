@@ -1208,6 +1208,15 @@ class WorkAppMode(unittest.TestCase):
         note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
         self.assertEqual(note, "findings 0 load1=3.50 cores=16 slots=2 held=2 held_above=0 waiting=0 max_load=16")
 
+    def test_heartbeat_names_the_exclusive_waiters(self):
+        write_exe(self.bin / "heavy-slot",
+                  'print(\'{"load1": 3.5, "cores": 16, "slots": 2, "held": 2, "waiting": 9, "waiting_exclusive": 8,'
+                  ' "stopped": 0, "max_load": 16}\')\n')
+        self.run_check()
+        note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
+        self.assertEqual(note, "findings 0 load1=3.50 cores=16 slots=2 held=2 waiting=9 waiting_exclusive=8"
+                               " stopped=0 max_load=16")
+
     def test_stopped_waiter_is_counted_apart_and_a_finding_after_an_hour(self):
         # Scout J 1210, bundle 6: a stopped waiter (PID 79201 on 2026-12-09) no longer counts as waiting.
         def status(stopped):

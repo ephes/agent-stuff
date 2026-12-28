@@ -1009,8 +1009,8 @@ def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> 
 
 
 def capacity_note(cfg: Config, snap: dict | None = None) -> str:
-    """``load1=… cores=… slots=… held=… held_above=… waiting=… stopped=… max_load=…`` of this host for the
-    work app's host placement, from ``snap`` (``heavy_slot_status``; read here when None). Best effort:
+    """``load1=… cores=… slots=… held=… held_above=… waiting=… waiting_exclusive=… stopped=… max_load=…`` of
+    this host for the work app's host placement, from ``snap`` (``heavy_slot_status``; read here when None). Best effort:
     without a readable heavy-slot status only the load and the core count."""
     if snap is None:
         snap = heavy_slot_status(cfg)
@@ -1025,7 +1025,8 @@ def capacity_note(cfg: Config, snap: dict | None = None) -> str:
     # ``held`` is every real holder; ``held_above`` (heavy-slot since 2026-12-09, missing in an older status)
     # is the part of it above a lowered count, so held > slots reads as a lowered count, not a fault.
     # ``waiting`` leaves stopped waiters out, ``stopped`` counts them (heavy-slot since 2026-12-10).
-    parts += [f"{key}={snap[key]}" for key in ("slots", "held", "held_above", "waiting", "stopped")
+    # ``waiting_exclusive``: the part of ``waiting`` that asks for the exclusive place (since 2026-12-28).
+    parts += [f"{key}={snap[key]}" for key in ("slots", "held", "held_above", "waiting", "waiting_exclusive", "stopped")
               if isinstance(snap.get(key), int) and not isinstance(snap.get(key), bool)]
     if isinstance(snap.get("max_load"), (int, float)):
         parts.append(f"max_load={snap['max_load']:g}")

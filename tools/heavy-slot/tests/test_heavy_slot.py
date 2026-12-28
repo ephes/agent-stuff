@@ -387,6 +387,150 @@ class WaitingMessageTest(Fixture):
         self.assertIn("1 other caller(s) waiting", errs[1])
 
 
+class TurnTest(Fixture):
+    """Oldest first, from the entries in ``waiting/``."""
+
+    def entry(self, arrived, label="x", age=0.0, pid=None):
+        """An entry of a waiter (a live process of the test, unless ``pid`` is given)."""
+        (self.dir / hs.WAITING).mkdir(parents=True, exist_ok=True)
+        if pid is None:
+            pid = os.getppid()
+        path = self.dir / hs.WAITING / f"{pid}-{arrived}.wait"
+        path.write_text(f"pid {pid} since 00:00:00: {label}\n")
+        os.utime(path, (time.time() - age,) * 2)
+        return path
+
+    def blocked(self, turn=None, slots=1, exclusive=False, max_load=0.0):
+        return (turn or hs.Turn(self.dir, 100)).blocked(hs.slot_paths(self.dir, slots), exclusive, max_load)
+
+    def test_waiters_are_admitted_in_the_order_they_came(self):
+        for flags in ([], ["--exclusive"]):
+            with self.subTest(flags):
+                order = self.tmp / f"order{len(flags)}"
+                release = self.hold_releasable()
+                running = []
+                for name in "abcd":
+                    running.append(self.start(*flags, "--max-wait", "60", "--", "sh", "-c",
+                                              f'echo {name} >> "$0"', str(order)))
+                    self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == len(running)))
+                release()
+                for p in running:
+                    rc, _, err = self.finish(p)
+                    self.assertEqual(rc, 0, err)
+                self.assertEqual(order.read_text().split(), list("abcd"))
+
+    def test_a_new_caller_does_not_overtake(self):
+        self.entry(50)
+        rc, _, err = self.finish(self.start("--max-wait", "0.5", "--", "true"))
+        self.assertEqual(rc, hs.EX_TEMPFAIL)
+        self.assertIn("older callers first, waiting", err)
+
+    def test_only_older_waiters_that_still_ask_count(self):
+        self.dir.mkdir()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        self.entry(150)  # came later
+        self.entry(50, age=hs.ENTRY_FRESH + 1)  # stopped, or a version from before the order
+        self.entry(51, pid=gone.pid)
+        for name in ("abc-5.wait", "7.wait", "2147483648-3.wait"):
+            (self.dir / hs.WAITING / name).write_text("pid x\n")
+        self.assertIsNone(self.blocked())
+        self.entry(52)
+        self.assertEqual(self.blocked(), "slots")
+
+    def test_a_slot_for_each_older_waiter(self):
+        self.entry(50)
+        self.assertEqual(self.blocked(slots=1), "slots")
+        self.assertIsNone(self.blocked(slots=2))
+        self.assertEqual(self.blocked(slots=2, max_load=0.000001), "slots")  # closed gate: one slot
+        self.hold("slot-1.lock")
+        self.assertEqual(self.blocked(slots=2), "slots")
+        self.assertIsNone(self.blocked(slots=2, max_load=0.000001))  # the gate's wait: ``take`` says so
+        self.hold("slot-0.lock")
+        self.assertIsNone(self.blocked(slots=2))  # no free slot: ``take`` says so
+
+    def test_exclusive_waiters_hold_back_only_while_one_can_start(self):
+        for arrived in (50, 51, 52):
+            self.entry(arrived, "load test [exclusive]")
+        self.assertEqual(self.blocked(slots=1), "slots")
+        self.assertIsNone(self.blocked(slots=2))  # one of the three can start
+        self.assertEqual(self.blocked(slots=2, exclusive=True), "exclusive")
+        self.hold(hs.EXCLUSIVE)
+        self.assertIsNone(self.blocked(slots=1))
+        self.assertIsNone(self.blocked(slots=1, exclusive=True))  # ``take`` says so
+
+    def test_a_waiter_that_does_not_take_the_slot_stops_nobody_for_long(self):
+        self.entry(50)
+        second = self.entry(51)
+        now = 1000.0
+        turn = hs.Turn(self.dir, 100)
+        with mock.patch.object(hs.time, "monotonic", side_effect=lambda: now):
+            self.assertEqual(self.blocked(turn), "slots")
+            now += hs.QUEUE_GRACE + hs.QUEUE_STEP - 0.1
+            self.assertEqual(self.blocked(turn), "slots")
+            second.unlink()  # served: the first one gets its time again
+            now += 1
+            self.assertEqual(self.blocked(turn), "slots")
+            now += hs.QUEUE_GRACE
+            self.assertIsNone(self.blocked(turn))
+            self.assertIsNone(self.blocked(turn))  # and stays so until it has a slot
+
+    def test_behind_a_waiter_that_does_not_take_the_slot_the_order_holds(self):
+        self.entry(10)
+        for phases in ((1.9, 0.0, 0.5), (0.0, 1.0, 1.9), (1.9, 1.0, 0.0)):  # when each one polls
+            now = 0.0
+            waiters = []
+            for arrived, phase in zip((20, 30, 40), phases):
+                self.entry(arrived, pid=os.getpid())
+                waiters.append((phase, arrived, hs.Turn(self.dir, arrived)))
+            polls = sorted((phase + hs.POLL * n, arrived, turn) for phase, arrived, turn in waiters for n in range(20))
+            with mock.patch.object(hs.time, "monotonic", side_effect=lambda: now):
+                for now, arrived, turn in polls:
+                    if self.blocked(turn) is None:
+                        break
+            self.assertEqual(arrived, 20, phases)
+
+    def test_a_waiter_ahead_with_a_lower_max_load_stops_nobody(self):
+        release = self.hold_releasable("slot-1.lock")
+        first = self.start("--slots", "2", "--max-load", "0.000001", "--max-wait", "60", "--", "true")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == 1))
+        rc, out, err = self.finish(self.start("--slots", "2", "--max-wait", "60", "--", "echo", "ran"))
+        self.assertEqual((rc, out), (0, "ran\n"), err)
+        self.assertIsNone(first.poll())
+        release()
+        self.assertEqual(self.finish(first)[0], 0)
+
+    def test_a_stopped_waiter_is_passed(self):
+        release = self.hold_releasable()
+        first = self.start("--max-wait", "60", "--", "true")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == 1))
+        second = self.start("--max-wait", "60", "--", "echo", "ran")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == 2))
+        os.kill(first.pid, signal.SIGSTOP)
+        release()
+        rc, out, err = self.finish(second)
+        self.assertEqual((rc, out), (0, "ran\n"), err)
+        os.kill(first.pid, signal.SIGCONT)
+        self.assertEqual(self.finish(first)[0], 0)
+
+    def test_a_waiter_refreshes_its_entry(self):
+        self.hold()
+        self.start("--max-wait", "60", "--", "true")
+        entries = lambda: list((self.dir / hs.WAITING).glob("*.wait"))  # noqa: E731
+        self.assertTrue(self.wait_for(entries))
+        [entry] = entries()
+        os.utime(entry, (0, 0))
+        self.assertTrue(self.wait_for(lambda: entry.stat().st_mtime > 0))
+
+    def test_status_counts_exclusive_waiters(self):
+        self.hold()
+        self.start("--max-wait", "60", "--", "true")
+        self.start("--exclusive", "--label", "x" * 200, "--max-wait", "60", "--", "true")
+        self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == 2))
+        snap = json.loads(self.finish(self.start("--status", "--json"))[1])
+        self.assertEqual((snap["waiting"], snap["waiting_exclusive"]), (2, 1))
+
+
 class SlotFileTest(Fixture):
     def test_nested_call_requires_the_replacement_slot_after_lock_confirmation(self):
         inherited_fd = self.hold()
@@ -1398,6 +1542,62 @@ class FollowConfigTest(Fixture):
                          [0, 63, None, None, None, None, None])
 
 
+# A command that closes what it inherited, as ssh does at its start.
+CLOSER = ("import os, sys, time\n"
+          "os.closerange(3, 1024)\n"
+          "open(sys.argv[1], 'w').close()\n")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "held by the detached process, macOS only")
+class ClosedDescriptorsTest(Fixture):
+    """The slot belongs to the command until it ends, also when it closes the lock descriptor."""
+
+    def start_closer(self, *flags, then="time.sleep(60)", **kw):
+        closed = self.tmp / f"closed-{len(self.procs)}"
+        p = self.start(*flags, "--", sys.executable, "-c", CLOSER + then, str(closed), **kw)
+        self.assertTrue(self.wait_for(closed.exists))
+        return p
+
+    def held(self, name="slot-0.lock"):
+        return hs.is_held(self.dir / name)
+
+    def test_the_slot_stays_taken_until_the_command_ends(self):
+        p = self.start_closer("--exclusive")
+        time.sleep(0.3)
+        self.assertTrue(self.held())
+        self.assertTrue(self.held(hs.EXCLUSIVE))
+        self.assertEqual(self.finish(self.start("--max-wait", "0.3", "--", "true"))[0], hs.EX_TEMPFAIL)
+        p.terminate()
+        self.assertEqual(self.finish(p)[0], -signal.SIGTERM)
+        self.assertTrue(self.wait_for(lambda: not self.held() and not self.held(hs.EXCLUSIVE)))
+
+    def test_no_kill_leaves_the_slot_behind(self):
+        for kill in (lambda p: p.kill(), lambda p: os.killpg(p.pid, signal.SIGKILL),
+                     lambda p: os.killpg(p.pid, signal.SIGINT), lambda p: os.killpg(p.pid, signal.SIGHUP)):
+            p = self.start_closer(new_group=True)
+            self.assertTrue(self.held())
+            kill(p)
+            p.communicate(timeout=10)
+            self.assertTrue(self.wait_for(lambda: not self.held()))
+
+    def test_a_stopped_command_keeps_the_slot_and_goes_on(self):
+        p = self.start_closer(then="time.sleep(1); sys.exit(7)", new_group=True)
+        os.killpg(p.pid, signal.SIGSTOP)
+        time.sleep(1.5)
+        self.assertIsNone(p.poll())
+        self.assertTrue(self.held())
+        os.killpg(p.pid, signal.SIGCONT)
+        self.assertEqual(self.finish(p)[0], 7)
+        self.assertTrue(self.wait_for(lambda: not self.held()))
+
+    def test_a_log_that_hangs_does_not_keep_the_slot(self):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import heavy_slot as hs\n"
+                "hs.write_line = lambda *a: time.sleep(5)\n"
+                "raise SystemExit(hs.main(['--', 'true']))")
+        subprocess.run([sys.executable, "-c", code, str(TOOL)], env=self.env, check=True, timeout=10)
+        self.assertTrue(self.wait_for(lambda: not self.held(), timeout=2))
+
+
 class WidthTest(Fixture):
     """A slot stands for SLOT_WIDTH CPUs, and the admitted command is told so through its environment."""
 
@@ -2073,10 +2273,10 @@ class LogTest(Fixture):
         # ... and when the link names another directory by the time the writer comes (here: as soon as
         # the first child is there), nothing is created or written, in neither of the two.
         p, mark = self.start_changed("detach = hs.detach\n"
-                                     "def repoint():\n"
+                                     "def repoint(locks):\n"
                                      "    os.symlink(sys.argv[2] + '.pool', sys.argv[2])\n"
                                      "    os.replace(sys.argv[2], os.environ['HEAVY_SLOT_DIR'])\n"
-                                     "    detach()\n"
+                                     "    detach(locks)\n"
                                      "hs.detach = repoint\n", "--", "echo", "ran")
         Path(f"{mark}.pool").symlink_to(second)
         self.assertEqual(self.finish(p), (0, "ran\n", ""))

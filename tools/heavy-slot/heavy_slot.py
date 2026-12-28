@@ -5,8 +5,10 @@ Every worker on a machine (Codex jobs, merge clerks, Claude workers) wraps its h
 takes a free one with ``flock`` and then *becomes* the command (``exec``), passing the locked file
 descriptor on. The command therefore has heavy-slot's pid, gets every signal directly and exits with
 its own status, and the slot stays taken as long as any process holding that descriptor lives (the
-command and the children it starts without closing inherited descriptors). The kernel releases the
-lock when the last of them exits in any way, so a slot can never stay stale. A command that is already
+command and the children it starts without closing inherited descriptors). On macOS a detached
+process holds it too until the command has ended, for commands that close inherited descriptors
+(ssh). The kernel releases the lock when the last of them exits in any way, so a slot can never
+stay stale. A command that is already
 inside a slot can run at once when it requests the same pool and still holds the slot descriptor.
 
 Load gate: a slot is only taken while the host's 1-minute load average is below ``max_load`` (per-host
@@ -16,7 +18,8 @@ changed config file again, so a raised ``slots`` or ``max_load`` reaches it with
 stands for SLOT_WIDTH CPUs: the admitted command is told so through its environment (pytest-xdist's ``-n auto`` and Python's
 ``os.cpu_count()`` then answer with it). ``--exclusive`` (load tests, benchmarks) takes the pool's
 exclusive lock and then a slot like every other caller: one such run per pool at a time, and the
-other heavy steps go on beside it. Waiters register in ``waiting/``, so ``--status`` (and
+other heavy steps go on beside it. Waiters register in ``waiting/`` and are served oldest first
+(``Turn``), and ``--status`` (and
 ``--status --json`` for the watchdog heartbeat) shows the queue next to the load and the threshold.
 On macOS every admission is one line in ``log/<day>.jsonl`` (who, what, how long it waited),
 appended by a detached process so that no caller waits for the log.
@@ -72,6 +75,17 @@ DEFAULT_SLOTS = 3
 MAX_SLOTS = 64
 DEFAULT_MAX_WAIT = 7200.0
 POLL = 2.0
+# A waiter refreshes its entry with every attempt. One not refreshed for this long (stopped, or a
+# version from before the order) has no place in the order. Longer than POLL for a host under load.
+ENTRY_FRESH = 5 * POLL
+# How long a caller leaves a free slot to the older waiters. Each of them has asked at least twice by
+# then: whatever keeps them from taking it (other settings, just stopped), it stops nobody else.
+# With several older waiters it is longer by QUEUE_STEP for each further one, at most QUEUE_STEPS times:
+# so behind one that does not take the slot the next in line comes first.
+QUEUE_GRACE = 2.5 * POLL
+QUEUE_STEP = 2 * POLL
+QUEUE_STEPS = 5
+EXCLUSIVE_MARK = " [exclusive]"  # ends the label, and so the waiter entry, of an --exclusive caller
 EX_TEMPFAIL = 75  # no slot within --max-wait
 EX_USAGE = 2
 EX_NOEXEC = 127
@@ -501,10 +515,85 @@ def queue(directory: Path, check_states: bool = True) -> tuple[list[str], list[s
     return waiting, stopped if known else None
 
 
-def register_waiter(directory: Path, label: str) -> Path | None:
-    """An entry in ``waiting/`` while this caller waits (information only: every failure is ignored).
-    Written under a draft name and published by rename, so --status never reads a partial entry."""
-    name = f"{os.getpid()}-{time.time_ns()}"
+class Turn:
+    """Oldest first: whether a caller that arrived at ``arrived`` (``time.time_ns``) has to leave the
+    free slots to callers that wait longer. Decided by each caller for itself from the entries in
+    ``waiting/``; nobody hands a slot over and no lock is involved, so a mistake costs order or a few
+    seconds, never the cap."""
+
+    def __init__(self, directory: Path, arrived: int):
+        self.directory, self.me = directory, (arrived, os.getpid())
+        self.seen: dict[str, bool] = {}  # the older waiters that held this caller back last time
+        self.since = 0.0  # since when these same ones do
+
+    def ahead(self) -> dict[str, bool]:
+        """The older waiters that still ask for a slot (entry name -> is it an --exclusive one)."""
+        found = {}
+        for path in (self.directory / WAITING).glob("*.wait"):
+            pid, _, arrived = path.name[:-len(".wait")].partition("-")
+            try:
+                key = (int(arrived), int(pid))
+                if key >= self.me or not 0 < key[1] < 2**31:
+                    continue
+                fd = open_slot(path, os.O_RDONLY)
+            except (OSError, ValueError):
+                continue
+            try:
+                if abs(time.time() - os.fstat(fd).st_mtime) < ENTRY_FRESH and pid_alive(key[1]):
+                    line = os.read(fd, 1000).decode("utf-8", "replace").rstrip("\n")
+                    found[path.name] = line.endswith(EXCLUSIVE_MARK)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+        return found
+
+    def blocked(self, paths: list[Path], exclusive: bool, max_load: float) -> str | None:
+        """The wait reason (WAIT_REASONS) when only older waiters keep this caller from a slot, else
+        None: then it tries, and ``take`` says what else is in the way."""
+        try:
+            ahead = self.ahead()
+        except OSError:
+            return None
+        reason = self.behind(ahead, paths, exclusive, max_load) if ahead else None
+        if reason is None:
+            self.seen = {}
+            return None
+        now = time.monotonic()
+        if ahead != self.seen:  # one of them was served or gave up: the others get their time again
+            self.seen, self.since = ahead, now
+        grace = QUEUE_GRACE + QUEUE_STEP * min(len(ahead) - 1, QUEUE_STEPS)
+        return reason if now - self.since < grace else None
+
+    def behind(self, ahead: dict[str, bool], paths: list[Path], exclusive: bool, max_load: float) -> str | None:
+        states = []
+        for path in paths:
+            try:
+                states.append(slot_state(path)[0])
+            except OSError:
+                continue  # unusable: nobody gets it
+        if gate_state(max_load)[0] == "closed":
+            if any(states) or any_held(above(self.directory, len(paths))):
+                return None  # the gate's wait
+            free = min(1, len(states))  # behind a closed gate one slot is eligible (``take_slot``)
+        else:
+            free = states.count(False)
+        if not free:
+            return None
+        ordinary = sum(not is_exclusive for is_exclusive in ahead.values())
+        if len(ahead) > ordinary and not any_held([self.directory / EXCLUSIVE]):
+            # Of the waiting exclusive callers one can start. While an exclusive run is in progress none
+            # can, and they hold nobody back.
+            if exclusive:
+                return "exclusive"
+            ordinary += 1
+        return "slots" if ordinary >= free else None
+
+
+def register_waiter(directory: Path, label: str, arrived: int | None = None) -> Path | None:
+    """An entry in ``waiting/`` while this caller waits, named after its pid and its arrival
+    (``time.time_ns``): its place in the order (``Turn``). Every failure is ignored. Written under a draft name and published by rename, so --status never reads a partial entry."""
+    name = f"{os.getpid()}-{time.time_ns() if arrived is None else arrived}"
     draft = directory / WAITING / f".{name}.draft"
     path = directory / WAITING / f"{name}.wait"
     try:
@@ -522,6 +611,15 @@ def register_waiter(directory: Path, label: str) -> Path | None:
             pass
         return None
     return path
+
+
+def refresh_waiter(entry: Path | None) -> None:
+    """Say that this caller still asks for a slot (``ENTRY_FRESH``)."""
+    if entry is not None:
+        try:
+            os.utime(entry, follow_symlinks=False)
+        except OSError:
+            pass
 
 
 def unregister_waiter(entry: Path | None) -> None:
@@ -566,6 +664,8 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
         # Of ``held``: slots above the count (left from a larger one) that a command still holds.
         "held_above": sum(s["state"] == "held" and s.get("above", False) for s in slots),
         "waiting": len(waiting),
+        # Of ``waiting``: --exclusive callers. Only one of them can run at a time.
+        "waiting_exclusive": sum(line.endswith(EXCLUSIVE_MARK) for line in waiting),
         # Waiters stopped by a signal (``ps`` state T): not part of ``waiting``, they ask for no slot until
         # continued. None (and ``stopped_waiters`` None) when ``ps`` gave no answer.
         "stopped": None if stopped is None else len(stopped),
@@ -681,9 +781,11 @@ def await_end(pid: int) -> None:
         queue.close()
 
 
-def log_end(directory: Path, pool: os.stat_result, command: int, start: bytes, admitted: float) -> None:
+def log_end(directory: Path, pool: os.stat_result, command: int, start: bytes, admitted: float,
+            locks: list[int] = ()) -> None:
     """Wait until the command (process ``command``, admitted at ``admitted`` on the monotonic clock) has
-    ended, then append the end line to the log. The work of the second detached process of an admission
+    ended, then close the lock descriptors ``locks`` (the slot is free unless a child of the command
+    still holds one) and append the end line to the log. The work of the second detached process of an admission
     (``note``). No alarm runs while it waits, a command may run for hours; writing the end line has
     LOG_WRITER_LIMIT seconds like every line. For those hours it leaves the caller's working directory,
     so that it keeps no folder or volume busy that the command itself has left, unless the pool is
@@ -691,8 +793,11 @@ def log_end(directory: Path, pool: os.stat_result, command: int, start: bytes, a
     if directory.is_absolute():
         os.chdir("/")
     await_end(command)
+    held = time.monotonic() - admitted
+    for fd in locks:  # before the log, which may hang
+        os.close(fd)
     end_after(LOG_WRITER_LIMIT)
-    write_line(directory, pool, *end_line(start, time.monotonic() - admitted))
+    write_line(directory, pool, *end_line(start, held))
 
 
 def log_folder(directory: Path, pool: os.stat_result) -> int | None:
@@ -768,11 +873,13 @@ def end_after(seconds: int) -> None:
     signal.alarm(seconds)
 
 
-def detach() -> None:
-    """Give up everything this process inherited: close every descriptor (the slot locks, the caller's
-    pipes and terminal) and put /dev/null on the standard ones. Raises OSError when the descriptors
+def detach(keep: list[int] = ()) -> None:
+    """Give up everything this process inherited: close every descriptor (the caller's pipes and
+    terminal, the slot locks except those in ``keep``, all above 2) and put /dev/null on the standard ones. Raises OSError when the descriptors
     cannot be listed: then nobody can say that all of them are closed."""
     for fd in [int(name) for name in os.listdir("/dev/fd")]:
+        if fd in keep:
+            continue
         try:
             os.close(fd)
         except OSError:
@@ -796,7 +903,7 @@ def leave_group() -> None:
         pass
 
 
-def note(directory: Path, event: str, **fields) -> None:
+def note(directory: Path, event: str, locks: list[int] = (), **fields) -> None:
     """Record an admission or a give-up in the admission log (macOS only) without waiting for the log.
 
     The line is built here, and a detached process appends it (``write_line``): a first child gives
@@ -811,7 +918,9 @@ def note(directory: Path, event: str, **fields) -> None:
     it waits until the command has ended and appends the end line (``log_end``). The caller is
     the process that becomes the command, so its pid is the command's. That process does not wait
     for the writer, so a line that is slow to write neither delays the end line nor counts as time
-    the command ran. Asleep in the kernel meanwhile, it costs a process and no CPU.
+    the command ran. Asleep in the kernel meanwhile, it costs a process and no CPU. It also keeps
+    the admission's lock descriptors ``locks`` open until then: a command that closes what it
+    inherited (ssh does, and its slot was free at once) keeps its slot all the same.
 
     Both find the pool by its path again, so the caller notes which directory that path names now
     (one ``stat``), and they write below that directory or not at all.
@@ -838,15 +947,17 @@ def note(directory: Path, event: str, **fields) -> None:
             os.waitpid(child, 0)
         else:
             end_after(LOG_WRITER_LIMIT)
-            detach()
+            detach(locks)
             for name in GROUP_SIGNALS:
                 signal.signal(getattr(signal, name), signal.SIG_IGN)
             if os.fork() == 0:
                 end_after(LOG_WRITER_LIMIT)
+                for fd in locks:
+                    os.close(fd)
                 write_line(directory, pool, day, line)
             elif event == "start" and os.fork() == 0:
                 leave_group()
-                log_end(directory, pool, caller, line, admitted)
+                log_end(directory, pool, caller, line, admitted, locks)
     except Exception:  # information only: whatever goes wrong here must not stop the command
         pass
     finally:
@@ -1078,7 +1189,13 @@ def unguarded(command: list[str], reason: str) -> int:
 
 
 def release(held: list[tuple[int, Path]]) -> None:
+    """Give the locks back, also when the process that waits for the command's end has a copy of the
+    descriptors (``note``; the command could not be started)."""
     for fd, _ in held:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
         os.close(fd)
     held.clear()
 
@@ -1181,10 +1298,12 @@ def main(argv: list[str] | None = None) -> int:
 
     label = single_line((args.label or os.path.basename(command[0]))[:120])
     if args.exclusive:
-        label = single_line(f"{label} [exclusive]")[:120]
+        label = label[:120 - len(EXCLUSIVE_MARK)] + EXCLUSIVE_MARK
     # Use the full budget if dividing a tiny positive wait rounds down to zero.
     interval = min(POLL, max_wait / 4 or max_wait) if max_wait else POLL
     started = time.monotonic()
+    arrived = time.time_ns()
+    turn = Turn(directory, arrived)
     # Seconds of waiting per reason (WAIT_REASONS): the time from one attempt to the next counts for
     # the reason the earlier one gave. In the start and gave_up lines of the log.
     waited_by = dict.fromkeys(WAIT_REASONS, 0.0)
@@ -1198,8 +1317,10 @@ def main(argv: list[str] | None = None) -> int:
                               follow_load=args.max_load is None and os.environ.get("HEAVY_SLOT_MAX_LOAD", "") == "")
     try:
         while True:
+            refresh_waiter(waiter)
             try:
-                blocked = take(paths, directory, args.exclusive, max_load, mine)
+                behind = turn.blocked(paths, args.exclusive, max_load)
+                blocked = behind or take(paths, directory, args.exclusive, max_load, mine)
             except OSError as exc:
                 release(mine)
                 now = time.monotonic()
@@ -1234,7 +1355,8 @@ def main(argv: list[str] | None = None) -> int:
             if not announced:
                 holders = "; ".join(h for h in (holder(p) for p in paths) if h)
                 gate, load = gate_state(max_load)
-                why = ("exclusive run" if blocked == "exclusive"
+                why = ("older callers first" if behind
+                       else "exclusive run" if blocked == "exclusive"
                        else f"load {load:.2f} >= max_load {max_load:g}" if blocked == "load" and load is not None
                        else "no free slot")
                 warn(f"heavy-slot: {why}, waiting (holders: {holders or 'unknown'})")
@@ -1242,7 +1364,7 @@ def main(argv: list[str] | None = None) -> int:
                 warn(f"heavy-slot: {others} other caller(s) waiting. The wait counts against "
                      "every time limit around this call: put a limit inside (heavy-slot -- timeout SECONDS "
                      "COMMAND) and start a long run in the background")
-                waiter = register_waiter(directory, label)
+                waiter = register_waiter(directory, label, arrived)
                 announced = True
             if max_wait:
                 remaining = max_wait - (time.monotonic() - started)
@@ -1281,8 +1403,8 @@ def main(argv: list[str] | None = None) -> int:
     waited = time.monotonic() - started
     if announced:
         warn(f"heavy-slot: got {path.name} after {waited:.0f} s")
-    note(directory, "start", slot=path.name, waited_s=round(waited, 1), waited_by=rounded(waited_by),
-         label=label, cmd=shown_command(command), exclusive=args.exclusive)
+    note(directory, "start", locks=[f for f, _ in parked], slot=path.name, waited_s=round(waited, 1),
+         waited_by=rounded(waited_by), label=label, cmd=shown_command(command), exclusive=args.exclusive)
     try:
         # One slot is SLOT_WIDTH CPUs wide, for an exclusive run too.
         return become(command, path.name, pool, fd, extra=[f for f, _ in parked if f != fd], width=True)

@@ -89,6 +89,23 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   middle of an attempt keeps the lock it had just taken. Without an answer from `ps`
   every live entry counts as waiting and the stopped ones are unknown (`--status`: a `stopped
   unknown …` line; `--json`: `stopped` and `stopped_waiters` null).
+- **Order** (2026-12-28). Waiting callers are served oldest first, by the time they called;
+  `--exclusive` ones among themselves too. Before, whoever asked first after a slot got free had it,
+  and long waiters were overtaken again and again. Nobody hands slots out: before each attempt a
+  caller looks at the older entries in `waiting/`, and while there are no more free slots than
+  older waiters it leaves the slots to them (`older callers first, waiting`; in the log the reason
+  is `slots`, or `exclusive` between two exclusive callers). A new caller queues up behind the
+  waiting ones in the same way. The order holds a free slot back for seconds, never for good:
+  - An entry counts only while its process lives and has refreshed it (its modification time, with
+    every attempt) in the last 10 s. So a dead waiter does not count, and a stopped one no longer.
+  - An exclusive waiter counts only while `exclusive.lock` is free, and all of them count as one: one
+    can start. While an exclusive run is in progress the others hold back no ordinary caller.
+  - A caller that was held back by the same older waiter for 5 s although a slot was free
+    takes it; with several older waiters after 4 s more for each further one, 25 s at most, so
+    the next in line comes first. That covers an older waiter that cannot use the slot (a smaller `--slots`, a lower
+    `--max-load`) or was stopped a moment ago.
+  - Callers that already waited when this version was installed do not refresh their entry: they
+    count for 10 s at most and otherwise compete by chance as before.
 - **Exclusive runs** (changed 2026-12-10). `--exclusive` is for runs of which a host takes one at
   a time: load tests and benchmarks. The caller takes `<dir>/exclusive.lock` and then a slot like
   every other caller (same load gate, same width). The command holds both to its end; nested
@@ -122,8 +139,9 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   `exclusive held …` line while an exclusive run is in progress, one
   `waiting …` line per waiter and one `stopped …` line per stopped waiter. `--status --json` prints
   `host`, `cores`, `load1`, `max_load`, `gate`, `slots`, `held`, `held_above`, `waiting` (stopped
-  waiters left out), `stopped`, `exclusive`, `slot_states`, `waiters` and `stopped_waiters`;
-  coord-watchdog sends `load1 cores slots held held_above waiting stopped max_load` with its work-app
+  waiters left out), `waiting_exclusive` (the `--exclusive` ones among them, told by the end of their
+  label; the work app counts them as one at most), `stopped`, `exclusive`, `slot_states`, `waiters` and `stopped_waiters`;
+  coord-watchdog sends `load1 cores slots held held_above waiting waiting_exclusive stopped max_load` with its work-app
   heartbeat and reports a waiter stopped for an hour (`waiter-stopped`)
   (`held_above` only when the status has it), and the work app places runs
   with host `any` on the less loaded host (work-ledger `docs/runs-api.md`, "Host placement").
@@ -185,8 +203,9 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   newline, and the next one follows on the same line: `--stats` reads every whole record of
   such a line.
   The log is information only, and no caller waits for it. heavy-slot builds the line, and a
-  detached process appends it: a first child closes everything it inherited (the slot locks, the
-  caller's pipes and terminal), starts the writer and exits, and heavy-slot waits only for that
+  detached process appends it: a first child closes everything it inherited (the
+  caller's pipes and terminal; of the slot locks a copy stays with the process that waits for the
+  command's end, see "Behaviour"), starts the writer and exits, and heavy-slot waits only for that
   child before it becomes the command or gives up: about 3 ms (on the Studio a median of 2.8 ms
   and a longest of 4.4 ms in 300 calls; 2.1 ms before the end line had its own process). So the
   writer holds no slot, keeps no pipe open
@@ -313,7 +332,15 @@ a slot was free.
 - The slot stays taken as long as any process holding that descriptor
   lives: the command and the children it starts without closing inherited
   descriptors (shell children do; Python's `subprocess` closes them by
-  default). The kernel releases the lock when the last of them exits in any
+  default). On macOS it also stays taken until the command itself has ended when the command closes
+  the descriptor (since 2026-12-28): `ssh` closes everything it inherited, and `heavy-slot --exclusive --
+  ssh …` ran without its slot. The detached process that waits for the command's end to
+  write the end line ("Admission log") keeps a copy of the lock descriptors until then. It is no
+  parent of the command: the command still has heavy-slot's pid, terminal and process group, so signals,
+  Ctrl-Z and the exit status need no forwarding. If that process is killed, the command's own
+  descriptor holds the slot as before; if the command is killed, the process sees it and lets go.
+  When neither it nor `/dev/fd` is to be had, and on other systems, a command that closes the descriptor
+  loses its slot. The kernel releases the lock when the last of them exits in any
   way, also `kill -9`, so a slot never stays stale. A daemon started from a
   shell inside the slot keeps the slot until it stops; `--status` then shows
   the original holder line.
@@ -353,8 +380,7 @@ a slot was free.
   (`exec 3>&1`), and a closed standard stream stays closed. If no move is
   possible it stays where it is when that is above 2; if it sits on fd 0-2,
   heavy-slot gives the slot back and runs the command without one (the
-  second fail-open case, `WARNING` as above). A command that closes every
-  inherited descriptor drops the slot early. SIGPIPE and SIGXFSZ get their
+  second fail-open case, `WARNING` as above). SIGPIPE and SIGXFSZ get their
   default disposition back (Python ignores them).
 - Exit codes of heavy-slot itself: 75 no slot in time, 127 the command
   cannot be started, 2 usage error. A failed launch releases a newly

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The heartbeat `watchdog-<host>` carries `waiting_exclusive=<n>`, the part of `waiting` that asks
+  for the exclusive place (from `heavy-slot --status --json`; no token with an older heavy-slot).
+  An older work app ignores it.
+
 - A failed read of the work app no longer resolves the open findings that come from it
   (`report-unacked`, `run-unknown`, `worker-stuck`, `heartbeat-stale`, `primary-stale`; so far only
   `coord-stale` was kept), and a failed usage read no longer resolves `usage-stale`. One failed cycle used to end them and report them again as new, and

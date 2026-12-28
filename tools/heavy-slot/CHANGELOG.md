@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Waiting callers are served oldest first, `--exclusive` ones too; so far chance decided, and long
+  waiters were overtaken again and again. Each caller looks at the older entries in `waiting/` before it tries.
+  Dead and stopped waiters, exclusive ones behind a running exclusive run, waiters of an older version
+  and ones that cannot use the free slot hold nobody back for more than seconds (README, "Order").
+  Ordinary callers still never wait for an exclusive run in progress.
+- A command that closes inherited descriptors keeps its slot (macOS): `heavy-slot --exclusive -- ssh …`
+  lost it at once, and "exclusive" measurements overlapped. The detached process that writes
+  the end line now holds the locks too, until the command has ended. The command is still
+  heavy-slot's own process, so signals, stop and continue, terminal and exit status are as before.
+- `--status --json` has `waiting_exclusive`, the `--exclusive` callers among `waiting`. A long label no
+  longer cuts the `[exclusive]` mark off.
+
 - The end line survives a kill of the command's whole process group (ops-meta
   `reviews/session-patterns-20261215.md`, proposal 5: 192 of 1 936 admissions from 2026-12-09 to
   15 had no end line; since the end line exists, 102 of 197 runs of Codex workers lacked it,
