@@ -180,15 +180,19 @@ has the procedure and the topic list.
   Spawn workers directly (a lead agent that spawns sub-agents hands back early
   and loses them). Workers never see your conversation: briefs are
   self-contained.
-- **Codex implementations** use GPT-6.3 Astra on the OpenAI subscription.
+- **Implementations, workers and clerks** run on Claude Opus 5.6 at high effort
+  (owner 2026-12-28): the work app's default for a run without model and account.
+  Codex (GPT-6.3 Astra) stands in only when Claude does not answer or no
+  Claude account has room. Name `--model claude-opus-5-6 --effort high` for work Codex
+  cannot do (operations, native apps): such a run waits for Claude instead.
   **Reviews** use Claude Opus 5.6 at high effort first, also for work Claude
   implemented, and GPT-6.3 Astra at high only when a second attempt failed too
-  (owner 2026-12-28; `cross-agent-review-cycle`, **Reviewer selection**). Claude
-  escalations require an explicit owner request.
+  (owner 2026-12-28; `cross-agent-review-cycle`, **Reviewer selection**).
+  A Claude model above Opus 5.6 requires an explicit owner request.
 - **OpenAI model floor** (owner 2026-11-18): nothing below GPT-6.2 in any
   role except the Daybreak model of an explicitly requested Daybreak security
   review (`cross-agent-review-cycle`, **Models and effort**). `gpt-6.3-astra`
-  at `high` is the default for implementations. Request it with
+  at `high` is the default for Codex implementations. Request it with
   `work run create … --model gpt-6.3-astra --effort high` and verify the app's
   admitted model and effort in the runner's start log.
 
@@ -199,7 +203,7 @@ campaign's values, because workers see nothing else.
 
 | Setting | Default | Example: a client frontend deep cleanup (owner, 2026-11-11) |
 |---------|---------|-----------------------------------------------------------|
-| Codex worker | `gpt-6.3-astra` at `high` | same |
+| Worker | `claude-opus-5-6` at `high`; as the stand-in `gpt-6.3-astra` at `high` | same |
 | Review | `claude-review-loop` with Claude Opus 5.6 at high, through `agent-run review --reviewer claude` for Codex workers; fallback GPT-6.3 Astra at high | same |
 | Delivery | Codex delivers its own work after relay review; Claude implement runs use a clerk. Push only the integration branch and deploy as authorized | open a merge request only; people merge in the GitLab web UI |
 

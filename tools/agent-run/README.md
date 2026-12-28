@@ -89,7 +89,8 @@ before the start; 75 lock held or start blocked; 78 local precheck failed.
 
 ### Launch (as `katharina/run.sh` and `codex/run.sh` did)
 
-The work app chooses pool, account, model and effort at `start`. The runner takes each model
+The work app chooses pool, account, model and effort at `start`: Claude Opus 5.6 at high effort for workers,
+implementations and clerks that name no model or account, Codex only when Claude is out (owner 2026-12-28). The runner takes each model
 and effort value from `dispatch` first, even if the `attempt` or brief specifies another value.
 An active `work flag set account_override codex --reason "use Codex"` sends new worker, scout,
 implement and clerk attempts to the named pool at admission. The Codex override defaults to GPT-6.3 Astra at high
@@ -99,13 +100,13 @@ pool stays on the attempt, and the runner logs the attempt's note, such as
 flag with `work flag clear account_override`.
 It fills gaps from `attempt`. For Codex, if both app fields for a setting are empty, the first
 15 lines of the brief can supply `codex-model: gpt-6.3-astra` or `codex-effort: high`.
-With no model specified the launcher uses GPT-6.3 Astra. Missing effort defaults to high
+On Codex, with no model specified, the launcher uses GPT-6.3 Astra. Missing effort defaults to high
 for implementations and medium for other Codex jobs. Explicit values take precedence.
 Use `--model gpt-6.3-astra --effort high` to request both explicitly for an implementation.
 Verify `codex model=gpt-6.3-astra effort=high` in its start log. An older Work App can
 still admit a pool's Sol default for an unpinned run. The admitted model wins.
-The start log line names what was used, e.g. `claude pool=claude model=claude-opus-5-5
-effort=medium`; `effort=-` means no `--effort` was passed (the provider's default).
+The start log line names what was used, e.g. `claude pool=claude model=claude-opus-5-6
+effort=high`; `effort=-` means no `--effort` was passed (the provider's default).
 
 - **Claude** (`claude`, `claude-katharina`): `claude -p --permission-mode auto --model <m>
   [--effort <e>]`, brief on stdin, cwd `~/workspaces`, absolute nice 5, `claude auth status`

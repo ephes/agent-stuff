@@ -75,7 +75,7 @@ first review verdict) and stay cheap where the work is mechanical.
 | Role | Default | Step up when |
 |------|---------|--------------|
 | Orchestrator / plan | the session's own model | the design is open and a wrong shape costs a rewrite |
-| Implementer | `gpt-6.3-astra` at high | simplify the design if repairs fail |
+| Implementer | `claude-opus-5-6` at high (owner 2026-12-28; stand-in `gpt-6.3-astra` at high) | simplify the design if repairs fail |
 | Reviewer, all rounds | `claude-opus-5-6` at high (fallback `gpt-6.3-astra` at high) | keep the same reviewer for the repair |
 
 - `REVIEWER_MODEL` is read by this skill. `ORCHESTRATOR_MODEL`,
