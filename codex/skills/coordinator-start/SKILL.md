@@ -205,7 +205,7 @@ The coordinator keeps this name while it works on single items itself
 The version is this session's fence for its whole life: it never re-reads it
 to keep writing. Every write for the topic carries `--coordination
 <topic>@<version>` (or `WORK_COORDINATION`), every `work coord update` its
-`--version`. `agent-run` (`plan-round`, starting a run) does not send the
+`--version`. `agent-run` (`plan-round`) does not send the
 fence yet: run it only after the check's fenced heartbeat succeeded, in the
 same check, and create runs with `work run create ... --coordination
 <topic>@<version>` first. Exit 1 with `coordination_replaced` (HTTP 412) means the owner
@@ -479,10 +479,6 @@ command after 10 minutes), never detached with `nohup` or `&`:
 A proposed session leaves out `--version` (also at `status`) and `--place`:
 nothing is sent, and the loop ends once the register names this session as
 lead. Then start it with the version; the old lead's loop does not hold it up.
-While a campaign runs that needs new workers started, add `--max-s 3000`, so the
-whole prompt runs about every hour; when the campaign starts or ends, stop the
-running loop (`TaskStop` on its background task) and start it with or without
-the option.
 
 **When it ends**, read its output and act by its exit code; the app calls every
 exit but 0 `failed`, which is no error here. "The prompt" is the
@@ -494,7 +490,7 @@ start it with the new version.
 | Exit | Meaning | What the session does |
 |------|---------|-----------------------|
 | 0 | `Neu`: confirmed news | Step 0 of the prompt and the steps the listed lines concern, then start again |
-| 4 | full check due (110 minutes after the last one), with everything still open | The whole prompt, then start again. It covers what the tool does not read: deadlines, new and mail to-dos, watchdog notes, supply, the morning bundle |
+| 4 | full check due (50 minutes after the last one), with everything still open | The whole prompt, then start again. It covers what the tool does not read: deadlines, new and mail to-dos, watchdog notes, supply, the morning bundle. `Alt` (once a week): check these items and questions live, close or move on the items, withdraw settled or moot questions; one that only the owner can still decide stays open. Never a list for the owner |
 | 3 | `coordination_replaced` | Send and write nothing more for the topic, do not start again, tell the owner |
 | 6 | this coordination's loop already runs on this host | Nothing |
 | other | stopped, crashed or wrongly called | Start again; ends the same way twice: say so in chat and check at every owner message |
@@ -547,6 +543,12 @@ least 5 minutes ahead). The slot is known before the call, so it can be
 recorded first. The prompt's first two lines decide what is current, as
 above. Every prompt of this skill (the journal prompt included) names this
 in its step 0, so a firing after a compaction still finds it.
+
+An open question must not hold the chain: ask in chat, end the turn and go on
+with everything else. Use a question tool that pauses the turn
+(`request_user_input`) only with its time limit (`autoResolutionMs`). Results
+of a check stay in this chat and the work app; send none to the bot
+`chief_of_staff` (Jochen, 2026-12-22).
 
 Happy lists and cancels scheduled messages (checked in Happy 2026.12.5; both
 are deferred tools, so search for them by name when they are not loaded):
@@ -637,7 +639,7 @@ handle worker results; scheduled checks fire between turns.
 ## Periodic check prompt (Stamm, work app)
 
 ```text
-Periodic coordinator check (coordinator-start) v11 (work app, Stamm stamm).
+Periodic coordinator check (coordinator-start) v12 (work app, Stamm stamm).
 Fence: stamm@<version> session <session id> (<client> <host> <user> <folder>); "unregistered" before registration.
 Valid only while ~/.config/coordination/source says workapp; otherwise replace this job with the v1.1 prompt in
 coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/coordination is frozen (read only).
@@ -737,25 +739,31 @@ coordinator-start file-flow.md. The old directory ~/workspaces/ws-work-planning/
    --dry-run (one implement run per repo, skip list and open repos excluded); new scouts and workers:
    work run create <name> --kind scout|worker --item <slug> --brief-file <file> --no-integrates for read-only work;
    for a delivering worker use --kind worker --repo owner/name --integrates and a brief with brief-kind: code
-   or brief-kind: deploy (authorized service, hosts, window and restrictions). Then start it
-   detached on its host: nohup ~/projects/agent-stuff/tools/agent-run/bin/agent-run <name> >/dev/null 2>&1 &
+   or brief-kind: deploy (authorized service, hosts, window and restrictions). Then only
+   work run assign <name> --host studio|atlas (multi-agent-coordination, Coordination state).
    Keep implement runs queued before the Codex reset, within the owner's mandate. Stop all starts:
    work flag set dispatch_paused true --reason "<why>" (work flag clear dispatch_paused to resume).
 6. Coordinations: work coord list. An open handover waits for the owner: remind the owner once in chat. A coordination
    whose sign of life is stale (or a coord-stale note on coord-watchdog): offer it in chat ("Soll ich sie hier
    übernehmen, oder startest du sie neu?"), never take it over unasked (coordinator-start section 6).
+   Happy daemon on studio: ~/.local/bin/happy-agent-env check (exit 2: not running). Down for 30 minutes (last line of
+   ~/.happy/agent/observation/agent.log): restart it without asking (Jochen, 2026-12-28), only with
+   ~/.local/bin/happy-agent-env reload, never happy-agent reload/start; it also starts a stopped daemon. Over ssh it
+   would lose the keychain: there run the same command as a one-off launchd job in gui/$(id -u). Verify with check
+   (on failure ~/.happy/agent/reload.log), then tell Jochen.
    Update state and nominations once if needed (work coord update stamm --version <version> --state "...").
    After all affected updates succeed, work inbox ack <entry-id> --coordination stamm@<version>
    --result "<result reference>" for each reviewed entry only. Use the pinned version. Stop on 412.
 7. Report briefly in German in chat only when something changed (finished runs, merges, pauses, failures,
-   owner questions). Record owner instructions and outcomes in the work app (state, item notes). Read an old
+   new owner questions; a question already asked is no news). Record owner instructions and outcomes in the work app (state,
+   item notes). Read an old
    session transcript only for a concrete gap, only the passages needed (coordinator-start section 4).
 ```
 
 ## Periodic check prompt (topic)
 
 ```text
-Periodic coordinator check (coordinator-start) topic v6 (<topic>).
+Periodic coordinator check (coordinator-start) topic v7 (<topic>).
 Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>); "proposed" while waiting for the owner.
 0. Proposed: work coord show <topic> --json; once lead.session is this session, recreate this job with its version
    (coordinator-start section 8) and continue; until then read only: no write of any step, report in chat only.
@@ -805,15 +813,15 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
    "Abgleich (<topic>, <date>): <what was found, evidence>", and put what only the owner can check into one
    acceptance request per check (work ask
    <first slug> "<what to check>" --kind acceptance --also <the other slugs>). Dispatch only within the mandate
-   (work run create ... --coordination <topic>@<version>, then agent-run, only after step 0 succeeded in this
-   check; only on pools whose approval in the Lage says ERLAUBT for that work, coordinator-start section 5); clerks, the
+   (work run create, then work run assign, both with --coordination <topic>@<version>, only after step 0 succeeded in
+   this check; only on pools whose approval in the Lage says ERLAUBT for that work, coordinator-start section 5); clerks, the
    scheduler, usage, watchdog and repos-sync stay with the Stamm.
 4. State: when something material changed, one work coord update <topic> --version <version> --state "..." (Ziel,
    Stand, Offen, Nächster Schritt, "Für Jochen:" lines for [Journal]'s daily selection; "dringend" for urgent ones).
    After all affected updates succeed, work inbox ack <entry-id> --coordination <topic>@<version>
    --result "<result reference>" for each reviewed entry only. Use the pinned version. Stop on 412.
-5. Report briefly in German in chat only when something changed. Record owner instructions in the state or on the
-   items. Read an old session transcript only for a concrete gap, only the passages needed (coordinator-start
+5. Report briefly in German in chat only when something changed; a question already asked is no news. Record
+   owner instructions in the state or on the items. Read an old session transcript only for a concrete gap, only the passages needed (coordinator-start
    section 4).
 ```
 
@@ -829,7 +837,7 @@ Fence: <topic>@<version> session <session id> (<client> <host> <user> <folder>);
   `de.wersdoerfer.agent-run-schedule` (every minute, acts only on the
   `scheduler_host`). Local state `~/.local/state/agent-run/`; `agent-run
   status [name]` shows the local attempts.
-- Run records: `work run list|show|create|ack|restart|cancel|release|resolve-intent`,
+- Run records: `work run list|show|create|assign|ack|restart|cancel|release|resolve-intent`,
   flags `work flag list|set|clear`, heartbeats `work heartbeat <agent>` and
   `work heartbeats` (work-ledger `docs/runs-api.md`).
 - Register: `work coord list|show|register|update|propose|withdraw`, daily

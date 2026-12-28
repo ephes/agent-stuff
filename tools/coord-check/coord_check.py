@@ -40,6 +40,8 @@ JOURNAL = "journal"
 BEAT = "Lebenszeichen"
 OUTAGE_CHECKS = 3  # consecutive checks a part must be unreadable before that is news
 HUNG_RUN_S = 15 * 60
+OLD_S = 7 * 86400  # an item or question untouched this long is old; also how often a topic is told
+OLD_STAGES = "designed,prototype,implementing,reviewed,local,pushed,blocked"
 LOCK_WAIT_S = 15  # a loop whose session just died needs a moment to notice
 TICK_S = 5.0  # how often a waiting loop looks at its session
 OWNER_FLAGS = ("dispatch_paused", "account_override")
@@ -99,6 +101,11 @@ def site_value(name: str) -> str:
 
 
 # --- the session this loop belongs to
+
+
+def age_s(iso: str) -> float:
+    then = datetime.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return (datetime.datetime.now(datetime.timezone.utc) - then).total_seconds()
 
 
 def ps(pid: int, field: str) -> str:
@@ -175,6 +182,21 @@ class Reader:
             raise Unreadable(f"work {argv[0]}: unvollständige Antwort")
         return found
 
+    def item(self, slug: str) -> dict:
+        key = ("show", slug)
+        if key not in self.cache:
+            try:
+                _, out, _ = run(["work", "show", slug, "--json"], self.args.command_timeout_s)
+                self.cache[key] = json.loads(out)["item"]
+            except Unreadable as exc:
+                self.cache[key] = exc
+            except (ValueError, KeyError, TypeError):
+                self.cache[key] = Unreadable(f"work show {slug}: unerwartete Antwort")
+        found = self.cache[key]
+        if isinstance(found, Unreadable):
+            raise found
+        return found
+
     def coordinations(self) -> list[dict]:
         return self.rows("coordinations", "coord", "list")
 
@@ -184,15 +206,9 @@ class Reader:
     def mine(self, slug: str | None, project: str | None = None) -> bool:
         """Whether an item belongs to this coordination; the Stamm covers projects without a lead."""
         if project is None and slug:
-            key = ("show", slug)
-            if key not in self.cache:
-                try:
-                    _, out, _ = run(["work", "show", slug, "--json"], self.args.command_timeout_s)
-                    self.cache[key] = json.loads(out)["item"]["project"]
-                except (Unreadable, ValueError, KeyError, TypeError):
-                    self.cache[key] = None
-            project = self.cache[key]
-            if project is None:
+            try:
+                project = self.item(slug)["project"]
+            except (Unreadable, KeyError):
                 return True  # better one line too many than one that nobody sees
         for c in self.coordinations():
             if (c["lead"] or {}).get("session") and (project == c["slug"] or project in c["projects"]):
@@ -216,15 +232,13 @@ class Reader:
                 for r in found if self.my_run(r)]
 
     def hung(self):
-        now = datetime.datetime.now(datetime.timezone.utc)
         lines = []  # an attempt that never sent a heartbeat counts from its start; a queued run has none
         for r in self.rows("runs", "run", "list", "--active"):
             attempt = r["current_attempt"] or {}
             beat = attempt.get("heartbeat_at") or attempt.get("started_at")
             if not beat:
                 continue
-            age = now - datetime.datetime.fromisoformat(beat.replace("Z", "+00:00"))
-            if age.total_seconds() > HUNG_RUN_S and self.my_run(r):
+            if age_s(beat) > HUNG_RUN_S and self.my_run(r):
                 lines.append(r["name"])
         return lines
 
@@ -264,6 +278,15 @@ class Reader:
         found = [line.rsplit("/", 1)[-1].partition(":") for line in out.splitlines()]
         return [f"{name}: {status.split(chr(34))[3]}" for name, _, status in found if not status.endswith('"ok"')]
 
+    def old_items(self):
+        return [i["slug"] for i in self.rows("items", "items", "--kind", "software", "--stage", OLD_STAGES)
+                if age_s(i["updated_at"]) > OLD_S and self.mine(i["slug"], i["project"])]
+
+    def old_questions(self):
+        return [i["slug"] for i in self.rows("items", "items", "--needs-owner") if self.mine(i["slug"], i["project"])
+                and any(q["status"] == "open" and age_s(q["created_at"]) > OLD_S
+                        for q in self.item(i["slug"])["requests"])]
+
     def takeover(self):
         for c in self.coordinations():
             if c["slug"] == self.topic and (c["lead"] or {}).get("session") == self.args.session:
@@ -284,9 +307,9 @@ class Reader:
             parts["Dringend"] = self.urgent
         return parts
 
-    def sections(self) -> dict:
+    def sections(self, parts: dict | None = None) -> dict:
         found = {}
-        for name, read in self.parts().items():
+        for name, read in (self.parts() if parts is None else parts).items():
             try:
                 found[name] = sorted(set(read()))
             except Unreadable as exc:
@@ -383,6 +406,21 @@ class Loop:
         self.save()
         return news
 
+    def show_old(self) -> None:
+        """Once a week per topic, with a full check: what nothing moved for a week, slugs only."""
+        told = self.path.with_name(f"{self.args.topic}.old")
+        if self.args.version is None or (told.exists() and time.time() - told.stat().st_mtime < OLD_S):
+            return
+        reader = Reader(self.args)
+        old = reader.sections({"Einträge": reader.old_items, "Fragen": reader.old_questions})
+        for name, slugs in old.items():
+            if isinstance(slugs, Unreadable):
+                print(f"nicht lesbar: Alt, {name}: {slugs}")
+            elif slugs:
+                print(f"Alt (über 7 Tage), {name}, live prüfen: {' '.join(slugs)}")
+        if not any(isinstance(slugs, Unreadable) for slugs in old.values()):
+            told.touch()  # else again with the next full check
+
     def report(self, news: dict[str, list[str]], due: bool) -> int:
         show_lage()
         if news:
@@ -391,6 +429,7 @@ class Loop:
         if due:
             print("Volle Prüfung fällig. Offen:" if any(self.known.values()) else "Volle Prüfung fällig.")
             show(self.known)
+            self.show_old()
             self.full_at = time.time()
             self.save()
         for name, error in self.errors.items():
@@ -486,9 +525,9 @@ def parser() -> argparse.ArgumentParser:
             c.add_argument("--session-pid", type=int, help="the session's process (default: the ancestor claude)")
             c.add_argument("--interval-s", type=float, default=1800)
             c.add_argument("--confirm-s", type=float, default=60, help="pause before a change is read again")
-            c.add_argument("--max-s", type=float, default=6600,
-                           help="end at the latest this long after the last full check (default 110 minutes; the "
-                                "Bash tool stops a background command after 2 hours)")
+            c.add_argument("--max-s", type=float, default=3000,
+                           help="end at the latest this long after the last full check (default 50 minutes: "
+                                "the session's prompt cache lasts an hour)")
     return p
 
 

@@ -345,6 +345,7 @@ work run create NAME --kind worker|scout|implement|clerk|weekly --item SLUG --br
     --integrates|--no-integrates [--repo owner/name] [--parent RUN]
 work run list [--state S] [--kind K] [--item SLUG] [--unacknowledged] [--active] [--since ISO] [--json]
 work run show NAME [--json]            # report, attempts, handoff, cleanup
+work run assign NAME --host studio|atlas  # starts it (worker, scout): that host's agent-run deliver
 work run ack NAME --attempt UUID       # after handling a finished attempt (attempt-exact)
 work run restart|cancel NAME           # coordinator; nothing restarts by itself, except runs a shutdown, reboot or logout killed (agent-run after-boot; not cancelled or acknowledged ones)
 work run release NAME --reason "dropped <why>"
@@ -359,9 +360,9 @@ Each run has an owner-only, read-only page `/runs/<name>/` (brief, attempts
 with host, pool, model, exit code and report, parent and child runs, merge
 SHA); item pages and the System page link to it.
 
-Starting, reporting and handoffs are `agent-run`'s job
-(`~/projects/agent-stuff/tools/agent-run/bin/agent-run <name>`), not `work run
-start|finish` by hand. Flags: `dispatch_paused` (no start anywhere),
+Starting, reporting and handoffs are `agent-run`'s job after `work run
+assign` (`multi-agent-coordination`), not `work run start|finish` by hand.
+Flags: `dispatch_paused` (no start anywhere),
 `account_override` (pool for new worker, scout, implement and clerk attempts), `scheduler_host`,
 `watchdog_primary`. The server redacts every text written to a run with its
 secret check; briefs still carry no secrets.

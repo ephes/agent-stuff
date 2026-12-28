@@ -5,6 +5,13 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Coordination rules after the system check of 2026-12-28: a coordination in Happy never waits inside a
+  question and reports to no bot, the Stamm restarts a stopped Happy daemon itself, runs are only assigned and
+  never started from a loop of a session, every restriction in a brief names its source and every ban its end
+  (`multi-agent-coordination`, `coordinator-start`). `coord-check` wakes after 50 instead of 110 minutes and
+  names old items and questions once a week. Running coordinations take the new prompts (Stamm v12, topic v7)
+  with the next `coordinator-start`.
+
 - Reviews: the first reviewer is Claude Opus 5.6 high through `claude-review-loop`, also for work Claude
   implemented; GPT-6.3 Astra high is the fallback when a second attempt failed too (owner 2026-12-28, to
   spare the OpenAI subscription). A run reviews on its own account, a session outside runs on

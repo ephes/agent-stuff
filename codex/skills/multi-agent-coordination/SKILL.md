@@ -30,9 +30,13 @@ instead of this section.
 
 - **Every run is a work-app record**: `work run create <name> --kind
   worker|scout|implement|clerk|weekly --item <slug> --brief-file <file>
-  --integrates|--no-integrates [--repo owner/name]`, started by
-  `~/projects/agent-stuff/tools/agent-run/bin/agent-run <name>` on studio or
-  atlas. The work app picks pool, account, model and effort at `start` from
+  --integrates|--no-integrates [--repo owner/name]`, then only `work run
+  assign <name> --host studio|atlas` (`implement` and `clerk`: **Supply**
+  does it): that host's `agent-run deliver` (every 5 minutes, up to 3 runs)
+  starts it detached and retries a blocked start. Take the less loaded host
+  (`work hosts`) unless the task needs one. Never start runs from a loop
+  or background command of your session: they die with it. The work app picks
+  pool, account, model and effort at `start` from
   **Quota pacing** (an `implement` run has no fixed account) and records the
   attempt, heartbeat, report and result. Briefs reference `rules/common.md`
   and `rules/std.md` as binding instead of copying them.
@@ -422,8 +426,7 @@ applies these rules and reserves capacity atomically across coordinators.
 ## Periodic checks
 
 - While a campaign runs, check every 30-60 minutes (a coordination in Claude
-  Desktop: `tools/coord-check` as a background command, with `--max-s 3000` for
-  an hourly full check while workers have to be started, because a cron job or
+  Desktop: `tools/coord-check` as a background command, because a cron job or
   `/loop` keeps Desktop from starting new sessions; Codex: its scheduler or
   herdr): unconsumed owner responses, running
   and finished runs, clerks and the merge backlog, usage, then dispatch the
@@ -492,6 +495,10 @@ add-on) and:
   rules. For a deploy name the service, target hosts, windows and restrictions.
   Create a direct-delivery worker or implementation run with `--repo owner/name`
   and `--integrates`. Change the blocks in the repo and reference them in briefs.
+- **Every restriction names its source**: „Jochen, <date>“ with what it
+  referred to, the rule or finding behind it, or „Annahme“. An assumption blocks nothing, and every ban says when
+  it ends („kein Deploy, bis das Review durch ist; dann ausliefern“). The same
+  holds for a coordination's state.
 - **No review command in a brief**: the work app picks the provider at the
   start (`account_override` can change it), and the way to the reviewer differs:
   Claude runs start `claude-review-loop` themselves, Codex runs use the review

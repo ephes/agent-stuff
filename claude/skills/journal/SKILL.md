@@ -375,8 +375,8 @@ the owner starts with another topic, bring the bundle at its end. On
 `coordinator-start` section 8 keeps exactly one recurring check. In Claude
 Desktop that is `coord-check loop journal` as a background command, no cron
 job: it wakes the session for inbox entries, answers and new `dringend` lines,
-and at least every 110 minutes for this whole prompt (so the morning bundle comes
-up to two hours after 07:00, or earlier in the owner's first conversation).
+and at least every 50 minutes for this whole prompt (so the morning bundle comes
+up to an hour after 07:00, or earlier in the owner's first conversation).
 Elsewhere the check is this prompt on the schedule `27,57 * * * *`:
 
 ```text

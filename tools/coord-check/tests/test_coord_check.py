@@ -98,6 +98,8 @@ class Fixture(unittest.TestCase):
             "run list --unacknowledged": {"runs": []},
             "run list --active": {"runs": []},
             "items --runs-ended": {"items": []},
+            "items --kind software": {"items": []},
+            "items --needs-owner": {"items": []},
             "usage status": {"windows": [{"provider": "codex", "account": "", "window_label": "W", "stale": False}]},
             "flag list": {"flags": []},
             "coord list": {"coordinations": [coordination("stamm", "me"), coordination("garten", "me", ["beet"])]},
@@ -208,6 +210,44 @@ class LoopTests(Fixture):
         self.assertTrue(out.startswith("nicht lesbar: Lage: "), out)
         self.assertEqual(self.main("once", "garten")[0], cc.EX_UNREADABLE)
         self.assertIn("coord-check", out)
+
+    def test_the_default_wakes_the_session_before_its_cache_expires(self):
+        args = cc.parser().parse_args(["loop", "garten", "--session", "me"])
+        self.assertLessEqual(args.max_s + args.confirm_s, 55 * 60)
+
+    def test_old_items_and_questions_come_with_a_full_check_once_a_week_per_topic(self):
+        def ago(days):
+            return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).isoformat()
+
+        def item(slug, days, project="beet"):
+            return {"slug": slug, "project": project, "updated_at": ago(days)}
+
+        def asked(status, days):
+            return {"item": {"project": "beet", "requests": [{"status": status, "created_at": ago(days)}]}}
+
+        self.answers["items --kind software"] = {"items": [item("old", 8), item("fresh", 6), item("other", 9, "unled")]}
+        self.answers["items --needs-owner"] = {"items": [item("ask-old", 0), item("ask-new", 0), item("ask-shut", 0)]}
+        self.answers.update({"show ask-old": asked("open", 8), "show ask-new": asked("open", 2),
+                             "show ask-shut": asked("closed", 9)})
+        lines = ["Alt (über 7 Tage), Einträge, live prüfen: old",
+                 "Alt (über 7 Tage), Fragen, live prüfen: ask-old"]
+
+        def told(**options):
+            code, out = self.loop(**options)
+            return [line for line in out.splitlines() if "Alt" in line]
+
+        self.answers["inbox --coordination"] = {"entries": [entry(7)]}
+        self.assertEqual(told(**{"max-s": 600}), [])  # news only, no full check
+        software = self.answers["items --kind software"]
+        self.answers["items --kind software"] = DOWN
+        self.assertEqual(told(), ["nicht lesbar: Alt, Einträge: work items: work: connection refused", lines[1]])
+        self.answers["items --kind software"] = software
+        self.assertEqual(told(), lines)
+        self.assertEqual(told(), [])
+        self.assertEqual(told(version=2, session="new"), [])  # a handover does not repeat them
+        week_ago = time.time() - 7 * 86400 - 1
+        os.utime(self.tmp / "state/garten.old", (week_ago, week_ago))
+        self.assertEqual(told(), lines)
 
     def test_flicker_is_not_reported(self):
         self.answers["inbox --coordination"] = [{"entries": [entry(7)]}, {"entries": []}]

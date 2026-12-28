@@ -29,7 +29,7 @@ minute; only what is there both times counts, the rest waits for the next check.
 | 0 | something new; the output names it |
 | 2 | wrong call, also: not started from a Claude session |
 | 3 | `coordination_replaced`: the owner handed the coordination over; nothing more is sent |
-| 4 | the full check is due, 110 minutes (`--max-s`) after the last one; the output lists everything open |
+| 4 | the full check is due, 50 minutes (`--max-s`) after the last one; the output lists everything open |
 | 5 | the session's process is gone |
 | 6 | this coordination's loop already runs on this host |
 | 143 | stopped from outside |
@@ -41,9 +41,14 @@ subscriptions and the owner's approvals; `COORD_CHECK_LAGE` names another progra
 - **Settled lines** are no news; only new ones end the loop. A line that
   returns after it was gone is new again.
 - **A line the session was told about but did not settle** comes back with exit 4.
-  The 110 minutes count from the last full check, not from the last start, so
-  frequent news do not put it off. This needs no second rule for reminders, and
-  the limit is needed anyway: the Bash tool ends background commands after 2 hours.
+  The 50 minutes count from the last full check, not from the last start, so
+  frequent news do not put it off. They stay below an hour because the session's
+  prompt cache lasts that long: after a longer pause the whole conversation is
+  written to it again.
+- **Old items and questions** come with a full check, at most once a week per topic
+  (`<topic>.old` in the state directory): slugs of software items between `designed`
+  and `pushed` or `blocked` that nobody changed for 7 days, and of items with an
+  owner question open that long. The coordination checks them itself. They are no news.
 - **Outages.** A failed, incomplete or unexpected answer changes nothing for that
   part. After three checks in a row it is reported once like any news, and is in
   the list of exit 4 while it lasts. Every command has 40 seconds, then
@@ -54,7 +59,7 @@ subscriptions and the owner's approvals; `COORD_CHECK_LAGE` names another progra
 - **A dead session** gets no heartbeat: the loop remembers the `claude` process
   above it (number and start time), looks every 5 seconds and before each
   heartbeat, and ends with it. A session that lives but no longer takes
-  turns is covered by the limit: after at most 110 minutes the loop ends and nobody
+  turns is covered by the limit: after at most 50 minutes the loop ends and nobody
   starts it again, and coord-watchdog reports the stale heartbeat.
 - **Without `--version`** the session is only proposed as lead: no heartbeat;
   the loop ends once the register names the session as lead.

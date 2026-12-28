@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Stamm v12 and topic v7. The Stamm restarts a Happy daemon that is down for 30 minutes without asking
+  (`happy-agent-env reload`, owner 2026-12-28) and tells the owner afterwards. Runs are only assigned
+  (`work run assign`); `agent-run deliver` starts them. A question already asked is no news.
+
+- Section 8, Happy: ask in chat and end the turn, a question tool only with a time limit; no check results to
+  the bot `chief_of_staff`. Claude Desktop: the full check comes every 50 minutes, also without a campaign, and
+  names old items and questions once a week, which the coordination checks itself.
+
 - Section 5 **Lage**: date, subscriptions and approvals reach every coordination by themselves
   (`tools/lage`); the Lage decides over a note, the owner's newer word is recorded with full dates. Stamm v11
   and topic v6 start work only on pools that the Lage shows as `ERLAUBT`, instead of naming one pool as disabled.
