@@ -21,9 +21,9 @@ Python 3 stdlib only. Four subcommands:
     ``--unless-done`` (both LaunchAgent times, 07:30 and the 10:30 catch-up)
     a day that already has a live run that ended ``ok`` is not run again.
 ``launchd-check``
-    Every ten minutes (LaunchAgent): Studio launchd jobs in a crash loop (at least
-    ``LOOP_RUNS`` starts since the last sample and the last exit was
-    not 0) go to macmini (``obs_ctl.py launchd``), whose status endpoint
+    Every ten minutes (LaunchAgent, Studio and atlas): this Mac's launchd jobs in a
+    crash loop (at least ``LOOP_RUNS`` starts since the last sample and the last exit was
+    not 0) and its installed jobs that launchd has not loaded go to macmini (``obs_ctl.py launchd``), whose status endpoint
     Nyxmon checks.
 ``login-check``
     Every hour (LaunchAgent): when the OpenAI login of Daybook's Weeknotes
@@ -317,12 +317,28 @@ NOT_LOADED = 113
 SYSTEM_DAEMONS = Path("/Library/LaunchDaemons")
 
 
-def launchd_jobs(errors: list[str] | None = None) -> list[dict[str, Any]]:
+def disabled_labels(domain: str) -> set[str] | None:
+    """The labels ``launchctl disable`` switched off in ``domain``; None when launchctl gave no answer."""
+
+    try:
+        done = subprocess.run(
+            [env("OBS_TRIAGE_LAUNCHCTL", "launchctl"), "print-disabled", domain],
+            capture_output=True, text=True, timeout=30, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return set(re.findall(r'^\s*"([^"]+)" => (?:disabled|true)$', done.stdout, re.MULTILINE))
+
+
+def launchd_jobs(errors: list[str] | None = None, missing: list[str] | None = None) -> list[dict[str, Any]]:
     """This machine's own launchd jobs (system daemons and the user's agents): state, runs, last exit.
 
     Labels whose ``launchctl print`` failed are appended to ``errors``. A plist that is
-    not loaded (``launchctl print`` exit 113, "Could not find service") is skipped: it
-    cannot loop, and jobs kept unloaded on purpose must not keep the report in error.
+    not loaded (``launchctl print`` exit 113, "Could not find service") cannot loop. It is
+    appended to ``missing`` unless the job is disabled (``launchctl disable``), which is how
+    a job is kept unloaded on purpose.
     """
 
     jobs = []
@@ -333,6 +349,7 @@ def launchd_jobs(errors: list[str] | None = None) -> list[dict[str, Any]]:
             names = sorted(p.stem for p in directory.glob("*.plist"))
         except OSError:
             continue
+        unloaded = []
         for label in names:
             if not label.startswith(prefixes):
                 continue
@@ -344,6 +361,7 @@ def launchd_jobs(errors: list[str] | None = None) -> list[dict[str, Any]]:
             except (OSError, subprocess.SubprocessError):
                 done = None
             if done is not None and done.returncode == NOT_LOADED:
+                unloaded.append(label)
                 continue
             if done is None or done.returncode != 0:
                 if errors is not None:
@@ -359,6 +377,12 @@ def launchd_jobs(errors: list[str] | None = None) -> list[dict[str, Any]]:
                     "last_exit": fields.get("last exit code", "?"),
                 }
             )
+        if unloaded and missing is not None:
+            disabled = disabled_labels(domain)
+            if disabled is not None:
+                missing.extend(label for label in unloaded if label not in disabled)
+            elif errors is not None:
+                errors.extend(unloaded)  # switched off or lost: unknown
     return jobs
 
 
@@ -1402,19 +1426,42 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 0 if deliver() else 1
 
 
+def mac_name() -> str:
+    """This Mac's short name, the same on every network; empty when macOS does not say.
+
+    Never the host name, which may follow reverse DNS: macmini would file the report under another Mac.
+    """
+
+    try:
+        done = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
 def cmd_launchd_check(args: argparse.Namespace) -> int:
+    host = mac_name()
+    if not host:
+        log("launchd report not sent: scutil did not name this Mac")
+        return 1
     state = state_dir()
     path = state / "launchd-sample.json"
     try:
-        previous = json.loads(path.read_text()).get("runs", {})
+        last = json.loads(path.read_text())
     except (OSError, ValueError):
-        previous = {}
+        last = {}
+    previous = last.get("runs", {})
     errors: list[str] = []
-    jobs = launchd_jobs(errors)
+    unloaded: list[str] = []
+    jobs = launchd_jobs(errors, unloaded)
     loops = launchd_changes(jobs, previous)
+    # Reported from the second sample on: a reload or a login still loading its agents is no loss.
+    missing = [label for label in unloaded if label in last.get("missing", [])]
     # Jobs that could not be sampled keep their last good counter.
-    sample = json.dumps({"epoch": int(time.time()), "runs": {**previous, **{job["label"]: job["runs"] for job in jobs}}})
-    payload = {"host": os.uname().nodename.split(".")[0], "checked": len(jobs), "errors": len(errors), "loops": loops}
+    runs = {**previous, **{job["label"]: job["runs"] for job in jobs}}
+    sample = json.dumps({"epoch": int(time.time()), "runs": runs, "missing": unloaded})
+    payload = {"host": host, "checked": len(jobs), "errors": len(errors), "loops": loops,
+               "missing": missing}  # fmt: skip
     if args.dry_run:
         print(json.dumps(payload, indent=1))
         return 0
@@ -1430,6 +1477,8 @@ def cmd_launchd_check(args: argparse.Namespace) -> int:
     write_atomic(path, sample)
     if loops:
         log(f"launchd loops: {', '.join(loop['label'] for loop in loops)}")
+    if missing:
+        log(f"launchd jobs not loaded: {', '.join(missing)}")
     return 0
 
 
@@ -1542,7 +1591,7 @@ def main(argv: list[str] | None = None) -> int:
         help="leave routine findings to Journal; still push high findings and failed or incomplete triage notices",
     )
     run.set_defaults(func=cmd_run)
-    check = sub.add_parser("launchd-check", help="report launchd crash loops to macmini")
+    check = sub.add_parser("launchd-check", help="report launchd crash loops and unloaded jobs to macmini")
     check.add_argument("--dry-run", action="store_true")
     check.set_defaults(func=cmd_launchd_check)
     login = sub.add_parser("login-check", help="report the Weeknotes login's expiry to macmini")

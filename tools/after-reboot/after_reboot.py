@@ -5,7 +5,9 @@ GUI login, and every 10 minutes after that, which returns at once once the boot 
 each boot it works once, for up to ``AR_DEADLINE_MIN`` minutes, every ``AR_INTERVAL_S`` seconds
 until every check passes (network, ssh-agent keys from the keychain, the SOCKS tunnel, the
 PAC server, the relay sync job, agent-run's killed runs, and the coordination register). A later
-login in the same boot (after a logout) checks only the network, the keys and the killed runs:
+login in the same boot (after a logout) checks only the network, the keys and the killed runs.
+What still waits at the end of that time (no network, a closed lid) is taken up again by the
+10-minute runs until it is done:
 
 - ``ssh-add-keychain`` failed or loaded fewer keys than this host had before: kickstart it again
   (up to 5 times, 30 s apart);
@@ -61,6 +63,7 @@ BROWSERS = ("Helium", "Google Chrome", "Chromium", "Brave Browser", "Arc", "Viva
 
 SSH_KICKS, SSH_KICK_GAP_S = 5, 30
 RELAY_KICKS = 2
+RESUME_PASSES = 3  # of a 10-minute run that takes open points up again: kick the keys, then the runs
 EX_NOAPP = 69  # agent-run: work app unreachable
 WORK_NOTE_LIMIT = 4000  # work-ledger's MAX_TEXT
 
@@ -320,6 +323,10 @@ class Pass:
 
     def add(self, key, status, text):
         self.checks.append(Check(key, status, text))
+
+    @property
+    def waiting(self):
+        return sum(c.status == "wait" for c in self.checks)
 
     @property
     def done(self):
@@ -749,14 +756,17 @@ def main(argv=None, host=None):
     host_name = socket.gethostname().split(".")[0]
     login = login_time(host) or boot
     mem = state.get("boots", {}).get(str(int(boot)), {})
-    handled = mem.get("status") in ("ok", "open", "missed")
+    # Points left waiting at the deadline are taken up again (a state without the number is of an older version).
+    resumed = mem.get("status") == "open" and bool(mem.get("waiting")) and not a.force
+    handled = mem.get("status") in ("ok", "open", "missed") and not resumed
     console = host.console_login()
     if mem and console and console > mem.get("first_run", console) and not a.force:
         # A new login in a known boot: the logout may have ended runs. The rest of the checklist
         # belongs to the boot; an unfinished one goes on with it.
-        mem = {k: v for k, v in mem.items() if k not in ("runs_done", "runs_left", "runs_seen", "ssh_kicks", "ssh_kick_at")}
+        mem = {k: v for k, v in mem.items()
+               if k not in ("runs_done", "runs_left", "runs_seen", "ssh_kicks", "ssh_kick_at", "waiting")}
         mem.update(status="running", first_run=host.now(), relogin=handled or bool(mem.get("relogin")))
-        handled = False
+        handled = resumed = False
     if handled and not a.force:
         if not a.dry_run and (mem.get("note_pending") or mem.get("notify_pending")):
             send_pending(host, mem, boot)
@@ -786,14 +796,16 @@ def main(argv=None, host=None):
     # a count learned from this boot's hint is for the next boot only
     learned = state.get("expected_keys") if state.get("expected_keys_from") != int(boot) else None
     mem["expected_keys"] = mem.get("expected_keys") or learned
-    deadline = mem["first_run"] + float(cfg("DEADLINE_MIN")) * 60
+    deadline = (now if resumed else mem["first_run"]) + float(cfg("DEADLINE_MIN")) * 60
     interval = float(cfg("INTERVAL_S"))
+    passes = 0
     while True:
+        passes += 1
         p, pac_job = one_pass(host, host_name, boot, mem, a.dry_run, deadline)
         # no pass starts after the deadline: the last one is the one that would end before it
-        if p.done or a.once or a.dry_run or host.now() + interval >= deadline:
+        if p.done or a.once or a.dry_run or host.now() + interval >= deadline or (resumed and passes >= RESUME_PASSES):
             break
-        mem["status"] = "running"
+        mem["status"] = "open" if resumed else "running"
         if not a.dry_run:
             state.setdefault("boots", {})[str(int(boot))] = mem
             save_state(state_file, state)
@@ -801,7 +813,8 @@ def main(argv=None, host=None):
     if not relogin:
         browser_hint(host, pac_job, p)
         job_hints(host, p)
-    status = "ok" if p.done else ("running" if (a.once or a.dry_run) and host.now() + interval < deadline else "open")
+    unfinished = (a.once or a.dry_run) and not resumed and host.now() + interval < deadline
+    status = "ok" if p.done else ("running" if unfinished else "open")
     if status == "ok" and any(c.status == "manual" for c in p.checks):
         status = "open"
     mem["status"] = status
@@ -815,9 +828,12 @@ def main(argv=None, host=None):
         log_pass.add("coord", "manual" if coord_attention else "ok",
                      f"Koordinationen: {coord_attention} von {len(coord_rows)} offen, siehe {state_dir / 'latest.txt'}")
     # A login after a logout that ended no run and left nothing to do keeps the boot's checklist.
-    quiet = relogin and not mem.get("runs_seen") and all(c.status in ("ok", "skip") for c in p.checks)
-    report(host, state_dir, record, text, a.dry_run or quiet,
-           None if a.dry_run else checklist(host_name, boot, login, status, log_pass, relogin))
+    quiet = relogin and not resumed and not mem.get("runs_seen") and all(c.status in ("ok", "skip") for c in p.checks)
+    # A resumed check speaks up only when fewer points wait than at the last report.
+    unchanged = resumed and p.waiting >= mem["waiting"]
+    if not (unchanged and not a.dry_run):
+        report(host, state_dir, record, text, a.dry_run or quiet,
+               None if a.dry_run else checklist(host_name, boot, login, status, log_pass, relogin))
     if a.dry_run:
         return 0 if p.done else 1
     if mem.get("expected_keys"):
@@ -826,10 +842,13 @@ def main(argv=None, host=None):
     elif mem.get("seen_keys") and status in ("ok", "open"):  # a hint's count: for the next boot only
         state["expected_keys"], state["expected_keys_from"] = mem["seen_keys"], int(boot)
     state["boots"] = {str(int(boot)): mem}  # only the current boot
-    if status in ("ok", "open") and not quiet:
+    if status in ("ok", "open") and not unchanged:
+        mem["waiting"] = p.waiting
+    if status in ("ok", "open") and not quiet and not unchanged:
         # saved before the sends: an interrupted send is retried by the next interval, never re-checked
         unsent = mem.get("note_pending") or []  # of the boot, when this is a later login
         mem["note_pending"] = ([unsent] if isinstance(unsent, str) else unsent) + list(note_parts(text))
+        mem.pop("notify_pending", None)  # an unsent one of an earlier report is out of date
         attention = [c for c in log_pass.checks if c.status in ("wait", "fail", "hint", "manual")]
         if attention and cfg("NOTIFY") == "1":
             label = "Handgriff nötig" if status == "open" or coord_attention else "Hinweis"
@@ -839,7 +858,7 @@ def main(argv=None, host=None):
     if status in ("ok", "open"):
         send_pending(host, mem, boot)
         save_state(state_file, state)
-    return 0 if p.done else 1
+    return 0 if p.done or unchanged else 1
 
 
 if __name__ == "__main__":

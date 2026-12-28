@@ -957,7 +957,8 @@ class UnitTests(unittest.TestCase):
             sample = root / "state" / "launchd-sample.json"
             report = root / "launchd.json"
             job = {"label": "de.x", "runs": 120, "last_exit": "1", "state": "spawn scheduled"}
-            with mock.patch.dict(os.environ, stubs.env), mock.patch.object(ot, "launchd_jobs", return_value=[job]):
+            with mock.patch.dict(os.environ, stubs.env), mock.patch.object(ot, "launchd_jobs", return_value=[job]), \
+                    mock.patch.object(ot, "mac_name", return_value="studio"):
                 self.assertEqual(ot.main(["launchd-check"]), 0)
                 self.assertEqual(json.loads(report.read_text())["loops"], [])
                 original = sample.read_bytes()
@@ -1032,18 +1033,84 @@ class UnitTests(unittest.TestCase):
                 ot.launchd_jobs([])
             self.assertIn(f"gui/{uid}/org.example.site-job", calls.read_text().split())
 
+    def test_unloaded_jobs_are_missing_unless_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            agents = home / "Library/LaunchAgents"
+            agents.mkdir(parents=True)
+            for label in ("de.wersdoerfer.lost", "de.wersdoerfer.off", "de.wersdoerfer.on", "com.other.x"):
+                (agents / f"{label}.plist").write_text("")
+            launchctl = home / "launchctl"
+            fake = (
+                'case "$1 $2" in\n'
+                '  "print "*) exit 113;;\n'
+                '  *) printf \'\\tdisabled services = {\\n\\t\\t"de.wersdoerfer.off" => disabled\\n'
+                '\\t\\t"de.wersdoerfer.on" => enabled\\n\\t}\\n\'; exit %d;;\n'
+                "esac\n"
+            )
+            with (
+                mock.patch.dict(os.environ, {"OBS_TRIAGE_LAUNCHCTL": str(launchctl)}),
+                mock.patch.object(ot.Path, "home", return_value=home),
+                mock.patch.object(ot, "SYSTEM_DAEMONS", home / "none"),
+            ):
+                script(launchctl, fake % 0)
+                errors: list[str] = []
+                missing: list[str] = []
+                self.assertEqual(ot.launchd_jobs(errors, missing), [])
+                self.assertEqual((errors, missing), ([], ["de.wersdoerfer.lost", "de.wersdoerfer.on"]))
+
+                # Without the list of disabled jobs, nobody knows whether one is lost.
+                script(launchctl, fake % 1)
+                errors, missing = [], []
+                ot.launchd_jobs(errors, missing)
+                self.assertEqual((len(errors), missing), (3, []))
+
+    def test_a_job_is_reported_missing_from_the_second_sample_on(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stubs = Stubs(root)
+            unloaded = ["de.lost", "de.reloading"]
+
+            def jobs(errors: list[str], missing: list[str]) -> list[dict[str, object]]:
+                missing.extend(unloaded)
+                return [{"label": "de.x", "runs": 1, "last_exit": "0", "state": "not running"}]
+
+            reports = []
+            with mock.patch.dict(os.environ, stubs.env), mock.patch.object(ot, "launchd_jobs", side_effect=jobs), \
+                    mock.patch.object(ot, "mac_name", return_value="studio"):
+                for step in (["de.lost", "de.reloading"], ["de.lost"], []):
+                    unloaded[:] = step
+                    self.assertEqual(ot.main(["launchd-check"]), 0)
+                    reports.append(json.loads((root / "launchd.json").read_text())["missing"])
+            self.assertEqual(reports, [[], ["de.lost"], []])
+
     def test_launchd_check_reports_to_macmini(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             stubs = Stubs(root)
             jobs = [{"label": "de.x", "runs": 10, "last_exit": "1", "state": "spawn scheduled"}]
-            with mock.patch.dict(os.environ, stubs.env), mock.patch.object(ot, "launchd_jobs", return_value=jobs):
+            with mock.patch.dict(os.environ, stubs.env), mock.patch.object(ot, "launchd_jobs", return_value=jobs), \
+                    mock.patch.object(ot, "mac_name", return_value="studio"):
                 self.assertEqual(ot.main(["launchd-check"]), 0)
                 jobs[0]["runs"] = 30
                 self.assertEqual(ot.main(["launchd-check"]), 0)
             report = json.loads((root / "launchd.json").read_text())
             self.assertEqual(report["loops"][0]["label"], "de.x")
             self.assertEqual(report["loops"][0]["runs_since_last_sample"], 20)
+
+    def test_launchd_check_sends_nothing_when_macos_does_not_name_the_mac(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stubs = Stubs(root)
+            for answer in (
+                mock.Mock(returncode=1, stdout="LocalHostName: not set\n"),
+                mock.Mock(returncode=0, stdout="\n"),
+                ot.subprocess.TimeoutExpired("scutil", 10),
+            ):
+                with mock.patch.dict(os.environ, stubs.env), \
+                        mock.patch.object(ot.subprocess, "run", side_effect=[answer]):
+                    self.assertEqual(ot.main(["launchd-check"]), 1)
+            self.assertFalse((root / "launchd.json").exists())
 
     def test_login_check_forwards_daybooks_report_whatever_its_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

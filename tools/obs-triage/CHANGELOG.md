@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `launchd-check` also runs on atlas and reports installed jobs that launchd has not loaded
+  (`missing`), from the second sample on. They used to be skipped, so a job lost in a failed reload
+  stayed unnoticed until the next login. A job kept unloaded on purpose must be disabled
+  (`launchctl disable`). Needs the ops-deploy version with `launchd_hosts` on macmini first.
+
 - `weekly` tries a blocked start (`agent-run` exit 75: usage limit, pause, host load) again every
   15 minutes for six hours. It used to log the refusal and leave the run queued, and no scheduler
   picks up a weekly run, so that week's review was missing.

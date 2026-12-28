@@ -265,7 +265,7 @@ the model's full answer, withheld texts included.
 
 ## `launchd-check`
 
-Reads `launchctl print` for this machine's own jobs (plists in
+Runs on the Studio and on atlas. Reads `launchctl print` for this machine's own jobs (plists in
 `/Library/LaunchDaemons` and `~/Library/LaunchAgents` whose labels start with
 `de.wersdoerfer.`, `local.`, `org.ops-library.`, `com.ollama.` or one of the
 site's own prefixes: `OBS_TRIAGE_LABEL_PREFIXES` (comma list) from the
@@ -279,12 +279,19 @@ seven starts. Starts before the reset cannot be recovered, and only the
 last exit status is known.
 
 A plist that launchd has not loaded (`launchctl print` exit 113,
-"Could not find service", e.g. a job kept unloaded on purpose) is skipped: it
-cannot loop and does not count as an error. A job whose `launchctl print`
+"Could not find service") is reported in `missing` when two samples in a row
+found it unloaded, so a reload or a login that is still loading its agents
+is not reported. Such a job runs again only after the next login. To keep a job
+unloaded on purpose, disable it (`launchctl disable gui/$(id -u)/<label>`, or
+`system/<label>` with sudo): disabled jobs (`launchctl print-disabled`) are
+never missing. If launchd does not say which jobs are disabled, the unloaded ones count in
+`errors`. A job whose `launchctl print`
 fails otherwise or times out counts in `errors` and keeps its last good
 counter, and the sample advances only after macmini accepted the report. The report goes to macmini (`obs_ctl.py launchd`); Nyxmon's "Studio
-launchd crash loops" check is critical on a loop and warns on a report older than 45
-minutes or with `errors` above 0 (a genuine sampling failure).
+launchd crash loops" check is critical on a loop or a missing job and warns on a report older than 45
+minutes or with `errors` above 0 (a genuine sampling failure). "Atlas launchd jobs" is critical on a
+missing job only: on a laptop, tunnels restart in a loop whenever the network is gone, and a sleeping Mac
+sends no report (ops-control `docs/OBSERVABILITY_ROUTINE.md`).
 
 ## `login-check`
 
@@ -354,6 +361,10 @@ fast-forwarded to a commit that contains this tool.
 
 `de.wersdoerfer.obs-login-check` (hourly and at load, `login-check`) exists only
 in the dotfiles repository, with its own reload script.
+
+On atlas only `de.wersdoerfer.obs-launchd-check` is installed. macmini keeps its report
+apart from the Studio's (`launchd_hosts` of ops-deploy `services.obs_daily`), so
+deploy that before loading the job on another Mac.
 
 ## Tests
 

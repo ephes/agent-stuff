@@ -4,7 +4,7 @@ Runs right after the GUI login that follows a reboot of studio or atlas, checks 
 restarts what it can (owner 2026-12-16; analysis: ops-meta
 `reviews/reboot-resilienz-20261216.md`). Started by the chezmoi LaunchAgent
 `de.wersdoerfer.after-reboot` (RunAtLoad, so at every login, and every 10 minutes after that; a
-run for a boot and login already handled returns at once).
+run for a boot and login already handled returns at once, one with open points takes them up again).
 
 ## What it does
 
@@ -34,6 +34,16 @@ A boot first seen more than `AR_WINDOW_MIN` (60) minutes after the login (loginw
 example right after the agent was installed, is only recorded as `missed`: nothing is kickstarted,
 restarted or noted.
 
+## Open points later on
+
+A Mac that starts without a network, or whose lid is closed during the check, still has points marked
+`offen` at the end of the 20 minutes. The 10-minute runs take these up again, for as long as the
+boot lasts: up to three passes each, 20 seconds apart, so keys loaded in the first pass let the ended
+agent runs start in the next. While as much is open as before, such a run says nothing. Once fewer points are
+open, it writes the checklist, the note and, if something is left, the notification again. A point that
+needs a hand (`Handgriff nötig`) is not repeated on its own. A boot an older version left open
+stays as it is.
+
 ## A login after a logout
 
 A logout ends runs too. A new console login (`who`) in a boot already handled therefore starts a
@@ -48,7 +58,8 @@ unfinished continues that check.
   `Hinweis`); `latest.json` the same as data; `state.json` the per-boot memory;
 - stdout, i.e. `~/Library/Logs/after-reboot.log`, with a count for coordinations;
 - a note on the work item `AR_WORK_ITEM` (`reboot-resilience`; set it empty to disable) once per
-  boot, and once more for a later login that has something to report. The checklist is split into multiple notes at the Work App's 4000-character limit.
+  boot, once more whenever fewer points are open than in the last note, and for a later login that has
+  something to report. The checklist is split into multiple notes at the Work App's 4000-character limit.
   A note the work app refused is sent by a later LaunchAgent interval.
 - a macOS notification (`osascript`) when something is left or a hint applies (`AR_NOTIFY=0`
   disables).
@@ -91,7 +102,7 @@ heartbeat it checks separately) whose heartbeat is older than its age threshold.
   · [CLI reference](https://code.claude.com/docs/en/cli-reference)
   · [Desktop scheduled tasks](https://code.claude.com/docs/en/desktop-scheduled-tasks#how-scheduled-tasks-run)
 
-If the register stays unavailable during the boot window, run `after-reboot --force` when the
+If the register stays unavailable during the boot window, a later 10-minute run reads it once the
 Work App is reachable again. Use `--dry-run` to preview the instructions without sending a
 prompt. Combine it with `--force` to preview a boot that's already been handled.
 

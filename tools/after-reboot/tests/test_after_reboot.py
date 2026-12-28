@@ -197,6 +197,87 @@ class AfterRebootTests(unittest.TestCase):
         self.assertLessEqual(host.t, BOOT + 300 + 20 * 60)  # no pass after the deadline
         self.assertGreaterEqual(host.t, BOOT + 300 + 19 * 60)
 
+    def offline_boot(self):
+        """A boot whose whole check found no network: the runs and the relay stay open."""
+        host = FakeHost()
+        host.tunnel_after = 10**6
+        host.network_ok = lambda name: False
+        self.assertEqual(1, ar.main([], host))
+        self.assertEqual((0, 1), (self.after_boots(host), len(self.notes(host))))
+        self.assertEqual(4, self.state()["boots"][str(int(BOOT))]["waiting"])  # network, tunnel, relay, runs
+        return host
+
+    def test_open_points_are_taken_up_again_once_the_network_is_back(self):
+        host = self.offline_boot()
+        open_text = (self.tmp / "latest.txt").read_text()
+        host.t += 8 * 3600  # the lid was closed
+        start = host.t
+        self.assertEqual(0, ar.main([], host))  # still offline: a short look, nothing said
+        self.assertEqual((ar.RESUME_PASSES - 1) * 20, host.t - start)
+        self.assertEqual((0, 1, 1), (self.after_boots(host), len(self.notes(host)), len(self.notifications(host))))
+        self.assertEqual(open_text, (self.tmp / "latest.txt").read_text())
+
+        host.network_ok = lambda name: True
+        host.agent_run_out = (0, json.dumps({"runs": [{"run": "a", "outcome": "restarted"}]}), "")
+        host.t += 600
+        self.assertEqual(1, ar.main([], host))  # the tunnel is still closed
+        self.assertEqual((1, 2), (self.after_boots(host), len(self.notes(host))))
+        self.assertIn("[ok] agent-run: restarted a", (self.tmp / "latest.txt").read_text())
+
+        host.tunnel_after = 0
+        host.t += 600
+        self.assertEqual(0, ar.main([], host))
+        self.assertIn("alles ok", self.notes(host)[-1][3])
+        self.assertEqual("ok", self.state()["boots"][str(int(BOOT))]["status"])
+        commands = len(host.cmds)
+        host.t += 600
+        self.assertEqual(0, ar.main([], host))  # handled for good
+        self.assertEqual((1, 3, commands), (self.after_boots(host), len(self.notes(host)), len(host.cmds)))
+
+    def test_keys_are_loaded_and_runs_started_within_one_resumed_run(self):
+        host = self.offline_boot()
+        host.jobs_[ar.SSH_ADD]["last_exit"], host.keys = 1, 0
+        host.network_ok, host.tunnel_after = (lambda name: True), 0
+        host.t += 3600
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual((2, 1), (host.kicked.count(ar.SSH_ADD), self.after_boots(host)))
+
+    def test_a_login_during_an_open_boot_check_goes_on_with_the_whole_check(self):
+        host = self.offline_boot()
+        host.network_ok, host.tunnel_after = (lambda name: True), 0
+        host.t += 3600
+        host.console = host.t - 30
+        self.assertEqual(0, ar.main([], host))
+        self.assertIn(f"Nach Neustart {HOST}", (self.tmp / "latest.txt").read_text())
+        self.assertIn("Tunnel 127.0.0.1", (self.tmp / "latest.txt").read_text())
+
+    def test_one_of_two_waiting_points_with_the_same_key_is_progress(self):
+        host = FakeHost()
+        open_rows = 2
+
+        def one_pass(*_):
+            rows = ["wait"] * open_rows + ["ok"] * (2 - open_rows)
+            return ar.Pass([ar.Check("coord", status, f"c{i}") for i, status in enumerate(rows)]), None
+
+        with mock.patch.object(ar, "one_pass", one_pass):
+            for open_rows, notes in ((2, 1), (2, 1), (1, 2), (1, 2), (0, 3)):
+                ar.main([], host)
+                self.assertEqual(notes, len(self.notes(host)))
+                host.t += 600
+
+    def test_only_waiting_points_of_this_version_are_taken_up_again(self):
+        host = FakeHost()
+        host.kickstart = lambda label: host.kicked.append(label) or 0  # never helps: "Handgriff nötig"
+        host.agent_run_out = (0, json.dumps({"runs": []}), "")
+        ar.main([], host)
+        state = self.state()
+        state["boots"][str(int(BOOT))].pop("waiting")  # as an older version left it
+        (self.tmp / "state.json").write_text(json.dumps(state))
+        commands = len(host.cmds)
+        host.t += 600
+        self.assertEqual(0, ar.main([], host))
+        self.assertEqual(commands, len(host.cmds))
+
     def test_ssh_kicks_are_bounded(self):
         host = FakeHost()
         host.kickstart = lambda label: host.kicked.append(label) or 0  # never helps
@@ -601,10 +682,10 @@ class AfterRebootTests(unittest.TestCase):
         mem = self.state()["boots"][str(int(BOOT))]
         self.assertTrue(mem["notify_pending"] and mem["note_pending"])
         later = FakeHost(now=BOOT + 3600)
+        later.tunnel_after = 10**6
         self.assertEqual(0, ar.main([], later))
         self.assertEqual(1, len(self.notifications(later)))
         self.assertEqual(1, len(self.notes(later)))
-        self.assertEqual([], later.kicked)
 
     def test_zero_keys_are_never_ok(self):
         host = FakeHost()

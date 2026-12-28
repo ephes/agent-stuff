@@ -5,6 +5,10 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- `after-reboot` takes points still open after its 20 minutes up again every 10 minutes: a Mac that
+  started without a network, or whose lid was closed, now loads its keys and restarts the ended agent
+  runs once it can. It used to give up until the next login. It reports again only when fewer points are open.
+
 - New tool `lage`: every coordination sees weekday, date and time and, per subscription, usage, next reset
   and the owner's approval with full dates, at every check and every owner message (owner 2026-12-27: a
   deadline of Thursday, 20:00, had held back work on Sunday). `coordinator-start` section 5 describes it and
