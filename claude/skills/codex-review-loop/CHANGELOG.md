@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Verdicts take ranges and lists: `accepted:1-8`, `accepted:1,3,5-7,rejected:2`. An id without a
+  verdict takes the one before it. Both used to be refused before the start. The parser is shared with
+  `pi-review-loop` and `agent-run review --verdicts`.
+
 - Pin ordinary reviews to GPT-6.3 Astra at high effort. Refuse other models and reroutes.
 
 - Findings must state a concrete normal-use trigger to qualify as Critical or

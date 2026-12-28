@@ -394,9 +394,24 @@ class TestVerdicts(unittest.TestCase):
             ledger.parse_verdicts(["accepted:1, rejected:2", "Accepted:3"]),
             {"1": "accepted", "2": "rejected", "3": "accepted"})
         for bad in (["maybe:1"], ["accepted"], ["accepted:"], [""],
-                    ["accepted:1,rejected:1"]):
+                    ["accepted:1,rejected:1"], ["1-3"], ["accepted:1", "2"],
+                    ["accepted:5-2"], ["accepted:0-2"], ["accepted:1-3,rejected:2"]):
             with self.assertRaises(ValueError, msg=bad):
                 ledger.parse_verdicts(bad)
+
+    def test_parse_ranges_and_lists(self):
+        self.assertEqual(ledger.parse_verdicts(["accepted:1-8"]),
+                         {str(n): "accepted" for n in range(1, 9)})
+        self.assertEqual(
+            ledger.parse_verdicts(["accepted:1,3,5-6,rejected:2, 4,0123456789ab"]),
+            {"1": "accepted", "3": "accepted", "5": "accepted", "6": "accepted",
+             "2": "rejected", "4": "rejected", "0123456789ab": "rejected"})
+
+    def test_a_range_beyond_the_findings_or_an_open_one_writes_nothing(self):
+        for spec in ("accepted:1-3", "accepted:1-", "accepted:-2"):
+            with self.assertRaises(ValueError, msg=spec):
+                ledger.append_verdicts(self.path, ledger.parse_verdicts([spec]), round_no=1)
+        self.assertEqual(ledger.read_verdicts(self.path), [])
 
     def test_verdict_lines_are_not_rounds_and_name_each_finding(self):
         fp = ledger.fingerprint(self.first[1])

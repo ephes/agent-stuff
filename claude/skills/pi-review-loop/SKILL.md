@@ -177,7 +177,7 @@ need an accepted Critical or a behaviour finding that survived a repair.
 Exit `5` means the attempt was refused before review. The Codex skill
 documents the procedural reasons and how to retry a scoped Critical repair.
 After the last round, record judgements with
-`pi-review-loop verdict --slice-id <id> accepted:1,rejected:2`.
+`pi-review-loop verdict --slice-id <id> accepted:1-3,rejected:4`.
 
 ## Flags
 

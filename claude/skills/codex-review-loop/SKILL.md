@@ -285,7 +285,9 @@ and no gate.
   `python3 <skill>/bin/codex-review-loop verdict --slice-id "$slice_id" accepted:1,rejected:2`
   (`--round N` for an earlier round; ids are the printed numbers or ledger
   fingerprints; a fingerprint two findings share is refused). An unknown round
-  or finding records nothing and exits `2`.
+  or finding records nothing and exits `2`. Ranges and lists work too:
+  `accepted:1-8`, `accepted:1,3,5-7,rejected:2` (an id without a verdict takes
+  the one before it).
 
 ## Flags
 

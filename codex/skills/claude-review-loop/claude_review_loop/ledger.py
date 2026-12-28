@@ -466,28 +466,51 @@ def round_gate(rounds, continue_after=None, *, prog, slice_id,
     )
 
 
-def parse_verdicts(specs):
-    """`accepted:<id>,rejected:<id>,...` (one or more specs) -> {id: verdict}.
+def _verdict_ids(ident):
+    """The ids of `<n>-<m>` as numbers; any other id unchanged."""
+    match = re.fullmatch(r"([0-9]{1,4})\s*-\s*([0-9]{1,4})", ident)
+    if not match:
+        return [ident]
+    first, last = int(match[1]), int(match[2])
+    if not 1 <= first <= last:
+        raise ValueError(
+            f"bad range {ident!r}: expected <first>-<last>, counting up from 1")
+    return [str(number) for number in range(first, last + 1)]
 
-    An id is a finding's 1-based number in its round (as the harness prints it)
-    or its 12-character fingerprint from the ledger. Raises ValueError.
+
+def parse_verdicts(specs):
+    """`accepted:1-8,rejected:9` or `accepted:1,3,5-7` (one or more specs)
+    -> {id: verdict}.
+
+    An id is a finding's 1-based number in its round (as the harness prints it),
+    a range of such numbers, or the finding's 12-character fingerprint from the
+    ledger. An id without a verdict takes the one before it in the same spec.
+    Raises ValueError.
     """
     pairs = {}
     for spec in specs:
+        verdict = None
         for token in spec.split(","):
             token = token.strip()
             if not token:
                 continue
-            verdict, sep, ident = token.partition(":")
-            verdict, ident = verdict.strip().lower(), ident.strip()
-            if not sep or verdict not in VERDICTS or not ident:
+            head, sep, ident = token.partition(":")
+            if sep:
+                verdict = head.strip().lower()
+            else:
+                ident = head
+            ident = ident.strip()
+            if verdict not in VERDICTS or not ident:
                 raise ValueError(
                     f"bad verdict {token!r}: expected accepted:<id> or "
-                    "rejected:<id>, the id being a finding number or a "
-                    "fingerprint")
-            if pairs.get(ident, verdict) != verdict:
-                raise ValueError(f"finding {ident} is both accepted and rejected")
-            pairs[ident] = verdict
+                    "rejected:<id>, the id being a finding number, a range "
+                    "such as 1-8 or a fingerprint; more ids may follow, as in "
+                    "accepted:1,3,5-7,rejected:2")
+            for one in _verdict_ids(ident):
+                if pairs.get(one, verdict) != verdict:
+                    raise ValueError(
+                        f"finding {one} is both accepted and rejected")
+                pairs[one] = verdict
     if not pairs:
         raise ValueError("no verdicts given")
     return pairs
@@ -524,8 +547,8 @@ def _verdicts_record(rounds, pairs, round_no, now, source):
                     f"{len(findings)})")
         else:
             raise ValueError(
-                f"bad finding id {ident!r}: a number or a 12-character "
-                "fingerprint")
+                f"bad finding id {ident!r}: a number, a range such as 1-8 "
+                "or a 12-character fingerprint")
         if chosen.get(number, verdict) != verdict:
             raise ValueError(f"finding {number} is both accepted and rejected")
         chosen[number] = verdict
@@ -618,7 +641,7 @@ def add_gate_arguments(parser):
     parser.add_argument(
         "--verdicts", action="append", default=[], metavar="SPEC",
         help="with --slice-id: before this round, record the verdicts on the "
-             "previous round's findings, e.g. accepted:1,rejected:2 "
+             "previous round's findings, e.g. accepted:1-3,rejected:4 "
              "(repeatable; same as the `verdict` subcommand)")
 
 
@@ -673,7 +696,9 @@ def verdicts_main(argv, *, prog, default_ledger_dir):
     p.add_argument("verdicts", nargs="+", metavar="VERDICT",
                    help="accepted:<id> or rejected:<id>, comma-separated or "
                         "repeated; <id> is the finding number the harness "
-                        "printed (#1, #2, ...) or its ledger fingerprint")
+                        "printed (#1, #2, ...), a range such as 1-8 or its "
+                        "ledger fingerprint; more ids may follow, as in "
+                        "accepted:1,3,5-7")
     try:
         args = p.parse_args(argv)
     except SystemExit as exc:
