@@ -181,6 +181,21 @@ class CheckTest(Base):
         (self.home / ".codex/auth.json").unlink()
         self.assertEqual(self.rows()[1]["codex"]["status"], "crit")
 
+    def test_codex_login_the_account_refuses_is_broken(self):
+        self.token_file("claude-main")
+        self.token_file("claude-katharina")
+        self.codex_login(age_days=1)
+        auth = self.home / ".codex/auth.json"
+        marker = self.home / ".local/state/usage-collect/codex.login-refused"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("x\n")
+        os.utime(auth, (1000, 1000))
+        rc, rows = self.rows()
+        self.assertEqual((rc, rows["codex"]["status"]), (2, "crit"))
+        self.assertIn("codex login", rows["codex"]["detail"])
+        os.utime(marker, (999, 999))  # logged in again since
+        self.assertEqual(self.rows()[1]["codex"]["status"], "ok")
+
     def test_codex_nanosecond_refresh_time(self):
         self.token_file("claude-main")
         self.token_file("claude-katharina")

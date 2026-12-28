@@ -30,7 +30,8 @@ Commands (none ever prints, logs or passes a token on a command line):
                        (mode 600). The file's modification time is the token's creation date.
   check [--json]       one line per login: token files (mode, owner, shape, age against the token
                        lifetime), the keychain login where no token file exists, Codex's ChatGPT
-                       login (~/.codex/auth.json: mode, refresh age) and dates recorded with `note`.
+                       login (~/.codex/auth.json: mode, refresh age, refused when the usage
+                       collector last asked) and dates recorded with `note`.
                        Exit 0 ok, 1 a warning (expiring, keychain only), 2 broken or expired.
   note NAME [--date D] [--days N] [--remove]
                        record when a token kept elsewhere was created (vibe's Happy daemon store:
@@ -132,6 +133,12 @@ def claude_bin() -> str:
 
 def codex_home() -> Path:
     return Path(setting("CODEX_HOME", str(home() / ".codex"))).expanduser()
+
+
+def codex_refused_file() -> Path:
+    """Written by the usage collector while the account refuses the Codex login."""
+    return Path(setting("CODEX_REFUSED_FILE",
+                        str(home() / ".local/state/usage-collect/codex.login-refused"))).expanduser()
 
 
 def dates_file() -> Path:
@@ -323,6 +330,14 @@ def check_codex() -> dict:
                    "(`codex logout`, then `codex login`)")
     if not tokens.get("refresh_token"):
         return row("codex", CRIT, "chatgpt", "no ChatGPT refresh token in auth.json (`codex login`)")
+    # The file alone cannot tell a revoked login. A login or refresh since then rewrote auth.json.
+    with contextlib.suppress(OSError):
+        refused = codex_refused_file().stat().st_mtime
+        if refused > st.st_mtime:
+            seen = dt.datetime.fromtimestamp(refused).strftime("%Y-%m-%d %H:%M")
+            return row("codex", CRIT, "chatgpt",
+                       f"the account refuses the ChatGPT login (HTTP 401 or logged out, last seen {seen}); "
+                       f"`codex login` on this host")
     last = parse_time(data.get("last_refresh"))
     if last is None:
         return row("codex", WARN, "chatgpt", "auth.json has no readable last_refresh")

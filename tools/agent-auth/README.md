@@ -75,7 +75,11 @@ meant for inference. Interactive sessions keep the keychain login as well.
   and reports one with no login at all as critical; it warns about a Codex login
   that has not refreshed for 14 days (`AGENT_AUTH_CODEX_REFRESH_WARN_DAYS`; Codex
   refreshes after about 8 days in use) or that runs on an API key (paid per
-  token), and reports a missing or unreadable `auth.json` as critical.
+  token), and reports a missing or unreadable `auth.json` as critical. A login the
+  account refuses (HTTP 401) is critical too: the usage collector asks the account
+  every 15 minutes and leaves `~/.local/state/usage-collect/codex.login-refused`
+  (`AGENT_AUTH_CODEX_REFUSED_FILE`), which counts until `auth.json` is newer. Without
+  the collector on a host this case stays unseen there.
 - Tokens kept where this user cannot look (the Happy daemons' stores) get their
   creation date recorded in `~/.config/agent-auth/dates.json` of that host (dates
   and a 16-digit hash prefix that tells tokens apart, mode 600; `setup` and `sync`
@@ -177,7 +181,8 @@ login in `~/.codex/auth.json` and refreshes it itself, also headless. Rules:
   the far end of steps 3 and 4.
 
 Settings (environment): `AGENT_AUTH_CLAUDE_BIN`, `AGENT_AUTH_CODEX_HOME`
-(`~/.codex`), `AGENT_AUTH_DATES_FILE`, `AGENT_AUTH_HAPPY_DIR`
+(`~/.codex`), `AGENT_AUTH_CODEX_REFUSED_FILE`,
+`AGENT_AUTH_DATES_FILE`, `AGENT_AUTH_HAPPY_DIR`
 (`~/.happy/agent`), `AGENT_AUTH_TOKEN_DAYS`, `AGENT_AUTH_WARN_DAYS`,
 `AGENT_AUTH_CODEX_REFRESH_WARN_DAYS`, `AGENT_AUTH_VERIFY_MODEL`,
 `AGENT_AUTH_HOSTS` (`studio atlas`), `AGENT_AUTH_HOST` (this host's name, default

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `check` reports a Codex login the account refuses (HTTP 401) as critical. It only looked at the file and its
+  age, so a revoked login read as ok for hours. The usage collector leaves the marker
+  `~/.local/state/usage-collect/codex.login-refused`; a newer `auth.json` ends it.
+
 - The vibe step's sudo no longer hangs with the password readable on the screen (atlas,
   2026-12-15: `setup claude-main` stopped at `sudo happy-agent-ctl claude-token claude`, which got
   the token pipe as its stdin, and the lock was held all the while). The password is now a step of
