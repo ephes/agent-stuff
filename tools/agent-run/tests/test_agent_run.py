@@ -422,6 +422,37 @@ class RunTests(Base):
                 brief(bad)
             self.assertEqual(2, refused.exception.code)
 
+    def test_brief_carries_the_state_of_its_item(self):
+        # Owner 2026-12-28: a worker missed what its item already said.
+        class App:
+            _q = staticmethod(launch.api.Client._q)
+
+            def __init__(self, error=None):
+                self.error, self.paths = error, []
+
+            def call(self, method, path):
+                self.paths.append((method, path))
+                if self.error:
+                    raise self.error
+                if "/notes" in path:
+                    return {"notes": [{"created_at": "2026-12-28T17:12:43+00:00", "text": "Verworfen.\n" + "x" * 900}]}
+                return {"item": {"slug": "a-b", "stage": "dropped", "title": "Theme", "decision": "",
+                                 "next_action": "Nichts mehr"}}
+        app = App()
+        state = launch.item_state({"item": "a-b"}, app)
+        self.assertEqual([("GET", "/api/items/a-b"), ("GET", "/api/items/a-b/notes?limit=3")], app.paths)
+        for part in ("a-b [dropped]: Theme", "Next step: Nichts mehr", "Note 2026-12-28T17:12Z: Verworfen. x",
+                     "`work notes a-b`", "this brief takes precedence"):
+            self.assertIn(part, state)
+        self.assertNotIn("Decision", state)
+        self.assertLess(len(state), 1300)
+        run = {"name": "x", "kind": "worker", "item": "a-b", "brief": "B"}
+        for provider in ("claude", "codex"):
+            self.assertIn(state, launch.compose_brief(run, provider, Path("/ws"), Path("/logs"), state=state))
+        for error in (launch.api.Unreachable("down"), launch.api.ApiError(404, {}, True), KeyError("item")):
+            self.assertEqual("", launch.item_state({"item": "a-b"}, App(error)))
+        self.assertEqual("", launch.item_state({}, app))
+
     def test_claude_brief_names_the_direct_review_path(self):
         # 9 harness problems 2026-12-16 to 22: Claude runs were sent to the Codex runs' review relay.
         for kind in ("worker", "implement"):

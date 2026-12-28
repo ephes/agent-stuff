@@ -149,6 +149,9 @@ effort=high`; `effort=-` means no `--effort` was passed (the provider's default)
 - **`brief-needs: xcode`** (first 15 lines of the brief): the run builds or tests iOS or Swift code.
   Swift starts a sandbox of its own, which the Codex sandbox refuses, so a Codex start is refused
   before any model runs (exit 2, `needs a Claude account`). Any other value refuses the start.
+- **Item state**: a brief of a run with an item gets the item's stage, decision, next step and three latest
+  notes, each cut at 700 characters, as the work app has them at the start (not for runs as `vibe`: their brief is all
+  they see). Without an answer from the work app within 10 seconds the run starts without it.
 - Every brief (Claude and Codex) ends with a `Clock:` line: the attempt's recorded start
   (`started_at`) in UTC, so the worker can pace long steps (the rules' ~10-hour bound) against
   `date -u`.

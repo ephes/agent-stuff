@@ -104,6 +104,14 @@ def _check_origin(url):
     raise ValueError("WORK_API_URL must be https (or http to a loopback address)")
 
 
+def reader():
+    """A client that may read items: a host's runner token can be limited to runs, so the coordinator's
+    configuration comes first here."""
+    values = _env_file_values("~/.config/work/env")
+    url, token = config() if os.environ.get("WORK_API_URL") else ("", "")
+    return Client(url or values.get("WORK_API_URL"), token or values.get("WORK_API_TOKEN"), timeout=10)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):  # never carry the token elsewhere
         return None

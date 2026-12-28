@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A run with an item gets the item's stage, decision, next step and three latest notes with its brief, read from the
+  work app at the start. Runs as `vibe` do not. If the work app does not answer, the run starts without them.
 - `--run-as vibe` also takes private repositories, for those the starter lists (`private_repos`; needs that ops-deploy
   `agent_run_vibe`): the runner sends their code along with the job, `vibe` still has no GitHub access. Public
   repositories and every run as `jochen` work as before.
