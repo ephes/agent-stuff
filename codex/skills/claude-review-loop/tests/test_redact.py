@@ -231,6 +231,11 @@ class TestNewSecretShapes(unittest.TestCase):
          _FAKE_SLACK_PATH),
         ("django-key", f"SECRET_KEY = {_FAKE_DJANGO_KEY!r}", _FAKE_DJANGO_KEY),
         ("annotated", f'API_KEY: str = "{_FAKE_TOKEN}"', _FAKE_TOKEN),
+        ("form-body", f'data = "client_id=web&client_secret={_FAKE_TOKEN}"',
+         _FAKE_TOKEN),
+        ("form-body-secret-key",
+         f'token_body = "client_id=web&client_secret={_FAKE_TOKEN}"',
+         _FAKE_TOKEN),
         ("mailgun", f"mg = Client({_FAKE_MAILGUN!r})", _FAKE_MAILGUN),
     )
 

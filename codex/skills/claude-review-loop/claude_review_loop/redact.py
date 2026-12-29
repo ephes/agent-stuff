@@ -43,12 +43,20 @@ SECRET_VALUE_PATTERNS = (
     re.compile(r"([a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s:/@]+(?=@)"),
 )
 
-_GENERIC_ASSIGNMENT_RE = re.compile(
+_ASSIGNMENT_KEY = (
     r"(?i)(?<![A-Za-z0-9_])(?P<prefix>(?P<key_quote>['\"]?)"
-    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P=key_quote)\s*(?:[:=]|:\s*str\s*=(?=\s*['\"]))\s*)"
-    # A quoted value may hold the special characters of a generated Django key.
-    r"(?:(?P<quote>['\"])(?P<quoted>[A-Za-z0-9._~+/=!@#$%^&*()-]{16,})(?P=quote)"
-    r"|(?P<value>[A-Za-z0-9._~+/=-]{16,}))"
+    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P=key_quote)"
+    r"\s*(?:[:=]|:\s*str\s*=(?=\s*['\"]))\s*)"
+)
+_GENERIC_ASSIGNMENT_RE = re.compile(
+    _ASSIGNMENT_KEY + r"(?P<quote>['\"]?)"
+    r"(?P<value>[A-Za-z0-9._~+/=_-]{16,})(?P=quote)"
+)
+# Quoted values with the special characters of a generated Django key. A pass of
+# its own: a match it leaves alone must not hide an assignment inside the string.
+_SPECIAL_ASSIGNMENT_RE = re.compile(
+    _ASSIGNMENT_KEY + r"(?P<quote>['\"])"
+    r"(?P<value>[A-Za-z0-9._~+/=!@#$%^&*()-]{16,})(?P=quote)"
 )
 
 _PRIVATE_KEY_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----")
@@ -95,22 +103,22 @@ def _redact_values(text):
         nonlocal changed
         if not _is_secret_assignment_key(match.group("key")):
             return match.group(0)
-        quote = match.group("quote") or ""
-        if not quote:
-            entropy_markers = sum(char.isdigit() or char in ".+/~="
-                                  for char in match.group("value"))
-            if entropy_markers < 2:
-                return match.group(0)
-        else:
+        value = match.group("value")
+        quote = match.group("quote")
+        special = set(value) & set("!@#$%^&*()")
+        if special:
             # "$DB_PASSWORD", "$(read_token)" and "%(password)s" only name a secret.
-            special = set(match.group("quoted")) & set("!@#$%^&*()")
-            digits = sum(char.isdigit() for char in match.group("quoted"))
-            if special and (digits < 2 or len(special - set("()")) < 2):
+            if (sum(char.isdigit() for char in value) < 2
+                    or len(special - set("()")) < 2):
                 return match.group(0)
+        elif not quote and sum(char.isdigit() or char in ".+/~="
+                               for char in value) < 2:
+            return match.group(0)
         changed = True
         return f"{match.group('prefix')}{quote}{_REDACTED}{quote}"
 
     out = _GENERIC_ASSIGNMENT_RE.sub(redact_assignment, out)
+    out = _SPECIAL_ASSIGNMENT_RE.sub(redact_assignment, out)
     return out, changed
 
 
