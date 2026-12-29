@@ -12,7 +12,7 @@ local work app (`tests/e2e_local.py`, real `claude -p` probe included).
 Where a run executes: a run with `host_requirement` `studio`/`atlas` runs there; `assign` pins a
 queued run to a host. A run with host `any` that is not pinned and does not integrate is placed by
 the work app at `start` (work-ledger `docs/runs-api.md`, "Host placement"): when the watchdog
-heartbeats show the asking host clearly busier (1-minute load per core plus heavy-slot waiters) than
+heartbeats show the asking host clearly busier (busy CPUs per core plus heavy-slot waiters) than
 another host, `start` answers `blocked` with `host placement: assigned to <host>` and pins the run
 there; the runner exits 75 and that host's `deliver` tick (every 5 min) starts it. A host at the
 pressure block starts nothing new (`host load: …`).

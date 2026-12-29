@@ -1285,8 +1285,8 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
     """One acquisition attempt. Adds what it locked to ``mine``: for --exclusive the pool's exclusive
     lock, then for every caller one slot. None once done, else what holds the caller back
     (WAIT_REASONS), and ``mine`` is empty again, so a caller that waits holds no lock: ``exclusive``
-    (another exclusive run has the exclusive lock), ``load`` (the load gate is closed and the pool
-    busy) or ``slots`` (no free slot). Raises OSError when the pool cannot be used (the caller
+    (another exclusive run has the exclusive lock), ``load`` (the load gate is closed or still
+    measuring and the pool busy, or a slot was just taken) or ``slots`` (no free slot). Raises OSError when the pool cannot be used (the caller
     releases ``mine`` and runs unguarded)."""
 
     if exclusive:

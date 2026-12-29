@@ -10,7 +10,7 @@ $H --label "daybook gates" -- sh -c 'just lint && just typecheck && just test'
 $H --slots 2 --max-wait 600 -- uv run pytest -n 4
 $H -- uv run pytest tests/app        # a repo whose own config says `-n auto` gets four workers ("Slot width")
 $H --exclusive --label "locust 200u" -- just loadtest   # load test: one exclusive run at a time, in a normal slot
-$H --status                          # load 9.80  max_load 16  gate open  cores 16, then one line per slot
+$H --status                          # load 9.80  max_load 12  gate open  cores 16, then one line per slot
 $H --status --json                   # the same as one JSON object (coord-watchdog heartbeat)
 $H -- timeout 3600 just test         # a time limit goes inside: around heavy-slot it also counts the wait
 $H --stats                           # the last 7 days: admissions, give-ups, waits, slot time, who had most
@@ -69,7 +69,7 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   without a restart (on 2026-12-09 a caller still waited with three slots after the Studio had
   been raised to five). Only what comes from the file follows it: a value from an option or the
   environment stays. A waiter says so in one line (`heavy-slot: <config> changed: slots 5,
-  max_load 16`). A file that cannot be used at that moment (unreadable, an unknown key, an
+  max_load 12`). A file that cannot be used at that moment (unreadable, an unknown key, an
   invalid value) gives one warning per version of the file and the caller keeps its values and
   keeps waiting; a removed file gives the defaults, as for a new caller. Slots above the count
   are looked up name by name, so a pool that may be entered but not listed works the same. A command that already
@@ -177,7 +177,8 @@ after waiting for most of it. That count took a transcript analysis; heavy-slot 
   `t` (local time with offset), `event` (`start`), `host`, `pid`, `slot`, `waited_s`, `waited_by`,
   `label`, `exclusive`, `cmd`, `cwd` and `run` (`AGENT_RUN_NAME`, empty outside agent-run).
   `waited_by` (since 2026-12-10) splits the wait into seconds per reason: `load` (the load gate was
-  closed and the pool busy, or the one slot a closed gate leaves went to another caller), `slots`
+  closed and the pool busy, the caller still measured (about six seconds) or another
+  command had just been admitted (five seconds), or the one slot a closed gate leaves went to another caller), `slots`
   (no free slot) and `exclusive` (an exclusive caller waited for another exclusive run; from a
   caller that runs the code of before 2026-12-10, also one that already waited when the change
   was installed: the time it made way for an exclusive run). Each attempt to get a slot
