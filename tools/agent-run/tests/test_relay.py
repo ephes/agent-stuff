@@ -223,6 +223,22 @@ class RelayUnitTests(RelayBase):
                 self.req(head="b" * 40), self.ws))
         self.assertIn("head is not a commit on a branch of the clone", str(cm.exception))
 
+    def test_a_branch_replaced_by_one_below_its_name_is_still_reviewed(self):
+        git("branch", "fix", cwd=self.repo)
+        git("branch", "gone", cwd=self.repo)
+        req = relay.check_request(self.req(), self.ws)
+        snap = relay.prepare_snapshot(self.adir, req)
+        git("branch", "-D", "gone", cwd=self.repo)
+        relay.prepare_snapshot(self.adir, req)
+        refs = relay.snap_git(snap, "for-each-ref", "--format=%(refname)").split()
+        self.assertIn("refs/worker/heads/gone", refs)  # no pruning without a conflict
+        git("branch", "-D", "fix", cwd=self.repo)
+        git("branch", "fix/part2", cwd=self.repo)
+        relay.prepare_snapshot(self.adir, req)
+        refs = relay.snap_git(snap, "for-each-ref", "--format=%(refname)").split()
+        self.assertIn("refs/worker/heads/fix/part2", refs)
+        self.assertNotIn("refs/worker/heads/fix", refs)
+
     def test_bad_request_files_do_not_stall_the_queue(self):
         q = relay.requests_dir(self.adir)
         q.mkdir()

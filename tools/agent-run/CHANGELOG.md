@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Review relay: a worker that replaces its branch `fix` by `fix/part2` can go on asking for reviews. The fetch into
+  the snapshot failed on the old name, and every further request of the attempt was refused.
 - A run with an item gets the item's stage, decision, next step and three latest notes with its brief, read from the
   work app at the start. Runs as `vibe` do not. If the work app does not answer, the run starts without them.
 - `--run-as vibe` also takes private repositories, for those the starter lists (`private_repos`; needs that ops-deploy

@@ -141,9 +141,16 @@ def prepare_snapshot(adir, req, baselines=()):
     if not (snap / ".git").is_dir():
         store.ensure_dir(snap)
         snap_git(snap, "init", "-q", "--object-format=sha1")
-    snap_git(snap, "-c", "protocol.file.allow=always", "fetch", "-q", "--no-tags",
-             "--no-recurse-submodules", "--force", req["repo"], "+HEAD:refs/worker/HEAD",
-             "+refs/heads/*:refs/worker/heads/*", "+refs/remotes/*:refs/worker/remotes/*")
+    fetch = ("-c", "protocol.file.allow=always", "fetch", "-q", "--no-tags",
+             "--no-recurse-submodules", "--force")
+    refs = (req["repo"], "+HEAD:refs/worker/HEAD", "+refs/heads/*:refs/worker/heads/*",
+            "+refs/remotes/*:refs/worker/remotes/*")
+    try:
+        snap_git(snap, *fetch, *refs)
+    except Refused:
+        # A branch `fix` the worker replaced by `fix/part2` blocks the new ref. Only then drop the
+        # refs that are gone in the clone: otherwise `unpublished` keeps counting their commits.
+        snap_git(snap, *fetch, "--prune", *refs)
     if req.get("baseline_ref") and req["baseline_ref"] not in baselines:
         raise Refused("baseline_ref is not a baseline an earlier round of this attempt recorded"
                       " for this repo")
