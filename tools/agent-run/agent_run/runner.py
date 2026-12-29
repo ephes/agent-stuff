@@ -618,6 +618,25 @@ def run_attempt(name, client=None, run_as=None):
     if need not in ("any", host) or (assigned and assigned != host):
         log(f"{name}: runs on {assigned or need}, this is {host}")
         return EX_CONFIG
+    target = launch.needed_host(run)
+    if run_as == "vibe" and run.get("run_as") != "vibe":
+        # Only this start knows the account: the tick that starts an assigned run could take the owner's.
+        if target and host != target:
+            reason = f"the brief needs Xcode: create the run with --run-as vibe for {target}, this is {host}"
+            _write_blocked(store.ensure_dir(store.run_dir(name)), reason, run_as)
+            log(f"{name}: {reason}")
+            return EX_CONFIG
+    elif target and assigned != target:
+        try:
+            # Also on the right host: the work app moves an unassigned run to a less loaded one.
+            api.retry(lambda: client.assign(name, target), START_DEADLINE_S, RETRY_DELAY_S)
+        except (api.Unreachable, api.ApiError) as exc:
+            _write_blocked(store.ensure_dir(store.run_dir(name)), f"not assigned to {target}: {exc}", run_as)
+            log(f"{name}: no start: the brief needs Xcode, assigning it to {target} failed ({exc})")
+            return EX_NOAPP if isinstance(exc, api.Unreachable) else EX_BUSY
+        if host != target:
+            log(f"{name}: the brief needs Xcode: assigned to {target}, which starts it; this is {host}")
+            return EX_BUSY
     findings = rules.secret_findings()
     if findings:
         log(f"{name}: the rule files have secret-check findings, no start: "

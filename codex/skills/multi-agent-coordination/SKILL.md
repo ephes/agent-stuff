@@ -531,7 +531,9 @@ add-on) and:
   account (`--account claude`; a `worker`, because `implement` takes no fixed
   account). The Codex sandbox refuses Swift's own sandbox. With the header
   agent-run refuses a Codex start before any model runs and says why, also
-  when `account_override` moved the run to Codex. Other work in such a
+  when `account_override` moved the run to Codex. It also binds the run to
+  studio, the only host with Xcode; no `--host-requirement` is needed (atlas
+  with this header is refused). Other work in such a
   repository (backend, docs) may go to Codex without the header.
 - **Small research and plan runs**: the most expensive tenth of Claude runs
   were research and plan briefs with long task texts that read a lot,

@@ -48,7 +48,9 @@ BRIEF_KINDS = {"report": ("brief-report.md",), "code": ("brief-code.md",),
                "deploy": ("brief-code.md", "brief-deploy.md")}
 # `brief-needs: xcode` (first 15 lines): the run builds or tests iOS or Swift code. Swift's compiler
 # and package manager start a sandbox of their own, which macOS refuses inside the Codex sandbox.
+# Only one host has Xcode: such a run is bound to it before its start (``needed_host``).
 BRIEF_NEEDS = {"xcode"}
+XCODE_HOST = "studio"
 CLOCK_NOTE = ("\n\nClock: this attempt started at {started} (UTC); `date -u` shows the current time."
               " Pace long steps against it.\n")
 # Claude workers get no rules file appended (Codex gets rules/codex-common.md with the same rule).
@@ -385,17 +387,31 @@ def brief_kind(run):
     return kinds[0] if kinds else None
 
 
-def check_needs(run, provider):
-    """Refuse a run whose ``brief-needs:`` header the provider cannot meet, or an unknown need."""
-    for line in run.get("brief", "").splitlines()[:15]:
-        if not line.startswith("brief-needs:"):
-            continue
-        need = line.partition(":")[2].strip()
+def brief_needs(run):
+    """The values of the ``brief-needs:`` headers of the brief, known or not."""
+    return [line.partition(":")[2].strip() for line in (run.get("brief") or "").splitlines()[:15]
+            if line.startswith("brief-needs:")]
+
+
+def needed_host(run):
+    """The host a run with ``brief-needs: xcode`` belongs on, None for any other run. A run whose
+    ``host_requirement`` names a host keeps it: ``check_needs`` refuses it there if that host is wrong."""
+    if "xcode" in brief_needs(run) and (run.get("host_requirement") or "any") == "any":
+        return XCODE_HOST
+    return None
+
+
+def check_needs(run, provider, host):
+    """Refuse a run whose ``brief-needs:`` header the provider or the host cannot meet, or an unknown need."""
+    for need in brief_needs(run):
         if need not in BRIEF_NEEDS:
             raise LaunchRefused(f"refused brief-needs {need[:40]!r} (xcode)", 2)
         if provider == "codex":
             raise LaunchRefused("the brief needs iOS or Swift builds (brief-needs: xcode), which the Codex"
                                 " sandbox refuses (sandbox_apply): this run needs a Claude account", 2)
+        if host != XCODE_HOST:
+            raise LaunchRefused(f"the brief needs Xcode (brief-needs: xcode), which {host} does not have:"
+                                f" this run needs host {XCODE_HOST}", 2)
 
 
 def working_rules(kind, ws):
@@ -657,7 +673,7 @@ def prepare(run, attempt, dispatch, adir, clerk=None, env=None, started=None, ru
     logs.mkdir(mode=0o700, exist_ok=True)
     started = clock(started)
     brief_kind(run)  # an unknown kind refuses before anything starts
-    check_needs(run, provider)
+    check_needs(run, provider, store.host())
     if run_as_of(dispatch, run_as) == "vibe":
         return prepare_vibe(run, adir.name, dispatch, adir, provider, started)
     previous = previous_report(adir, run, store.host())

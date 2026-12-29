@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A run with `brief-needs: xcode` goes to studio, the only host with Xcode. The runner assigns it there before the
+  start, so the work app no longer places it on a less loaded host, and a start on atlas hands it over instead of
+  running it. A run fixed to atlas with that header is refused with the reason.
 - Tests: the fake server ends without the half second `http.server` takes by default, the runner's pauses are capped
   (`tests/quick_agent_run.py`), and repositories are copied from one prepared copy. The program itself is unchanged.
 - Review relay: a worker that replaces its branch `fix` by `fix/part2` can go on asking for reviews. The fetch into

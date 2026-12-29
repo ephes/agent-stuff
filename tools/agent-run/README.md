@@ -49,8 +49,8 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
    same host exits 75 before any API call. (A lock taken on a file `gc` removed in the meantime
    is taken again on the new file.)
 2. Reads the run (no start without the work app: exit 69), checks locally that the host fits
-   (`host_requirement`, `assigned_host`) and that `coordination/` has no secret-check finding
-   (exit 78 otherwise).
+   (`host_requirement`, `assigned_host`; a brief with `brief-needs: xcode` belongs on studio, below)
+   and that `coordination/` has no secret-check finding (exit 78 otherwise).
 3. New `attempt_id` (UUID), `attempt.json` written atomically (temp + fsync + rename + fsync of
    the directory; dirs 0700, files 0600), then `start` (retried with the same `attempt_id` for
    up to 120 s). `blocked` (quota, pause, limits, repository lock) or 409: exit 75, nothing ran,
@@ -151,6 +151,13 @@ effort=high`; `effort=-` means no `--effort` was passed (the provider's default)
 - **`brief-needs: xcode`** (first 15 lines of the brief): the run builds or tests iOS or Swift code.
   Swift starts a sandbox of its own, which the Codex sandbox refuses, so a Codex start is refused
   before any model runs (exit 2, `needs a Claude account`). Any other value refuses the start.
+  Only studio has Xcode (`XCODE_HOST` in `launch.py`), so before the start the runner assigns such a run
+  to studio in the work app. On studio this keeps the host placement from moving it to a less loaded
+  host; on another host nothing starts there (exit 75) and studio's `deliver` tick starts it. A run
+  created with `--host-requirement atlas` contradicts its brief and is refused (exit 2, `needs host
+  studio`). A start with `--run-as vibe` of a run not created with it is never assigned this way
+  (the later start would not know the account); on another host it is refused (exit 78): create the run
+  with `--run-as vibe --host-requirement studio`.
 - **Item state**: a brief of a run with an item gets the item's stage, decision, next step and three latest
   notes, each cut at 700 characters, as the work app has them at the start (not for runs as `vibe`: their brief is all
   they see). Without an answer from the work app (10 seconds per request) the run starts without it.

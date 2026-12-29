@@ -520,11 +520,72 @@ class RunTests(Base):
         self.assertFalse(argv_file.exists())
         self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
         self.assertIn("needs a Claude account", json.dumps(self.st.finish_bodies[-1]))
-        launch.check_needs({"brief": "brief-needs: xcode\n"}, "claude")
-        launch.check_needs({"brief": "Do the thing.\n"}, "codex")
+        launch.check_needs({"brief": "brief-needs: xcode\n"}, "claude", "studio")
+        launch.check_needs({"brief": "Do the thing.\n"}, "codex", "atlas")
         for bad in ("brief-needs: xcod", "brief-needs:"):
             with self.assertRaises(launch.LaunchRefused):
-                launch.check_needs({"brief": bad + "\n"}, "claude")
+                launch.check_needs({"brief": bad + "\n"}, "claude", "studio")
+
+    def test_xcode_brief_goes_to_the_host_with_xcode(self):
+        # 2026-12-29: two iOS runs were placed on atlas, which has no Xcode, and built over ssh on studio.
+        brief = "# App\nbrief-needs: xcode\nFAKE: true\n"
+        for name, assigned in (("ios2", ""), ("ios3", "atlas")):  # started there by hand, or placed there
+            self.st.add_run(name=name, brief=brief, assigned_host=assigned)
+            r = self.agent_run(name, AGENT_RUN_HOST="atlas")
+            self.assertEqual(75, r.returncode, r.stderr)
+            self.assertIn("assigned to studio", r.stderr)
+            self.assertEqual([], self.attempt_dirs(name))
+            run = self.st.runs[name]
+            self.assertEqual(("queued", "studio"), (run["state"], run["assigned_host"]))
+            r = self.agent_run(name)  # as the deliver tick of studio starts it
+            self.assertEqual(0, r.returncode, r.stderr)
+            self.assertEqual("finished", run["state"])
+        self.st.add_run(name="plain", brief="FAKE: true\n")
+        self.assertEqual(0, self.agent_run("plain", AGENT_RUN_HOST="atlas").returncode)
+
+    def test_xcode_run_is_bound_before_the_work_app_places_it(self):
+        self.st.add_run(name="ios4", brief="brief-needs: xcode\nFAKE: true\n")
+        seen, real = [], self.client.start
+
+        def start(name, *args):
+            seen.append(self.st.runs[name]["assigned_host"])
+            return real(name, *args)
+        with mock.patch.object(self.client, "start", start), redirect_stderr(io.StringIO()):
+            self.assertEqual(0, runner.run_attempt("ios4", self.client))
+        self.assertEqual(["studio"], seen)
+
+    def test_xcode_run_that_cannot_be_assigned_does_not_start(self):
+        for exc, code in ((api.ApiError(403, "scope"), 75), (api.Unreachable("away"), 69)):
+            for host in ("studio", "atlas"):
+                name = f"ios5-{host}-{code}"
+                self.st.add_run(name=name, brief="brief-needs: xcode\nFAKE: true\n")
+                with mock.patch.object(self.client, "assign", side_effect=exc), \
+                        mock.patch.object(runner, "START_DEADLINE_S", 0), \
+                        mock.patch.dict(os.environ, AGENT_RUN_HOST=host), redirect_stderr(io.StringIO()):
+                    self.assertEqual(code, runner.run_attempt(name, self.client))
+                self.assertEqual("queued", self.st.runs[name]["state"])
+                self.assertTrue(runner.recently_blocked(name, 600))
+
+    def test_xcode_run_fixed_to_a_host_without_it_is_refused(self):
+        self.st.add_run(name="ios6", brief="brief-needs: xcode\nFAKE: true\n", host_requirement="atlas")
+        r = self.agent_run("ios6", AGENT_RUN_HOST="atlas")
+        self.assertEqual(2, r.returncode)
+        self.assertFalse(self.st.finish_bodies[-1]["model_ran"])
+        self.assertIn("needs host studio", json.dumps(self.st.finish_bodies[-1]))
+
+    def test_xcode_run_asked_for_as_vibe_never_reaches_a_tick_as_the_owner(self):
+        for name, assigned in (("ios7", ""), ("ios8", "atlas")):
+            self.st.add_run(name=name, kind="scout", brief="brief-needs: xcode\nFAKE: true\n", assigned_host=assigned)
+            r = self.agent_run(name, "--run-as", "vibe", AGENT_RUN_HOST="atlas")
+            self.assertEqual(78, r.returncode, r.stderr)
+            self.assertEqual(("queued", assigned), (self.st.runs[name]["state"], self.st.runs[name]["assigned_host"]))
+            # the tick of a host it is assigned to asks for the same account again
+            self.assertEqual("vibe", store.read_json(self.tmp / "state" / name / "blocked.json")["run_as"])
+        # on studio a start that ends early must not leave it assigned: that tick would start it
+        self.st.add_run(name="ios9", kind="scout", brief="brief-needs: xcode\nFAKE: true\n")
+        with mock.patch.object(rules, "secret_findings", return_value=["finding"]), redirect_stderr(io.StringIO()):
+            self.assertEqual(78, runner.run_attempt("ios9", self.client, "vibe"))
+        self.assertEqual("", self.st.runs["ios9"]["assigned_host"])
 
     def test_claude_brief_carries_the_load_cap_rule(self):
         for kind in ("worker", "implement"):
