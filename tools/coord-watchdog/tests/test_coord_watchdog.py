@@ -1496,11 +1496,11 @@ class WorkAppMode(unittest.TestCase):
         # the shared findings (the coordinator heartbeat) stay the primary's; the local one is reported
         self.assertEqual((rc, self.keys(out)), (1, ["stopped-waiter:4242"]))
 
-    def test_heartbeat_falls_back_to_load_and_cores_without_heavy_slot(self):
+    def test_heartbeat_sends_no_load_average_as_busy_cpus_without_heavy_slot(self):
         write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         self.run_check()
         note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
-        self.assertRegex(note, r"^findings 0 load1=\d+\.\d\d cores=\d+$")
+        self.assertRegex(note, r"^findings 0 cores=\d+$")
 
     def test_unreachable_work_app_is_a_finding(self):
         (self.data / "down").write_text("")

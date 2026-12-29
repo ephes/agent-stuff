@@ -1053,18 +1053,15 @@ def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> 
 
 def capacity_note(cfg: Config, snap: dict | None = None) -> str:
     """``load1=… cores=… slots=… held=… held_above=… waiting=… waiting_exclusive=… stopped=… max_load=…`` of
-    this host for the work app's host placement (load1: heavy-slot's busy CPUs), from ``snap`` (``heavy_slot_status``; read here when None). Best effort:
-    without a readable heavy-slot status only the load average and the core count."""
+    this host for the work app's host placement (load1: heavy-slot's busy CPUs), from ``snap``
+    (``heavy_slot_status``; read here when None). Without a readable value ``load1`` is left out: the work app then
+    takes the capacity as unknown. The load average is no stand-in, it can be many times the busy CPUs."""
     if snap is None:
         snap = heavy_slot_status(cfg)
     load = snap.get("load1")
-    if not isinstance(load, (int, float)):
-        try:
-            load = os.getloadavg()[0]
-        except OSError:
-            return ""
     cores = snap.get("cores") if isinstance(snap.get("cores"), int) else (os.cpu_count() or 1)
-    parts = [f"load1={load:.2f}", f"cores={cores}"]
+    parts = [f"load1={load:.2f}"] if isinstance(load, (int, float)) else []
+    parts.append(f"cores={cores}")
     # ``held`` is every real holder; ``held_above`` (heavy-slot since 2026-12-09, missing in an older status)
     # is the part of it above a lowered count, so held > slots reads as a lowered count, not a fault.
     # ``waiting`` leaves stopped waiters out, ``stopped`` counts them (heavy-slot since 2026-12-10).

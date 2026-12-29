@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Without a readable `heavy-slot` status the heartbeat carries no `load1`. It used to send the load average under that
+  name, which since 2026-12-29 means busy CPUs; at a load average of 200 the work app would have refused every start.
+
 - The daily lock audit also covers the public websites, pipy and the public Django packages with a
   lockfile (`LOCK_AUDIT_PATHS`); so far nobody was told about their advisories. A listed checkout
   that does not exist on the host is named in `watchdog.log` instead of being skipped silently.

@@ -208,7 +208,7 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
 - it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle, with the
   host's capacity in the note: `findings N load1=<busy CPUs> cores=<n> slots=<n> held=<n>
   held_above=<n> waiting=<n> waiting_exclusive=<n> stopped=<n> max_load=<x>` (from `heavy-slot --status --json`,
-  `HEAVY_SLOT_BIN`, read once per cycle; without it only `load1`, then the 1-minute load average, and `cores`). `waiting` leaves
+  `HEAVY_SLOT_BIN`, read once per cycle; without it only `cores`, and the work app takes the capacity as unknown). `waiting` leaves
   waiters out that are stopped (`kill -STOP`, Ctrl-Z): they ask for no slot while stopped, and
   `stopped` counts them (sent only when the status has a number there). `waiting_exclusive` is the
   part of `waiting` that asks for the exclusive place (`heavy-slot --exclusive`); the work app counts
