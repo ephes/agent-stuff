@@ -60,6 +60,7 @@ class Fixture(unittest.TestCase):
                   f'echo "claude $* CONFIG=${{CLAUDE_CONFIG_DIR:-main}}" >> {self.calls}\n'
                   f'sleep $(cat {self.claude_sleep})\n'
                   'echo "Feeder lief nicht; neu gestartet."\n')
+        self.busy(1.0)
         self.ps = self.tmp / "ps.txt"
         self.procs = []
         self.feeder(alive=True)
@@ -67,8 +68,8 @@ class Fixture(unittest.TestCase):
         self.env = {
             "CW_COORD_DIR": str(self.coord),
             "CW_PS_OUT": str(self.ps),
-            "CW_LOADAVG": "1.0",
-            "CW_LOAD_THRESHOLD": "40",
+            "CW_HEAVY_SLOT_BIN": str(self.bin / "heavy-slot"),  # run with PYTHON_BIN
+            "CW_LOAD_THRESHOLD": "15",
             "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
             "CW_WORK_BIN": str(self.bin / "work"),
             "CW_CLAUDE_BIN": str(self.bin / "claude"),
@@ -91,6 +92,10 @@ class Fixture(unittest.TestCase):
         os.symlink("4242", lock)
         if alive:
             self.procs.append("4242 1 0:01.00 /bin/bash ./feeder.sh")
+
+    def busy(self, cpus: float | None):
+        """The busy CPUs heavy-slot reports (None: it could not measure them)."""
+        write_exe(self.bin / "heavy-slot", f"print({json.dumps(json.dumps({'load1': cpus, 'cores': 16}))})\n")
 
     def write_ps(self):
         self.ps.write_text("\n".join(self.procs) + "\n")
@@ -524,16 +529,31 @@ class UsageHeartbeatLoadTest(Fixture):
         self.assertIn("swap unknown", latest["info"])
 
     def test_load_must_be_sustained(self):
-        high = {"CW_LOADAVG": "50"}
-        _, out = self.run_check(T0, high)
+        # The load average has no say: it also counts threads that wait.
+        with mock.patch.object(os, "getloadavg", return_value=(130.0, 130.0, 130.0)):
+            for minute, cpus, keys in ((0, 13.4, []), (40, 13.4, []), (41, 15.8, []), (70, 15.9, []), (72, 15.7, ["load"]),
+                                       (73, 13.4, []), (74, 15.8, [])):
+                with self.subTest(minute=minute):
+                    self.busy(cpus)
+                    _, out = self.run_check(T0 + minute * MIN, {"CW_ESCALATE_MIN": "999"})
+                    self.assertEqual(self.keys(out), keys)
+
+    def test_unknown_load_opens_nothing_and_resolves_nothing(self):
+        quiet = {"CW_ESCALATE_MIN": "999"}
+        self.busy(15.8)
+        self.run_check(T0, quiet)
+        self.busy(None)
+        _, out = self.run_check(T0 + 31 * MIN, quiet)
         self.assertEqual(self.keys(out), [])
-        _, out = self.run_check(T0 + 29 * MIN, high)
-        self.assertEqual(self.keys(out), [])
-        _, out = self.run_check(T0 + 31 * MIN, dict(high, CW_ESCALATE_MIN="999"))
+        self.busy(15.8)
+        _, out = self.run_check(T0 + 36 * MIN, quiet)
         self.assertEqual(self.keys(out), ["load"])
-        _, out = self.run_check(T0 + 32 * MIN, {"CW_LOADAVG": "10"})
-        self.assertEqual(self.keys(out), [])
-        _, out = self.run_check(T0 + 33 * MIN, high)
+        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        _, out = self.run_check(T0 + 41 * MIN, quiet)
+        self.assertEqual(self.keys(out), ["load"])
+        self.assertIn("current reading failed", out)
+        self.busy(3.0)
+        _, out = self.run_check(T0 + 46 * MIN, quiet)
         self.assertEqual(self.keys(out), [])
 
 
@@ -927,7 +947,7 @@ class UnitTest(unittest.TestCase):
 
     def test_default_load_threshold_scales_with_cpus(self):
         cfg = cw.Config.load(None, {})
-        self.assertEqual(cfg.load_threshold, 2.5 * (os.cpu_count() or 1))
+        self.assertEqual(cfg.load_threshold, 0.95 * (os.cpu_count() or 1))
 
 
 
@@ -989,7 +1009,7 @@ class WorkAppMode(unittest.TestCase):
         self.runs("active", [])
         self.env = {
             "CW_SOURCE": "workapp", "CW_HOST": "studio", "CW_STATE_DIR": str(self.tmp / "state"),
-            "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOADAVG": "1.0", "CW_LOAD_THRESHOLD": "40",
+            "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOAD_THRESHOLD": "15",
             "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
             "CW_WORK_BIN": str(self.bin / "work"),
             "CW_DIAG_ENABLED": "0", "CW_NOW": str(T0),
@@ -1678,7 +1698,7 @@ class DailyTest(unittest.TestCase):
         self.audit([])
         self.env = {
             "CW_SOURCE": "workapp", "CW_HOST": "studio", "CW_STATE_DIR": str(self.tmp / "state"),
-            "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOADAVG": "1.0", "CW_LOAD_THRESHOLD": "40",
+            "CW_COORD_DIR": str(self.tmp / "gone"), "CW_LOAD_THRESHOLD": "15",
             "CW_SWAPUSAGE": "total = 1024.00M  used = 252.88M  free = 771.12M  (encrypted)",
             "CW_WORK_BIN": str(self.bin / "work"),
             "CW_DIAG_ENABLED": "0", "CW_HEAVY_SLOT_BIN": str(self.tmp / "none"),

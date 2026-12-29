@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `load-high` counts busy CPUs as `heavy-slot` does (`load1` of its status) instead of the 5-minute load average, which
+  also counts waiting threads and raised false alarms (110 on studio with 13 of 16 CPUs busy). `LOAD_THRESHOLD` is now
+  a number of CPUs, by default 95 % of them. Without a readable status an open finding stays open and none is opened.
+  The test hook `LOADAVG` is gone.
+
 - Without a readable `heavy-slot` status the heartbeat carries no `load1`. It used to send the load average under that
   name, which since 2026-12-29 means busy CPUs; at a load average of 200 the work app would have refused every start.
 

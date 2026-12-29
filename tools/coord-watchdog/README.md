@@ -34,7 +34,7 @@ configuration or unreadable/invalid state, 3 another check holds the lock.
 | `usage-stale` | `usage-stale` | `work usage status --max-age USAGE_MAX_AGE --provider P` exits 2 for a provider in `USAGE_PROVIDERS` |
 | `usage-check` | `usage-check-failed` | that command fails otherwise (API down, no token) |
 | `heartbeat` | `heartbeat-stale` | `coordinator.heartbeat` is missing or older than `HEARTBEAT_MIN` |
-| `load` | `load-high` | the 5-minute load average stayed above `LOAD_THRESHOLD` for `LOAD_SUSTAIN_MIN` |
+| `load` | `load-high` | more than `LOAD_THRESHOLD` CPUs were busy in every cycle for `LOAD_SUSTAIN_MIN` (`load1` of `heavy-slot --status --json`, the measure of its load gate, not the load average, which also counts waiting threads); an unreadable value never opens the finding but keeps an open one open |
 | `stopped-waiter:<pid>` | `waiter-stopped` | work-app mode: a heavy-slot waiter stayed stopped (`ps` state T, `stopped_waiters` of `heavy-slot --status --json`) for `STOPPED_WAITER_MIN`; since when is this watchdog's own observation, so the hour starts at the first cycle that sees it stopped; a status without the list (unreadable, or `ps` gave heavy-slot no answer) opens nothing and keeps an open finding open; the secondary host reports it too (only it can see its own waiters) |
 | `agent-auth:<login>:warn` | `auth-expiring` | every `AUTH_CHECK_MIN` (one reading stands until the next), and in every cycle while a login is broken: `agent-auth check --json` (tools/agent-auth) reports a warning for that login of this host: a token that expires within 30 days, a Claude account without a token file (keychain login only), a Codex login not refreshed for 14 days or on an API key; on every host, also the secondary (only it can read its own logins) |
 | `agent-auth:<login>:crit` | `auth-broken` | the same reading reports that login broken: expired token, token file with a wrong mode or content, no login at all, Codex `auth.json` missing or its login refused by the account, or (`claude-program`) `claude --version` does not answer |
@@ -297,7 +297,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `STAMM_TOPIC` | `stamm` | the Stamm's register key (no subject topic, owner 2026-12-17), left to the `coordinator` heartbeat check |
 | `AUTH_CHECK_MIN` | 60 | minutes between two `agent-auth check` readings (every cycle while a login is broken); 0 disables the check |
 | `AGENT_AUTH_BIN` | `../agent-auth/bin/agent-auth` | run with `PYTHON_BIN` |
-| `HEAVY_SLOT_BIN` | `../heavy-slot/bin/heavy-slot` | read with `PYTHON_BIN` for the capacity in the work-app heartbeat |
+| `HEAVY_SLOT_BIN` | `../heavy-slot/bin/heavy-slot` | read with `PYTHON_BIN` for the capacity in the work-app heartbeat and for `load-high` |
 | `COORDINATOR_AGENT` | `coordinator` | heartbeat agent of the coordinator (work-app mode) |
 | `COORDINATOR_HOST` | `studio` | host of the coordinator session: only its watchdog reports `host-rebooted` |
 | `BOOT_TIME` | (sysctl) | test hook: boot time in epoch seconds instead of `sysctl -n kern.boottime` |
@@ -312,7 +312,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `QUEUE_STALL_MIN` | 120 | minutes a non-empty Codex queue may go without a start |
 | `USAGE_MAX_AGE` | `1h` | passed to `work usage status --max-age` |
 | `USAGE_PROVIDERS` | `claude` | comma list for `--provider`; empty checks every provider in one call |
-| `LOAD_THRESHOLD` | 2.5 × CPU count | 5-minute load average limit (40 on the 16-core Studio) |
+| `LOAD_THRESHOLD` | 95 % of the CPU count | busy CPUs (15.2 on the 16-core Studio); above the `max_load` of heavy-slot on purpose, because a host that works through its queue may stay there for hours |
 | `LOAD_SUSTAIN_MIN` | 30 | minutes above the limit before `load-high` |
 | `STOPPED_WAITER_MIN` | 60 | work-app mode: minutes a heavy-slot waiter may stay stopped before `waiter-stopped` |
 | `SWAP_THRESHOLD_GB` | 16 | swap limit in GiB (the Studio swapped 71 GB on 2026-11-08; normal is below 1) |
@@ -340,7 +340,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `LOCK_AUDIT_TIMEOUT_SEC` | 600 | limit of one lock-audit run |
 | `DAILY_DETACH` | 1 | run the daily duties in a detached child; 0 inline after the check (tests) |
 | `CLAUDE_BIN`, `WORK_BIN`, `PYTHON_BIN` | `claude`, `work`, this Python | commands |
-| `PS_OUT`, `LOADAVG`, `SWAPUSAGE`, `NOW` | empty | test hooks: `ps -axwwS -o pid=,ppid=,time=,command=` output file, load value, `vm.swapusage` text, epoch |
+| `PS_OUT`, `SWAPUSAGE`, `NOW` | empty | test hooks: `ps -axwwS -o pid=,ppid=,time=,command=` output file, `vm.swapusage` text, epoch |
 
 ## State files (`STATE_DIR`)
 

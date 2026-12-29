@@ -82,7 +82,7 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "QUEUE_STALL_MIN": ("120", "float"),
     "USAGE_MAX_AGE": ("1h", "str"),
     "USAGE_PROVIDERS": ("claude", "str"),  # comma list; empty: every provider
-    "LOAD_THRESHOLD": ("", "float"),  # default: 2.5 x CPU count
+    "LOAD_THRESHOLD": ("", "float"),  # busy CPUs; default: 95 % of the CPU count
     "LOAD_SUSTAIN_MIN": ("30", "float"),
     # Work-app mode: minutes a heavy-slot waiter may stay stopped (kill -STOP, Ctrl-Z) before `waiter-stopped`.
     "STOPPED_WAITER_MIN": ("60", "float"),
@@ -143,7 +143,6 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "ATLAS_TIMEOUT_SEC": ("60", "float"),
     # Test hooks.
     "PS_OUT": ("", "path"),
-    "LOADAVG": ("", "str"),
     "SWAPUSAGE": ("", "str"),  # instead of `sysctl -n vm.swapusage`
     "NOW": ("", "float"),
     "BOOT_TIME": ("", "float"),  # instead of `sysctl -n kern.boottime`
@@ -253,7 +252,7 @@ class Config:
     def load_threshold(self) -> float:
         if self.raw["LOAD_THRESHOLD"]:
             return self.f("LOAD_THRESHOLD")
-        return 2.5 * (os.cpu_count() or 1)
+        return 0.95 * (os.cpu_count() or 1)
 
     def now(self) -> float:
         return self.f("NOW") if self.raw["NOW"] else time.time()
@@ -656,19 +655,27 @@ def check_heartbeat(cfg: Config, now: float, res: CheckResult) -> None:
 
 
 def check_load(cfg: Config, now: float, state: dict, res: CheckResult) -> None:
-    if cfg.s("LOADAVG"):
-        load5 = float(cfg.s("LOADAVG"))
-    else:
-        load5 = os.getloadavg()[1]
+    """``load-high`` when nearly every CPU was busy in each reading for LOAD_SUSTAIN_MIN. The load is
+    heavy-slot's (``load1`` of ``res.slots``, busy CPUs), not the load average: that also counts waiting
+    threads and stood at 110 with 13 of 16 CPUs busy (studio, 2026-12-29)."""
+    busy = res.slots.get("load1")
     threshold = cfg.load_threshold
-    res.info.append(f"load5 {load5:.1f} (threshold {threshold:.1f})")
-    if load5 <= threshold:
+    if not isinstance(busy, (int, float)):
+        res.info.append("busy CPUs unknown")
+        since = state.get("load_high_since")
+        if since is not None and "load" in state.get("findings", {}):
+            # As for swap: a failed reading is no recovery and opens nothing.
+            res.add("load", "load-high",
+                    f"more than {threshold:.1f} CPUs busy since {minutes(now - since)} ago (current reading failed)")
+        return
+    res.info.append(f"busy CPUs {busy:.1f} (threshold {threshold:.1f})")
+    if busy <= threshold:
         state.pop("load_high_since", None)
         return
     since = state.setdefault("load_high_since", now)
     if now - since >= cfg.f("LOAD_SUSTAIN_MIN") * 60:
         res.add("load", "load-high",
-                f"5-min load {load5:.1f} above {threshold:.1f} for {minutes(now - since)}")
+                f"{busy:.1f} CPUs busy, above {threshold:.1f} for {minutes(now - since)}")
 
 
 def swap_used_bytes(text: str) -> float | None:
@@ -1084,6 +1091,7 @@ def report_alive(cfg: Config, res: CheckResult, now: float) -> None:
 
 def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
     res = CheckResult()
+    res.slots = heavy_slot_status(cfg)
     if cfg.workapp:
         report = check_workapp(cfg, now, state, res)
         check_usage(cfg, state, res)
@@ -1093,7 +1101,6 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
             res.findings = []
         # After the primary rule: a stopped waiter is local to this host, and only this host's
         # watchdog can see it, so the secondary reports it too.
-        res.slots = heavy_slot_status(cfg)
         check_stopped_waiters(cfg, now, state, res)
         # Host-local too: only this host's watchdog can read its logins.
         check_agent_auth(cfg, now, state, res)
