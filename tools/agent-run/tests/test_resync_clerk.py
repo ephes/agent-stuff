@@ -9,7 +9,7 @@ from unittest import mock
 from agent_run import api, runner, store, ticks
 
 
-class ClerkRestoreTests(unittest.TestCase):
+class ClerkFixture(unittest.TestCase):
     def setUp(self):
         state = tempfile.TemporaryDirectory()
         self.addCleanup(state.cleanup)
@@ -41,6 +41,8 @@ class ClerkRestoreTests(unittest.TestCase):
         for entry in entries:
             store.journal_append(path, entry)
 
+
+class ClerkRestoreTests(ClerkFixture):
     def test_restore_and_lost_intent_answer(self):
         self.journal(self.proposal, self.ack)
         self.client.intent.side_effect = [api.Unreachable("lost answer"), {}]
@@ -141,3 +143,84 @@ class ClerkRestoreTests(unittest.TestCase):
             self.assertFalse(runner.deliver_attempt(self.client, self.adir))
         self.assertIn("already abandoned", log.getvalue())
         self.assertFalse(self.receipt.exists())
+
+
+class OpenIntentRestoreTests(ClerkFixture):
+    """Every accepted intent without a confirmed merge locks the repository again."""
+
+    def open_result(self, state="failed", **integration):
+        self.result = runner.make_result(state, 0, "report", True, integration=integration)
+        runner.write_result(self.adir, self.result)
+
+    def calls(self):
+        return [call[0] for call in self.client.method_calls]
+
+    def test_a_push_with_an_open_deployment_locks_before_the_finish(self):
+        for integration in (dict(sha=self.sha, deploy_target="site", outcome="pushed_deploy_missing"),
+                            dict(sha=self.sha, outcome="deploy_unclear", pushed=None),
+                            dict(sha=self.sha, deploy_target="site", outcome="merged"),  # but the worker failed
+                            {}):  # settled as unknown after its runner died
+            with self.subTest(integration=integration):
+                self.client.reset_mock()
+                self.open_result(**integration)
+                self.journal(self.proposal, self.ack)
+                self.assertEqual(1, ticks.resync(self.client))
+                self.assertEqual(["resync", "intent", "finish"], self.calls())
+                self.client.intent.assert_called_once_with(self.aid, self.sha, "site")
+                self.assertTrue(self.receipt.exists())
+                self.assertFalse((self.adir / runner.RESTORE_INTENT).exists())
+
+    def test_the_result_waits_until_the_lock_is_back(self):
+        self.open_result(sha=self.sha, deploy_target="site", outcome="pushed_deploy_missing")
+        self.journal(self.proposal, self.ack)
+        self.client.intent.side_effect = [api.ApiError(409, "different intent"), api.Unreachable("away"), {}]
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual(0, ticks.resync(self.client))
+            with self.assertRaises(api.Unreachable):
+                runner.deliver_attempt(self.client, self.adir)
+        self.assertIn("different intent", log.getvalue())
+        self.client.finish.assert_not_called()
+        self.assertTrue(runner.deliver_attempt(self.client, self.adir))
+        self.client.finish.assert_called_once_with(self.aid, runner.finish_payload(self.att, self.result))
+
+    def test_an_unclear_journal_stays_pending(self):
+        self.open_result(sha=self.sha, deploy_target="site", outcome="pushed_deploy_missing")
+        for entries in [(self.ack,), (dict(self.proposal, deploy_target="other"), self.ack),
+                        (dict(self.proposal, deploy_target="other"), self.proposal, self.old_ack)]:
+            with self.subTest(entries=entries), redirect_stderr(io.StringIO()) as log:
+                self.journal(*entries)
+                self.assertEqual(0, ticks.resync(self.client))
+                self.assertFalse(runner.deliver_attempt(self.client, self.adir))
+                self.assertIn("one acknowledged intent", log.getvalue())
+                self.client.finish.assert_not_called()
+
+    def test_nothing_to_lock_without_an_own_accepted_intent(self):
+        for entries in [(), (self.proposal,), (dict(self.proposal, prior=True), self.old_ack)]:
+            with self.subTest(entries=entries):
+                self.client.reset_mock()
+                self.open_result(outcome="no_intent")
+                self.journal(*entries)
+                self.assertEqual(1, ticks.resync(self.client))
+                self.assertEqual(["resync", "finish"], self.calls())
+
+    def test_a_clerk_without_a_result_locks_at_once(self):
+        self.journal(self.proposal, self.ack)
+        for path in (self.adir / "result.json", self.receipt):
+            path.unlink()
+        store.update_json(self.adir / "attempt.json", phase="running", pgid=os.getpid())
+        for live in (True, False):
+            with self.subTest(live=live), mock.patch.object(ticks, "_runner_dead", return_value=not live):
+                self.client.reset_mock()
+                self.assertEqual(1, ticks.resync(self.client))
+                self.assertEqual(["resync", "intent"] + ["running"] * live, self.calls())
+        self.client.intent.side_effect = api.ApiError(409, "different intent")
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(0, ticks.resync(self.client))
+            # settled later by a tick: still nothing without the lock
+            self.open_result("unknown")
+            self.assertFalse(runner.deliver_attempt(self.client, self.adir))
+        self.client.finish.assert_not_called()
+        # the coordinator ended the attempt in the app: its answer counts, the intent no longer
+        self.client.resync.return_value["attempt"]["state"] = "abandoned"
+        ticks.resync(self.client)
+        self.client.finish.assert_called_once()

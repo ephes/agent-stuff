@@ -3700,6 +3700,21 @@ class VibeTests(Base):
         r, body = self.vibe_implement("vb8", self.commits("vb8", state="none", data=None)[1])
         self.assertEqual({"kind": "none", "worktree_clean": True}, body["handoff"], r.stderr)
 
+    def test_commits_the_starter_could_not_hand_over_keep_the_workspace(self):
+        _, lost = self.commits("vk1", state="failed", data=None, reason="the commits are larger than 9 bytes")
+        for name, brief, state in (("vk1", "FAKE: true\n", "finished"), ("vk2", "FAKE: exit 3\n", "failed")):
+            with self.subTest(state=state):
+                self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
+                self.st.add_run(name=name, kind="implement", repo="ephes/demo", run_as="vibe", brief=brief)
+                self.agent_run(name, FAKE_STARTER_BUNDLE=lost)
+                aid, body = self.only_attempt(name).name, self.st.finish_bodies[-1]
+                self.assertTrue((self.starter_dir / aid).is_dir())  # the only copy of the commits
+                self.assertNotIn("cleanup", self.calls())
+                self.assertEqual(state, body["state"])
+                self.assertIn("final message as vibe", body["report"])
+                for part in ("larger than 9 bytes", f"ws-{name}-{aid[:8]}", f"echo {aid} | sudo -n", "cleanup`"):
+                    self.assertIn(part, body["report"])
+
     def test_commits_of_a_failed_run_are_kept_but_not_handed_off(self):
         _, bundle = self.commits("vf1")
         self.st.dispatch = {"pool": "claude", "provider": "claude", "model": "claude-opus-5-6", "run_as": "vibe"}
@@ -3848,6 +3863,19 @@ class VibeTests(Base):
         (adir / vibe.BUNDLE).write_bytes(b"bundle")
         ticks.deliver(self.client, start_assigned=False)
         self.assertIn(f"its commits are in {adir / vibe.BUNDLE}", self.st.finish_bodies[-1]["report"])
+
+    def test_dead_runner_keeps_a_workspace_with_commits_that_did_not_come_back(self):
+        _, lost = self.commits("vd8", state="failed", data=None, reason="TimeoutExpired")
+        for collected in (False, True):  # before and after the runner had the message
+            with self.subTest(collected=collected), mock.patch.dict(os.environ, FAKE_STARTER_BUNDLE=lost):
+                adir = self.dead_vibe_attempt(f"vd8{collected:d}", report="done\n")
+                if collected:
+                    store.write_json(adir / vibe.COLLECTED, {"at": store.iso()})
+                    store.write_json(adir / vibe.BUNDLE_META, {"state": "failed", "reason": "TimeoutExpired"})
+                ticks.deliver(self.client, start_assigned=False)
+                self.assertIn("commits did not come back (TimeoutExpired)", self.st.finish_bodies[-1]["report"])
+                self.assertNotIn("cleanup", self.calls())
+                shutil.rmtree(self.starter_dir)
 
     def test_a_start_as_vibe_that_was_put_off_stays_vibe(self):
         self.st.add_run(name="vb1", kind="scout")

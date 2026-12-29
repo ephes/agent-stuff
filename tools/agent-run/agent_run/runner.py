@@ -103,6 +103,7 @@ def write_result(adir, result):
     return result
 
 
+RESTORE_INTENT = "restore-intent"  # marker of `resync`: the clerk's accepted intent goes before the finish
 REBOOTED = "rebooted.json"  # marker for `agent-run after-boot`: a reboot or a signal ended the attempt
 
 
@@ -243,6 +244,25 @@ def _restore_clerk_intent(client, adir, att, integration):
     client.intent(aid, sha, target)
 
 
+def restore_open_intent(client, adir):
+    """After a restore of the work app: record the intent a clerk had accepted again, unless its merge is
+    confirmed (``_restore_clerk_intent``). The app then keeps the repository locked until the coordinator
+    has settled it. Nothing is pushed or deployed. ``RESTORE_INTENT`` in the attempt directory holds the
+    delivery back until this worked. Raises ValueError when the journal does not name one intent."""
+    journal = store.read_journal(store.clerk_journal(adir))
+    if not all(isinstance(entry, dict) for entry in journal):
+        raise ValueError("invalid journal entry")
+    if any(entry.get("type") == "intent_accepted" for entry in journal):
+        accepted = accepted_intents(journal)
+        # One of an earlier attempt comes back with that attempt.
+        found = {(str(i.get("sha")), str(i.get("deploy_target"))) for i in accepted if not i.get("prior")}
+        if len(found) > 1 or not accepted:
+            raise ValueError("the journal does not name one acknowledged intent")
+        for sha, target in found:
+            client.intent(adir.name, sha, target)
+    (adir / RESTORE_INTENT).unlink(missing_ok=True)
+
+
 def _not_now(name, aid, step, exc):
     log(f"{name}/{aid}: {step}: {exc}; delivery stays pending")
     return False
@@ -257,6 +277,12 @@ def deliver_locked(client, adir, att, res, deadline=None):
             _restore_clerk_intent(client, adir, att, res["integration"])
         except (ValueError, OSError, api.ApiError) as exc:
             log(f"{name}/{aid}: restored integration unclear: {exc}; delivery stays pending")
+            return False
+    if (adir / RESTORE_INTENT).exists():
+        try:
+            restore_open_intent(client, adir)
+        except (ValueError, OSError, api.ApiError) as exc:
+            log(f"{name}/{aid}: open integration not restored: {exc}; delivery stays pending")
             return False
     ho = res.get("handoff")
     if ho and ho.get("state") == "bundle" and not ho.get("uploaded"):
@@ -497,7 +523,8 @@ def _finish_vibe_implement(run, adir, state):
     elif meta.get("state") == "none":
         ho = {"state": "blocked", "reason": "uncommitted changes and no commit; they went with the workspace"}
     else:
-        ho = {"state": "blocked", "reason": f"no commits came back: {meta.get('reason') or 'unknown'}"}
+        ho = {"state": "blocked",
+              "reason": f"no commits came back: {meta.get('reason') or 'unknown'}; vibe's workspace is kept"}
     note = f"\n\nRunner: handoff {ho['state']}" + (f": {ho['reason']}" if ho.get("reason") else "")
     if ho["state"] == "bundle" and not ho["clean"]:
         note += " (the clone had uncommitted changes; only committed work is in the bundle)"
@@ -773,8 +800,10 @@ def _run_worker(client, run, name, aid, adir, spec, review_relay, signals):
         # that cannot be collected fails the attempt and stays with the starter.
         outcome, detail = vibe.secure_report(adir, tries=vibe.TRIES)
         model_ran = outcome != "refused"
-        if outcome == "saved" and detail:
-            log(f"{name}/{aid}: run as vibe: {detail}")
+        if outcome == "saved":
+            vibe_note = vibe.kept_commits(adir)
+            if detail:
+                log(f"{name}/{aid}: run as vibe: {detail}")
         elif outcome in ("unreadable", "stranded", "running"):
             log(f"{name}/{aid}: run as vibe: final message not collected: {detail}")
             vibe_note = vibe.stranded_note(aid, detail)

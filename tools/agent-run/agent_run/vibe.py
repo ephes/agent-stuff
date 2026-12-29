@@ -227,12 +227,26 @@ def collect(attempt_id, adir=None):
     return text
 
 
+def kept_commits(adir):
+    """For the report, when the starter could not hand over the worker's commits: ``secure_report`` then
+    leaves the workspace, the only place that has them. Else ''."""
+    meta = store.read_json(adir / BUNDLE_META) or {}
+    if meta.get("state") != "failed":
+        return ""
+    name = f"ws-{adir.parent.name}-{adir.name[:8]}"
+    return (f"\n\nRunner: the worker's commits did not come back ({meta.get('reason') or 'unknown'}). They are only in the"
+            f" clone `repo` in vibe's workspace `{name}`, which stays: fetch the branch from there as root, or ask again"
+            f" with `echo {adir.name} | sudo -n {starter()} collect`. When they are safe or not needed:"
+            f" `echo {adir.name} | sudo -n {starter()} cleanup`.\n")
+
+
 def secure_report(adir, tries=1):
     """Bring the final message of the attempt in ``adir`` to ``adir/report.out`` and only then
     let the starter remove the workspace. Returns (outcome, detail):
 
     - ``saved``: report.out holds the collected message (``COLLECTED`` is written); the
-      starter's cleanup was asked for (a failed cleanup is only logged by the caller via detail)
+      starter's cleanup was asked for (a failed cleanup is only logged by the caller via detail),
+      except when the commits did not come back (``kept_commits``)
     - ``refused``: the starter never had the attempt (it refused the job before anything ran)
     - ``running``: the starter still runs the worker
     - ``unreadable`` / ``stranded``: no status, or the message could not be collected; the
@@ -267,6 +281,8 @@ def secure_report(adir, tries=1):
             return "stranded", str(exc)
         store.atomic_write(adir / "report.out", text.encode("utf-8", "replace"))
         store.write_json(marker, {"at": store.iso()})
+    if kept_commits(adir):
+        return "saved", "workspace kept: the worker's commits did not come back"
     try:
         cleanup(aid)
     except StarterError as exc:

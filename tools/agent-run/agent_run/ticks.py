@@ -104,6 +104,7 @@ def dead_attempt_result(adir, att, model_ran=True, rebooted=None):
     report += problems.section(adir)
     if (adir / vibe.BUNDLE).exists():
         report += f"\n\nRunner: its commits are in {adir / vibe.BUNDLE} (not handed off, not checked).\n"
+    report += vibe.kept_commits(adir)
     return runner.write_result(adir, runner.make_result("unknown", None, report, True, **extra))
 
 
@@ -395,6 +396,19 @@ def _resync_attempt(client, name, aid, adir):
     # an attempt state, deliver again: a repeated upload/finish is a replay on the server.
     state = (answer.get("attempt") or {}).get("state")
     active = state is None or state in ("starting", "running")
+    if active and record["run"].get("kind") == "clerk" and not (
+            res is not None and res["state"] == "finished"
+            and (res.get("integration") or {}).get("outcome") == "merged"):
+        # The restored app may not know its integration intent; without it nothing locks the repository.
+        store.atomic_write(adir / runner.RESTORE_INTENT, b"")
+        if res is None:
+            try:
+                runner.restore_open_intent(client, adir)
+            except (ValueError, OSError, api.ApiError) as exc:
+                runner.log(f"resync {name}/{aid}: open integration not restored: {exc}")
+                return False
+    elif not active:
+        (adir / runner.RESTORE_INTENT).unlink(missing_ok=True)
     if res is not None:
         if active:
             # the restored app lost the result (and maybe the bundle): upload (a replay if

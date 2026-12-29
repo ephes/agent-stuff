@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `resync` after a restore of the work app also brings back the open integration of a clerk that pushed without a
+  confirmed deploy, was still running or had died. The app used to forget it and let the next run integrate into the same
+  repository. Works with older versions of the work app too.
+- Runs as `vibe`: when the starter cannot hand over the commits (for example because they are too large), the workspace
+  stays, and the report says where they are. It used to be deleted, with the only copy of the work.
 - When the runner dies after its worker had finished, the report holds the worker's final message (`report.out`), not
   only the tail of the log. Until now that was so only for runs as `vibe`; for the others the finished report stayed
   in a file on the host.

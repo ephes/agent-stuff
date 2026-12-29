@@ -275,7 +275,10 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   then `cleanup` (workspace and run record gone). `status` and `collect` are tried three times
   (`AGENT_RUN_VIBE_TRIES`, at least 1; `AGENT_RUN_VIBE_RETRY` seconds apart). When the message
   cannot be collected the workspace stays, the attempt counts as ran, an otherwise finished
-  attempt ends `failed`, and the report says how to collect the message by hand.
+  attempt ends `failed`, and the report says how to collect the message by hand. When the message came
+  back but the starter could not hand over the worker's commits (`bundle` `failed`, for example too
+  large), there is no `cleanup` either: the workspace has the only copy. The handoff of a finished run is `blocked`,
+  and the report names the workspace, the way to the commits and the `cleanup` for afterwards.
 - A runner that died is settled by `deliver` once the starter no longer runs the worker: with
   `vibe-collected.json` the kept `report.out`, else the message collected now (same order as
   above); an unreadable starter, a failed `collect` or an unwritable attempt directory keep the
@@ -590,6 +593,11 @@ with one try per attempt.
   runner names no deploy target, so several targets proposed before it are ambiguous), a reference to an earlier
   attempt, a refused intent or a refused finish leaves delivery pending and logs the reason. After a lost reply,
   repeat resync during the restore window. Recovery makes no model, Git or deploy calls.
+  For every other active clerk (pushed with the deploy open, failed, still running, dead without a result)
+  resync records the acknowledged intent from its journal again before any finish, so that the repository is
+  locked as before; the coordinator settles it with `work run resolve-intent`. Until that worked, the file
+  `restore-intent` in the attempt directory keeps the delivery pending. An intent the coordinator had resolved
+  after the backup is open again, too.
   Attempts go oldest first, because the app takes a clerk only after its job. An attempt the app refuses
   (400: the clerk's job or the item is missing; 409: other kind/item, another active attempt, a later attempt
   already stored the handoff) or whose result is not delivered is logged, `resync` prints their number and
