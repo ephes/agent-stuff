@@ -18,6 +18,30 @@ LEGACY_BIN = os.path.realpath(os.path.join(
 ))
 
 
+def setUpModule():
+    # A shell without job control starts `command &` with SIGINT ignored, and the harnesses started here
+    # inherit that: Python then installs no Ctrl-C handler. Give them the state of a terminal.
+    if signal.getsignal(signal.SIGINT) == signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        unittest.addModuleCleanup(signal.signal, signal.SIGINT, signal.SIG_IGN)
+
+
+def stop_review(proc, pgid):
+    """End a hanging review with Ctrl-C, and by force what that leaves over."""
+    try:
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGINT)
+            proc.communicate(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+        if pgid:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
 
 def interrupting_copy_builder(workspace, where, root):
     """Patches that send this process SIGTERM at one point of building the
@@ -419,14 +443,7 @@ class TestCli(unittest.TestCase):
             self.assertTrue(os.path.isdir(os.path.join(lock_pool_dir, "slot-0")))
             self.assertFalse(os.path.exists(os.path.join(lock_pool_dir, "slot-1")))
         finally:
-            if first.poll() is None:
-                os.kill(first.pid, signal.SIGINT)
-                first.communicate(timeout=10)
-            if pgid:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            stop_review(first, pgid)
 
     def test_same_run_directory_is_atomically_rejected(self):
         from claude_review_loop import cli
@@ -475,14 +492,7 @@ class TestCli(unittest.TestCase):
                 time.sleep(0.05)
             self.assertTrue(pgid, "first reviewer process group was not recorded")
         finally:
-            if first.poll() is None:
-                os.kill(first.pid, signal.SIGINT)
-                first.communicate(timeout=10)
-            if pgid:
-                try:
-                    os.killpg(pgid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            stop_review(first, pgid)
 
     def test_nonexistent_repo_exits_two_cleanly(self):
         missing = os.path.join(self.tmp.name, "does-not-exist")

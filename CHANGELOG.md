@@ -8,6 +8,7 @@ harnesses with their own changelog record their changes there.
 - `guard-projects` (still enabled nowhere): the descriptor of `2>/dev/null` or `2>&1` no longer counts as an argument, so
   `cp a ~/projects/x/ 2>/dev/null` is blocked and `git push 2>&1` is not. It also sees `&>`, `>&` and `>|` into
   `~/projects` and commands after a blank line.
+- `claude-review-loop`: its Ctrl-C tests also pass when the suite is started with `&`, and leave no process behind.
 - Review harnesses (Claude, Codex, Pi): a repair that renames a file shows the old path as gone in the next round's
   delta. A staged rename, which the `agent-run` relay always produces, used to look like an added copy.
 - Review harnesses: a change that does not fit into the bundle is refused with that reason and the dropped sections,
