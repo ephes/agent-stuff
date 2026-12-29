@@ -904,7 +904,58 @@ class GithubAdvisoriesTest(Base):
         self.run_cli(self.lock("8.1", registry="https://pypi.example.com/simple"))
         self.assertEqual([], self.osv.repos)
         self.run_cli(self.tmp / "py")
-        self.assertEqual(["facelessuser/pymdown-extensions", "urllib3/urllib3"], self.osv.repos)
+        self.assertEqual(["facelessuser/pymdown-extensions", "urllib3/urllib3"], sorted(self.osv.repos))
+
+    def test_npm_packages_are_read_too(self):
+        ranges = ">= 7.0.0 < 7.5.16, >= 8.0.0 < 8.23.4"
+        self.osv.github = {"websockets/ws": [
+            advisory("GHSA-new", "ws", ranges, "7.5.16, 8.23.4", sev="high", eco="npm"),
+            advisory("GHSA-ws-old", "ws", ranges, "7.5.16, 8.23.4", eco="npm"),  # withdrawn in OSV
+            advisory("GHSA-pip", "ws", ranges, "8.23.4"),
+            advisory("GHSA-other", "ws-other", ranges, "8.23.4", eco="npm"),
+            advisory("GHSA-scoped", "@scope/ws", ranges, "8.23.4", eco="npm"),
+            advisory("GHSA-rc", "ws", "< 8.0.0-rc.1", "8.0.0-rc.1", eco="npm")]}
+        rc, out, err = self.run_cli(self.tmp / "js", "--json")
+        self.assertEqual(1, rc, err)
+        self.assertEqual(["websockets/ws"], self.osv.repos)
+        self.assertEqual([("ws", "8.0.0", "GHSA-new", "HIGH", "8.23.4")],
+                         [(f["package"], f["version"], f["id"], f["severity"], f["fixed"])
+                          for f in json.loads(out)["findings"] if f["package"] == "ws"])
+
+    def test_npm_versions_compare_by_semver(self):
+        entry = {"vulnerable_version_range": ">= 2.0.0-alpha.1 < 2.0.0-alpha.10", "patched_versions": "2.0.0-alpha.10"}
+        for version, want in (("2.0.0-alpha.9", ("2.0.0-alpha.10", True)), ("2.0.0-alpha.10", None), ("2.0.0", None)):
+            with self.subTest(version=version):
+                self.assertEqual(want, lock_audit.github_match(entry, version, "npm"))
+
+    def test_npm_ranges_as_maintainers_write_them(self):
+        undici, fixes = "< 6.28.0; 7.0.0 < 7.29.0; 8.0.0 < 8.9.0", "6.28.0; 7.29.0; 8.9.0"
+        old = "10 <10.2.1 || 3 <3.1.3 || 4.x <4.2.4"
+        for affected, patched, version, want in (
+                (undici, fixes, "7.28.1", "7.29.0"), (undici, fixes, "7.30.5", None), (undici, fixes, "5.9.0", "6.28.0"),
+                ("7.23.0 < 7.28.0; < 8.2.0", "7.28.0; 8.2.0", "7.30.5", None),  # fixed in its major version
+                ("7.23.0 < 7.28.0; < 8.2.0", "7.28.0; 8.2.0", "8.1.0", "8.2.0"),
+                ("<0.2.5, <0.3.1", "0.2.5, 0.3.1", "0.2.4", "0.2.5"),
+                ("<0.2.5, <0.4.1", "0.2.5, 0.4.1", "0.3.0", "0.4.1"),  # below 1.0 the minor version counts
+                (old, "10.2.1 || 3.1.3 || 4.2.4", "3.1.5", None), (old, "10.2.1 || 3.1.3 || 4.2.4", "4.2.0", "4.2.4"),
+                ("<=2.4.0; v3.0.0<= 3.1.0", "2.4.1; 3.1.1", "3.0.5", "3.1.1"),
+                # Two patched lines of one major version: the lower one is a backport.
+                (">=5.0.0", "5.1.5, 5.2.3", "5.2.0", "5.2.3"), ("<6.0.0", "5.1.5, 5.2.3", "5.2.0", "5.2.3"),
+                ("5.x", "5.1.5, 5.2.3", "5.2.0", "5.2.3"), (">=5.0.0", "5.1.5, 5.2.3", "5.1.6", None),
+                (">=5.0.0", "5.1.5, 5.2.3", "5.3.0", None),
+                # An incomplete version stands for its whole line.
+                ("<= 7.4", "7.5.0", "7.4.3", "7.5.0"), (">=7.0.0 <=7.4", "7.5.0", "7.4.3", "7.5.0"),
+                ("<= 7.4", "7.5.0", "7.5.0", None), ("7.4", "7.5.0", "7.4.3", "7.5.0"),
+                ("7", "8.0.0", "7.4.3", "8.0.0"),
+                ("6.0.0 - 7", "8.0.0", "7.4.3", "8.0.0"), ("7.4", "7.5.0", "7.3.9", None),
+                # The range ends in the version's major, above the only fix: that one is a backport.
+                ("<= 5.3.1", "5.1.9", "5.2.0", "-"), ("< 5.3.0", "5.1.9", "5.2.0", "-"),
+                ("<= 8.1", "8.0.5", "8.1.0", "-"),
+                ("<= 7", "7.2.0", "7.4.3", "-"), ("< 5.3.0", "5.1.9", "5.1.10", None)):
+            with self.subTest(affected=affected, version=version):
+                m = lock_audit.github_match({"vulnerable_version_range": affected, "patched_versions": patched},
+                                            version, "npm")
+                self.assertEqual(want, m and m[0])
 
     def test_failed_or_empty_answer_is_two_never_clean(self):
         good = advisory("GHSA-x", "wagtail", "8.1", "8.1.1")
@@ -916,10 +967,14 @@ class GithubAdvisoriesTest(Base):
                 rc, out, _ = self.run_cli(self.lock("8.1.1"), "--json")
                 self.assertEqual(2, rc)
                 self.assertIn("wagtail/wagtail", json.loads(out)["errors"][0])
+
+    def test_osv_findings_stay_when_github_cannot_be_read(self):
         self.osv.fail_on = "github"
-        rc, _, err = self.run_cli(self.lock("8.1.1"))
+        rc, out, err = self.run_cli(self.tmp / "py")
         self.assertEqual(2, rc)
+        self.assertIn("GHSA-url3", out)
         self.assertIn("rate limit exceeded", err)
+        self.assertIn("lacks the advisories of the GitHub", err)
         self.assertIn("INCOMPLETE", err)
 
     def test_ranges_as_maintainers_write_them(self):
@@ -945,7 +1000,13 @@ class GithubAdvisoriesTest(Base):
                 ("= 4.14.7", "4.14.8", "4.14.6", None),
                 ("< 7.4.2", ">= 7.4.2", "7.4.1", "7.4.2"),
                 (">= 4.5.0, <= 4.16.0", None, "4.15.1", "-"),
-                (">= 4.5.0, <= 4.16.0", None, "4.17", None)):
+                (">= 4.5.0, <= 4.16.0", None, "4.17", None),
+                (">= 6.0.0 < 6.2.9, >= 8.0.0 < 8.23.4", "6.2.9, 8.23.4", "8.23.1", "8.23.4"),  # npm: no comma
+                (">= 6.0.0 < 6.2.9, >= 8.0.0 < 8.23.4", "6.2.9, 8.23.4", "7.0.0", None),
+                ("< 2.4.4 || >=3.0.0 <3.1.5", "2.4.4, 3.1.5", "3.1.4", "3.1.5"),
+                ("< 2.4.4 || >=3.0.0 <3.1.5", "2.4.4, 3.1.5", "2.5", None),
+                (">=3.0.0 || <2.4.4", "2.4.4", "3.1", "-"),  # two alternatives, not one empty range
+                (">= 2.3.1, <= 2.4.2; >= 3.0.0, <= 3.1.3", "2.4.3, 3.1.4", "3.1.3", "3.1.4")):
             with self.subTest(affected=affected, version=version):
                 self.assertEqual(want, fix(affected, patched, version))
 
@@ -991,20 +1052,25 @@ class GithubAdvisoriesTest(Base):
         self.use(dict(advisory("GHSA-none", "wagtail", "", ""), vulnerabilities=[]))
         self.assertEqual(1, self.run_cli(self.lock("3.2.0"))[0])
 
-    def test_every_page_is_read(self):
-        class Response(io.BytesIO):
-            def __init__(self, body, link=None):
-                super().__init__(json.dumps(body).encode())
-                self.headers = {"Link": link} if link else {}
-
+    def test_gh_reads_every_page_with_its_own_login(self):
         t = lock_audit.UrllibTransport("https://osv.invalid")
-        api = "https://api.github.com/repositories/1/security-advisories?after=x"
-        answers = [Response([1], f'<{api}>; rel="next", <https://api.github.com/z>; rel="last"'), Response([2])]
-        with patch("urllib.request.urlopen", side_effect=answers) as opened:
+
+        def answer(code=0, out="", err=""):
+            return patch("subprocess.run", return_value=subprocess.CompletedProcess([], code, out, err))
+
+        with patch.dict(os.environ, {"GH_DEBUG": "api"}), answer(out="[[1], [2]]") as run:
             self.assertEqual([1, 2], t.github_advisories("o/r"))
-        self.assertEqual(api, opened.call_args.args[0].full_url)
-        for first in (Response({"message": "no"}), Response([1], '<https://elsewhere.invalid/>; rel="next"')):
-            with patch("urllib.request.urlopen", side_effect=[first]), self.assertRaises(lock_audit.AuditError):
+        self.assertEqual(["gh", "api"], run.call_args.args[0][:2])
+        self.assertIn("--paginate", run.call_args.args[0])
+        self.assertNotIn("GH_DEBUG", run.call_args.kwargs["env"])
+        for result, want in ((answer(4, err="To get started with GitHub CLI, please run: gh auth login"),
+                              "not logged in"),
+                             (answer(1, err="gh: API rate limit exceeded (HTTP 403)"), "HTTP 403"),
+                             (answer(1), "exit 1"), (answer(out="no json"), "o/r"),
+                             (answer(out='[{"message": "no"}]'), "expected lists"),
+                             (patch("subprocess.run", side_effect=FileNotFoundError("gh")), "gh"),
+                             (patch("subprocess.run", side_effect=subprocess.TimeoutExpired("gh", 60)), "timed out")):
+            with self.subTest(want=want), result, self.assertRaisesRegex(lock_audit.AuditError, want):
                 t.github_advisories("o/r")
 
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Repository advisories are read for 19 npm packages too (among them `ws`, `vue`, `undici`, `tar` and `minimatch`): OSV
+  did not have them, so `ws` 8.23.1 passed as clean with four open advisories of high severity. The ranges are understood as
+  npm projects write them (`>= 7.0.0 < 7.5.16`, `7.0.0 < 7.29.0; 8.0.0 < 8.9.0`, `3 <3.1.3 || 4.x <4.2.4`).
+- They are read through `gh api`, with the login of `gh` (5000 requests per hour instead of 60). The audit never sees
+  the token. When GitHub cannot be read, the run still ends with exit 2 and `INCOMPLETE`, but now shows OSV's findings.
+
 - The audit also reads the advisories published in the GitHub repositories of 15 PyPI packages
   (`GITHUB_ADVISORIES`, among them Wagtail, urllib3, Starlette and django-ninja), because OSV does not
   have all of them: Wagtail 8.0.1 and 8.1 passed as clean although seven advisories were open. A

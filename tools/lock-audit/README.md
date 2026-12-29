@@ -2,7 +2,8 @@
 
 Checks lockfiles against [OSV](https://osv.dev) so security updates are found without Dependabot
 (its alerts are off for these repositories). For a few packages it also reads the advisories in their
-GitHub repository, because OSV does not have them (below). Python 3.11+ stdlib only.
+GitHub repository, because OSV does not have them (below). Python 3.11+ stdlib only, plus `gh` with a login
+for those.
 
 ```sh
 python3.14 tools/lock-audit/bin/lock-audit ~/projects/fastdeploy ~/projects/graphyard
@@ -94,8 +95,9 @@ tracked-file scan disables Git's `core.fsmonitor`, so no hook configured in a ch
   audit reads the go.mod as it stands.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
-- `GET https://api.github.com/repos/<repository>/security-advisories` (no login) for each package of
-  the next section that a lockfile contains. GitHub learns the repository name, not the version.
+- `gh api repos/<repository>/security-advisories` for each package of the next section that a lockfile
+  contains. GitHub learns the repository name, not the version. `gh` uses its own login (or `GH_TOKEN`);
+  the audit neither reads nor stores the token.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
   package already names is not reported twice (GHSA ids come first).
 
@@ -111,23 +113,32 @@ A package belongs there only if the gap is proven: its repository has published 
 least medium severity that covers a version locked by an audited project as a runtime dependency
 (group `main`), and OSV does not report it. On 2026-12-29 a comparison of all PyPI packages in the
 audited `uv.lock` files that name a GitHub repository found 15. Tools used only for development (tox,
-virtualenv, jupyterlab and others) have the same gap and are left out on purpose. npm, Cargo and Go
-packages were not compared.
+virtualenv, jupyterlab and others) have the same gap and are left out on purpose.
+
+For npm the group does not count: a site's bundled code often stands under `dev` as well. On 2026-12-29 a
+comparison of the 885 npm packages in the owner's lockfiles, which come from 602 GitHub repositories, found 18;
+`vue` is listed as well because it always comes with `@vue/shared`. Left out: `esbuild` (its advisory is about the
+Deno module and withdrawn in the global database) and `electron`, `glob`, `highlight.js` and `prettier` (their
+hand-written ranges only seem to cover the locked versions). Cargo and Go packages were not compared.
 
 - An advisory that OSV already gives for the package version (same id or CVE) is not reported twice.
   The allowlist works as for OSV findings. The details are at
   `https://github.com/<repository>/security/advisories/<id>`; osv.dev does not know the id.
 - The affected versions are free text. `>= 1.0, < 1.2`, `<7.0.10, 7.1-7.4.3, 8.0` and `= 1.2.3` are
-  understood, and a range with both ends decides alone. The patched versions decide where the range has
-  one end (`<7.0.10, <7.4.4, <8.0.1` does not cover 7.4.5) or cannot be read. A text that cannot be read
-  counts as covering every version without a fix, and the JSON `summary` starts with `(affected versions
-  not readable)`: a finding too many, never a gap.
+  understood, for npm also `>= 7.0.0 < 7.5.16`, `7.0.0 < 7.29.0; 8.0.0 < 8.9.0` and `3 <3.1.3 || 4.x
+  <4.2.4` (there `7.4` stands for every 7.4.x), and a range with both ends decides alone. The
+  patched versions decide where the range has one end (`<7.0.10, <7.4.4, <8.0.1` does not cover
+  7.4.5; for npm a fix counts for its whole major version unless a higher one of it is patched too
+  or the range itself ends in it) or cannot be read. A text that cannot be read counts as covering
+  every version without a fix, and the JSON `summary` starts with `(affected versions not
+  readable)`: a finding too many, never a gap.
 - An entry of an advisory is skipped only if it clearly names another package (another ecosystem, or
-  another PyPI name). One without a usable name counts as the repository's own package.
+  another name in the same one). One without a usable name counts as the repository's own package.
 - A failed request, a malformed answer or a repository without any published advisory is an error
-  (exit 2), like a failure of OSV. GitHub allows 60 requests per hour and address without a login, and
-  one audit needs up to 15. When the limit is used up, the audit fails and coord-watchdog tries again
-  an hour later.
+  (exit 2, `INCOMPLETE`): the findings of OSV are still printed, none from GitHub. One audit needs up to 32
+  requests. With a login GitHub allows 5000 per hour. Without one `gh` refuses the request; where it only cannot
+  read its login (the locked keychain of an SSH session on macOS) it asks without, and GitHub stops it
+  after 60 requests per hour and address. coord-watchdog tries again an hour later.
 
 ## Output
 
@@ -157,7 +168,7 @@ A summary line goes to stderr. `--json` prints one document instead: `lockfiles`
 
 Exit codes: `0` clean, `1` findings, `2` error. An error (a lockfile that cannot be read, a
 network or API failure, a bad allowlist, no lockfile found) always gives `2`, also when nothing was
-found, so an incomplete run never reads as clean. On a network or API failure no finding is
+found, so an incomplete run never reads as clean. On a failure of OSV no finding is
 printed; an unreadable lockfile still lets the other lockfiles report. If OSV repeats a page
 token for the same ecosystem, package and version, or supplies a nonempty token of the wrong
 type, the audit stops with exit 2. In JSON output,
@@ -191,8 +202,8 @@ The note ends with `(matches nothing; remove it)` when the entry matches no find
 ## Daily run
 
 [coord-watchdog](../coord-watchdog/README.md) runs `lock-audit --json` once a day on studio
-(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos, `podcast`,
-the public websites, pipy and the public Django packages under `~/projects`, with `--go-public` since their Go modules are public, `LOCK_AUDIT_GO_PUBLIC`;
+(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the owner's repositories with a lockfile under `~/projects`; those with a
+private name through `LOCK_AUDIT_MORE_PATHS`; with `--go-public` since their Go modules are public, `LOCK_AUDIT_GO_PUBLIC`;
 `tools/vault-migration` of ops-control is excluded because it belongs to the password migration)
 with this allowlist, and sends one line per package version with a new advisory (`Lock-Audit: neue
 Sicherheitsbefunde`, a note on the work-app item `coord-watchdog`, no herdr popup). A finding
@@ -209,4 +220,4 @@ Hermetic: small lockfile fixtures and a fake OSV and GitHub transport (more than
 withdrawn advisories, aliases, network errors, dev groups, the allowlist, a go.mod with direct,
 indirect, replaced, locally replaced, excluded and undownloadable modules, with and without
 `--go-public`, Go syntax and version forms, repository advisories with their hand-written ranges,
-failures and pages).
+failures and the call of `gh`).

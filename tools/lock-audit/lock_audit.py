@@ -28,15 +28,15 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 OSV_API = "https://api.osv.dev"
-GITHUB_API = "https://api.github.com"
-# PyPI packages (normalized name) whose repository publishes advisories that OSV does not list: they are
+# Packages (PyPI: normalized name) whose repository publishes advisories that OSV does not list: they are
 # read there too. Only packages for which that is proven (README, "Advisories OSV does not have"): one
-# request each, GitHub allows 60 per hour and address without a login.
-GITHUB_ADVISORIES = {
+# request each.
+GITHUB_ADVISORIES = {"PyPI": {
     "anyio": "agronholm/anyio",
     "django-ninja": "vitalik/django-ninja",
     "fastapi": "fastapi/fastapi",
@@ -52,7 +52,27 @@ GITHUB_ADVISORIES = {
     "urllib3": "urllib3/urllib3",
     "wagtail": "wagtail/wagtail",
     "websockets": "python-websockets/websockets",
-}
+}, "npm": {
+    "@asamuzakjp/css-color": "asamuzaK/cssColor",
+    "@bufbuild/protobuf": "bufbuild/protobuf-es",
+    "@isaacs/nonrecursive-glob-match": "isaacs/nonrecursive-glob-match",
+    "@peculiar/utils": "PeculiarVentures/pvtsutils",
+    "@vitejs/plugin-vue": "vitejs/vite-plugin-vue",
+    "@vue/language-core": "vuejs/language-tools",
+    "@vue/shared": "vuejs/core",
+    "brace-expansion": "juliangruber/brace-expansion",
+    "flatted": "WebReflection/flatted",
+    "form-data": "form-data/form-data",
+    "http2-wrapper": "szmarczak/http2-wrapper",
+    "js-yaml": "nodeca/js-yaml",
+    "minimatch": "isaacs/minimatch",
+    "tar": "isaacs/node-tar",
+    "tldts": "remusao/tldts",
+    "undici": "nodejs/undici",
+    "vue": "vuejs/core",
+    "vue-tsc": "vuejs/language-tools",
+    "ws": "websockets/ws",
+}}
 BATCH_SIZE = 1000  # OSV's limit per querybatch request
 PRIVATE = "(not public)"  # group marker: another or an unknown registry; counted, never sent
 LOCKFILES = {"uv.lock": "PyPI", "Cargo.lock": "crates.io", "package-lock.json": "npm", "go.mod": "Go"}
@@ -678,22 +698,18 @@ def read_packages(path: Path, label: str, go_public: bool = False) -> list[Packa
 
 
 class UrllibTransport:
-    """POST/GET JSON against the OSV API, GET against GitHub's. Any failure is an AuditError."""
+    """POST/GET JSON against the OSV API, GitHub's through ``gh``. Any failure is an AuditError."""
 
     def __init__(self, base: str = OSV_API, timeout: float = 60):
         self.base = base.rstrip("/")
         self.timeout = timeout
 
-    def _open(self, req: urllib.request.Request, service: str = "OSV") -> tuple:
-        """The decoded JSON body and the ``Link`` header."""
+    def _call(self, req: urllib.request.Request) -> dict:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode()), resp.headers.get("Link") or ""
+                return json.loads(resp.read().decode())
         except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
-            raise AuditError(f"{service} {req.get_method()} {req.full_url}: {exc}") from None
-
-    def _call(self, req: urllib.request.Request) -> dict:
-        return self._open(req)[0]
+            raise AuditError(f"OSV {req.get_method()} {req.full_url}: {exc}") from None
 
     def post(self, path: str, payload: dict) -> dict:
         req = urllib.request.Request(self.base + path, data=json.dumps(payload).encode(), method="POST",
@@ -705,22 +721,24 @@ class UrllibTransport:
         return self._call(urllib.request.Request(self.base + path, headers={"User-Agent": "lock-audit"}))
 
     def github_advisories(self, repo: str) -> list:
-        """All published advisories of a GitHub repository (public API, no login), every page."""
-        url = f"{GITHUB_API}/repos/{repo}/security-advisories?state=published&per_page=100"
-        out: list = []
-        seen: set[str] = set()
-        while url:
-            seen.add(url)
-            page, link = self._open(urllib.request.Request(url, headers={
-                "User-Agent": "lock-audit", "Accept": "application/vnd.github+json"}), "GitHub")
-            if not isinstance(page, list):
-                raise AuditError(f"GitHub advisories of {repo}: expected a list")
-            out += page
-            following = re.search(r'<([^>]+)>;\s*rel="next"', link)
-            url = following[1] if following else ""
-            if url and (url in seen or not url.startswith(GITHUB_API + "/")):
-                raise AuditError(f"GitHub advisories of {repo}: unexpected next page {url}")
-        return out
+        """All published advisories of a GitHub repository, every page. ``gh`` adds its own login
+        (without one GitHub allows 60 requests per hour and address); the token never gets here."""
+        cmd = ["gh", "api", "--hostname", "github.com", "--paginate", "--slurp",
+               f"repos/{repo}/security-advisories?state=published&per_page=100"]
+        env = {k: v for k, v in os.environ.items() if k not in ("GH_DEBUG", "DEBUG")}  # would log the requests
+        try:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=self.timeout, check=False, env=env)
+            if r.returncode == 4:  # gh's exit code for a missing login
+                raise AuditError("gh is not logged in to github.com (gh auth login)")
+            if r.returncode:
+                raise AuditError(f"gh api: {' '.join(r.stderr.split())[:200] or f'exit {r.returncode}'}")
+            pages = json.loads(r.stdout)
+        except (AuditError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            raise AuditError(f"GitHub advisories of {repo}: {exc}") from None
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise AuditError(f"GitHub advisories of {repo}: expected lists")
+        return [adv for page in pages for adv in page]
 
 
 def _utf8_encodable(text: str) -> bool:
@@ -886,75 +904,98 @@ def severity(vuln: dict) -> str:
 
 _VERSION = r"v?(\d+(?:\.\d+)*(?:[-_.]?(?:alpha|beta|a|b|rc|c|dev|post)[-_.]?\d*)*)"
 VERSION_TEXT = re.compile(_VERSION, re.ASCII | re.IGNORECASE)
-RANGE_PART = re.compile(rf"(<=|>=|<|>|==?)?\s*{_VERSION}(?:\s*-\s*{_VERSION})?", re.ASCII | re.IGNORECASE)
-# GitHub's ecosystems without pip and "other".
-OTHER_ECOSYSTEMS = {"actions", "composer", "erlang", "go", "maven", "npm", "nuget", "pub", "rubygems", "rust", "swift"}
+RANGE_PART = re.compile(rf"(<=|>=|<|>|==?)?\s*{_VERSION}(?:\s*-\s*{_VERSION})?(?:\s*,\s*|\s+|$)",
+                        re.ASCII | re.IGNORECASE)
+# GitHub's ecosystems without "other" (PyPI is "pip", some write "pypi").
+ECOSYSTEMS = {"actions", "composer", "erlang", "go", "maven", "npm", "nuget", "pip", "pub", "pypi", "rubygems", "rust",
+              "swift"}
 OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 
 
 def affected_ranges(text) -> list[list[tuple[str, str]]] | None:
     """The alternatives of a hand-written ``vulnerable_version_range``, each a list of bounds that
-    hold together: ``>= 1.0, < 1.2`` is one, ``<7.0.10, 7.1-7.4.3, 8.0`` are three. None when a part
-    cannot be read."""
+    hold together: ``>= 1.0, < 1.2`` is one (npm projects leave the comma out), ``<7.0.10, 7.1-7.4.3, 8.0``
+    and ``<7.0.10 || >=7.1 <7.4.4 || 8.0`` are three. None when a part cannot be read."""
     out: list[list[tuple[str, str]]] = []
-    for part in text.split(",") if isinstance(text, str) else [""]:
-        m = RANGE_PART.fullmatch(part.strip())
-        if not m or m[1] and m[3]:
-            return None
-        op, first, last = m.groups()
-        if op in (None, "=", "=="):
-            out.append([(">=", first), ("<=", last or first)])
-        elif op[0] == "<" and out and len(out[-1]) == 1 and out[-1][0][0][0] == ">":
-            out[-1].append((op, first))
-        else:
-            out.append([(op, first)])
+    for part in re.split(r"\|\||;", text) if isinstance(text, str) else [""]:
+        # npm projects also write ">= 7.0.0 < 7.4.4" as "7.0.0 < 7.4.4" or "7.x <7.4.4".
+        rest, alternatives = re.sub(r"^v?(\d+(?:\.\d+)*)(?:\.x)*\s*(?=<)", r">=\1 ", part.strip()), []
+        while rest or not alternatives:
+            m = RANGE_PART.match(rest)
+            if not m or m[1] and m[3]:
+                return None
+            rest = rest[m.end():]
+            op, first, last = m.groups()
+            if op in (None, "=", "=="):
+                alternatives.append([(">=", first), ("<=", last or first)])
+            elif op[0] == "<" and alternatives and len(alternatives[-1]) == 1 and alternatives[-1][0][0][0] == ">":
+                alternatives[-1].append((op, first))
+            else:
+                alternatives.append([(op, first)])
+        out += alternatives
     return out
 
 
-def github_match(entry: dict, version: str) -> tuple[str, bool] | None:
-    """(fix, whether the range was readable) when an advisory's ``vulnerabilities`` entry covers the
-    PyPI ``version``, else None. A range with both ends decides alone. With one end the patched
-    versions narrow it: in ``<7.0.10, <7.4.4, <8.0.1`` 7.4.5 has the fix of its own series. An
-    unreadable range covers every version without a fix: a finding too many, never a silent gap."""
-    cur = version_key(version)
+def github_match(entry: dict, version: str, ecosystem: str = "PyPI") -> tuple[str, bool] | None:
+    """(fix, whether the range was readable) when an advisory's ``vulnerabilities`` entry covers
+    ``version``, else None. A range with both ends decides alone. With one end the patched versions
+    narrow it: in ``<7.0.10, <7.4.4, <8.0.1`` 7.4.5 has the fix of its own series. An unreadable
+    range covers every version without a fix: a finding too many, never a silent gap."""
+    key = fix_key(ecosystem)
+    cur = key(version)
     text = str(entry.get("patched_versions") or "")
-    patched = sorted(VERSION_TEXT.findall(text), key=version_key)
-    if re.sub(r">=|,|\band\b|\bor\b|\s", "", VERSION_TEXT.sub("", text)):
+    patched = sorted(VERSION_TEXT.findall(text), key=key)
+    if re.sub(r">=|,|;|\|\||\band\b|\bor\b|\s", "", VERSION_TEXT.sub("", text)):
         patched = []  # more than a list of versions ("> 1.2", "none for 8.1"): proves no fix
 
     def series(v: str) -> list[int]:
         return ([int(n) for n in re.findall(r"\d+", v)] + [0, 0])[:2]
 
-    fixed = [p for p in patched if version_key(p) <= cur]
+    fixed = [p for p in patched if key(p) <= cur]
+
+    def holds(op: str, v: str) -> bool:
+        if op == "<=" and ecosystem == "npm" and re.fullmatch(r"\d+(\.\d+)?", v):  # npm: 7.4 is every 7.4.x
+            return series(version)[:v.count(".") + 1] <= [int(n) for n in v.split(".")]
+        return OPS[op](cur, key(v))
+
+    def own_fix(fixes: list[str], end: str = "") -> bool:
+        """One of ``fixes`` is of the version's own series. For npm (SemVer) 7.30 also has the fix of
+        7.28, unless a higher 7.x is patched too or ends the range (``end``): then 7.28 may be a backport."""
+        major = series(version)[0]
+        return any(series(p) == series(version) for p in fixes) or (
+            ecosystem == "npm" and major > 0 and any(series(p)[0] == major for p in fixes)
+            and not any(series(p)[0] == major for p in [*(p for p in patched if p not in fixed), end or "0"]))
 
     def has_fix(fixes: list[str]) -> bool:
-        """One of ``fixes`` is of the version's own series, or no patched version is higher."""
-        return any(series(p) == series(version) for p in fixes) or bool(fixes) and len(fixed) == len(patched)
+        """The version's own fix is among ``fixes``, or no patched version is higher."""
+        return own_fix(fixes) or bool(fixes) and len(fixed) == len(patched)
 
     def covers(bounds: list[tuple[str, str]]) -> bool:
-        if not all(OPS[op](cur, version_key(v)) for op, v in bounds):
+        if not all(holds(op, v) for op, v in bounds):
             return False
         if len(bounds) == 2:
             return True
         op, end = bounds[0]
         if op[0] == ">":  # only a fix released after the start of the range closes it
-            return not has_fix([p for p in fixed if version_key(p) > version_key(end)])
-        return series(end) == series(version) or not any(series(p) == series(version) for p in fixed)
+            return not has_fix([p for p in fixed if key(p) > key(end)])
+        return series(end) == series(version) or not own_fix(fixed, end)
 
     ranges = affected_ranges(entry.get("vulnerable_version_range"))
     if has_fix(fixed) if ranges is None else not any(covers(r) for r in ranges):
         return None
-    return next((p for p in patched if version_key(p) > cur), "-"), ranges is not None
+    return next((p for p in patched if key(p) > cur), "-"), ranges is not None
 
 
-def names_other_package(entry: dict, name: str) -> bool:
-    """True when a ``vulnerabilities`` entry clearly means another package than PyPI's ``name``. The
+def names_other_package(entry: dict, pkg: Package) -> bool:
+    """True when a ``vulnerabilities`` entry clearly means another package than ``pkg``. The
     fields are typed by hand: without a usable ecosystem or name it is about the repository's own."""
     package = entry.get("package") or {}
     ecosystem, other = (str(package.get(k) or "").strip() for k in ("ecosystem", "name"))
-    if ecosystem.lower() in ("pip", "pypi"):
-        return bool(re.fullmatch(r"[A-Za-z0-9._-]+", other)) and norm_pypi(other) != norm_pypi(name)
-    return ecosystem.lower() in OTHER_ECOSYSTEMS
+    if ecosystem.lower() not in (("pip", "pypi") if pkg.ecosystem == "PyPI" else ("npm",)):
+        return ecosystem.lower() in ECOSYSTEMS
+    if pkg.ecosystem == "PyPI":
+        return bool(re.fullmatch(r"[A-Za-z0-9._-]+", other)) and norm_pypi(other) != norm_pypi(pkg.name)
+    return bool(re.fullmatch(r"(@[a-z0-9._~-]+/)?[a-z0-9._~-]+", other)) and other != pkg.name
 
 
 def github_findings(advisories: list[dict], pkg: Package, known: set[str]) -> list[Finding]:
@@ -965,8 +1006,8 @@ def github_findings(advisories: list[dict], pkg: Package, known: set[str]) -> li
         if adv.get("withdrawn_at") or known & {adv["ghsa_id"], *aliases}:
             continue
         # An advisory without any entry gives no versions at all: unreadable, so reported.
-        entries = [e for e in adv["vulnerabilities"] or [{}] if not names_other_package(e, pkg.name)]
-        match = next(filter(None, (github_match(e, pkg.version) for e in entries)), None)
+        entries = [e for e in adv["vulnerabilities"] or [{}] if not names_other_package(e, pkg)]
+        match = next(filter(None, (github_match(e, pkg.version, pkg.ecosystem) for e in entries)), None)
         if match is None:
             continue
         fix, readable = match
@@ -994,6 +1035,11 @@ def read_github_advisories(transport, repo: str) -> list[dict]:
     return advisories
 
 
+def github_repo(pkg: Package) -> str | None:
+    """The repository whose advisories are read for ``pkg`` besides OSV."""
+    return GITHUB_ADVISORIES.get(pkg.ecosystem, {}).get(norm_pypi(pkg.name) if pkg.ecosystem == "PyPI" else pkg.name)
+
+
 def id_order(i: str) -> tuple:
     return (0 if i.startswith("GHSA-") else 1 if i.startswith("RUSTSEC-") else 2, i)
 
@@ -1019,8 +1065,13 @@ def audit(lockfiles: list[Path], transport, batch_size: int = BATCH_SIZE,
         notes.append(f"{lockfile}: {n} package(s) of a non-public or unknown registry not checked"
                      " (not sent to OSV)")
     hits = query_ids(transport, pkgs, batch_size) if pkgs else {}
-    upstream = {name: read_github_advisories(transport, repo) for name, repo in GITHUB_ADVISORIES.items()
-                if any(p.ecosystem == "PyPI" and norm_pypi(p.name) == name for p in pkgs)}
+    try:
+        repos = sorted({repo for p in pkgs if (repo := github_repo(p))})
+        with ThreadPoolExecutor(4) as pool:
+            upstream = dict(zip(repos, pool.map(lambda repo: read_github_advisories(transport, repo), repos)))
+    except AuditError as exc:
+        upstream = {}
+        errors.append(f"{exc}; the result lacks the advisories of the GitHub repositories")
     details: dict[str, dict] = {}
     findings: list[Finding] = []
     for pkg in pkgs:
@@ -1039,8 +1090,7 @@ def audit(lockfiles: list[Path], transport, batch_size: int = BATCH_SIZE,
             findings.append(Finding(pkg.lockfile, pkg.ecosystem, pkg.name, pkg.version, vid, aliases,
                                     severity(vuln), fixed_version(vuln, pkg), pkg.group,
                                     " ".join(str(vuln.get("summary") or "").split())[:200]))
-        if pkg.ecosystem == "PyPI":
-            findings += github_findings(upstream.get(norm_pypi(pkg.name), []), pkg, seen | set(hits.get(pkg, [])))
+        findings += github_findings(upstream.get(github_repo(pkg), []), pkg, seen | set(hits.get(pkg, [])))
     return pkgs, findings, errors, notes
 
 
