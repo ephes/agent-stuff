@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The audit also reads the advisories published in the GitHub repositories of 15 PyPI packages
+  (`GITHUB_ADVISORIES`, among them Wagtail, urllib3, Starlette and django-ninja), because OSV does not
+  have all of them: Wagtail 8.0.1 and 8.1 passed as clean although seven advisories were open. A
+  failed, malformed or empty answer is an error (exit 2), an unreadable version range is reported as a finding.
+
 - The shipped allowlist holds its first entry: CVE-2026-137940 (Pillow `ImageMath`, no fixed
   version yet, unused in the audited repositories) until 2027-03-31. Other Pillow advisories
   still report.

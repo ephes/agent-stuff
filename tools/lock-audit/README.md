@@ -1,7 +1,8 @@
 # lock-audit
 
 Checks lockfiles against [OSV](https://osv.dev) so security updates are found without Dependabot
-(its alerts are off for these repositories). Python 3.11+ stdlib only.
+(its alerts are off for these repositories). For a few packages it also reads the advisories in their
+GitHub repository, because OSV does not have them (below). Python 3.11+ stdlib only.
 
 ```sh
 python3.14 tools/lock-audit/bin/lock-audit ~/projects/fastdeploy ~/projects/graphyard
@@ -93,8 +94,40 @@ tracked-file scan disables Git's `core.fsmonitor`, so no hook configured in a ch
   audit reads the go.mod as it stands.
 - `POST /v1/querybatch` in blocks of up to 1000 queries; a result with `next_page_token` is asked
   again with the token. Details (`GET /v1/vulns/<id>`) only for the advisories that hit, once each.
+- `GET https://api.github.com/repos/<repository>/security-advisories` (no login) for each package of
+  the next section that a lockfile contains. GitHub learns the repository name, not the version.
 - Withdrawn advisories are ignored. Aliases are folded: a `PYSEC-…` that a `GHSA-…` of the same
   package already names is not reported twice (GHSA ids come first).
+
+## Advisories OSV does not have
+
+OSV takes the advisories of PyPI packages from GitHub's global database and from PyPA. An advisory
+that a project publishes only in its own repository gets there late or never: on 2026-12-29 OSV had
+none of the twelve Wagtail advisories of 2026-10-20 and 2026-12-07 and answered "nothing" for 8.0.1
+and 8.1. `uv audit` and `pip-audit` have the same gap.
+
+`GITHUB_ADVISORIES` in `lock_audit.py` therefore names packages whose repository is read as well.
+A package belongs there only if the gap is proven: its repository has published an advisory of at
+least medium severity that covers a version locked by an audited project as a runtime dependency
+(group `main`), and OSV does not report it. On 2026-12-29 a comparison of all PyPI packages in the
+audited `uv.lock` files that name a GitHub repository found 15. Tools used only for development (tox,
+virtualenv, jupyterlab and others) have the same gap and are left out on purpose. npm, Cargo and Go
+packages were not compared.
+
+- An advisory that OSV already gives for the package version (same id or CVE) is not reported twice.
+  The allowlist works as for OSV findings. The details are at
+  `https://github.com/<repository>/security/advisories/<id>`; osv.dev does not know the id.
+- The affected versions are free text. `>= 1.0, < 1.2`, `<7.0.10, 7.1-7.4.3, 8.0` and `= 1.2.3` are
+  understood, and a range with both ends decides alone. The patched versions decide where the range has
+  one end (`<7.0.10, <7.4.4, <8.0.1` does not cover 7.4.5) or cannot be read. A text that cannot be read
+  counts as covering every version without a fix, and the JSON `summary` starts with `(affected versions
+  not readable)`: a finding too many, never a gap.
+- An entry of an advisory is skipped only if it clearly names another package (another ecosystem, or
+  another PyPI name). One without a usable name counts as the repository's own package.
+- A failed request, a malformed answer or a repository without any published advisory is an error
+  (exit 2), like a failure of OSV. GitHub allows 60 requests per hour and address without a login, and
+  one audit needs up to 15. When the limit is used up, the audit fails and coord-watchdog tries again
+  an hour later.
 
 ## Output
 
@@ -172,7 +205,8 @@ unvollständig", keeps the known findings and is retried every hour.
 cd tools/lock-audit && python3.14 -m unittest discover -s tests -t .
 ```
 
-Hermetic: small lockfile fixtures and a fake OSV transport (more than one block, page tokens,
+Hermetic: small lockfile fixtures and a fake OSV and GitHub transport (more than one block, page tokens,
 withdrawn advisories, aliases, network errors, dev groups, the allowlist, a go.mod with direct,
 indirect, replaced, locally replaced, excluded and undownloadable modules, with and without
-`--go-public`, Go syntax and version forms).
+`--go-public`, Go syntax and version forms, repository advisories with their hand-written ranges,
+failures and pages).

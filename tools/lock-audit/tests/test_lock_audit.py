@@ -1,4 +1,4 @@
-"""Hermetic tests: small lockfile fixtures and a fake OSV transport (no network)."""
+"""Hermetic tests: small lockfile fixtures and a fake OSV and GitHub transport (no network)."""
 
 from __future__ import annotations
 
@@ -127,7 +127,9 @@ class FakeOSV:
     """Answers querybatch from ``index`` ((ecosystem, name, version) -> ids) and vulns/<id> from
     ``details``; records every request."""
 
-    def __init__(self, index, details, fail_on=None, pages=None):
+    def __init__(self, index, details, fail_on=None, pages=None, github=None):
+        self.github = github or {}  # repository -> its published advisories
+        self.repos: list[str] = []
         self.index = index
         self.details = details
         self.fail_on = fail_on
@@ -158,6 +160,21 @@ class FakeOSV:
         vid = path.rsplit("/", 1)[-1]
         self.gets.append(vid)
         return self.details[vid]
+
+    def github_advisories(self, repo):
+        if self.fail_on == "github":
+            raise lock_audit.AuditError("GitHub GET: HTTP Error 403: rate limit exceeded")
+        self.repos.append(repo)
+        # An old advisory by default: a listed repository without any is an error.
+        return self.github.get(repo, [advisory("GHSA-old", "any", "< 0.0.1", "0.0.1")])
+
+
+def advisory(gid, name, affected, patched, sev="medium", cve=None, eco="pip", withdrawn=None):
+    """A repository advisory as GitHub's API returns it (the fields the audit reads)."""
+    return {"ghsa_id": gid, "cve_id": cve, "summary": f"{gid} in {name}", "severity": sev, "state": "published",
+            "withdrawn_at": withdrawn,
+            "vulnerabilities": [{"package": {"ecosystem": eco, "name": name},
+                                 "vulnerable_version_range": affected, "patched_versions": patched}]}
 
 
 class Base(unittest.TestCase):
@@ -825,6 +842,170 @@ class ReviewRoundOneTest(Base):
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = lock_audit.main([str(self.tmp / "py"), "--osv-url", "https://osv.invalid"])
         self.assertEqual(2, rc)
+
+
+class GithubAdvisoriesTest(Base):
+    """Packages whose advisories OSV lacks: read from their GitHub repository (Wagtail 8.1, 2026-12-07)."""
+
+    RANGE, PATCHED = "<=7.4.4, 8.0-8.0.1, 8.1", "7.4.5, 8.0.2, 8.1.1"
+
+    def lock(self, version, name="wagtail", registry="https://pypi.org/simple"):
+        d = self.tmp / "site"
+        d.mkdir(exist_ok=True)
+        (d / "uv.lock").write_text(textwrap.dedent(f"""\
+            version = 1
+
+            [[package]]
+            name = "{name}"
+            version = "{version}"
+            source = {{ registry = "{registry}" }}
+        """))
+        return d
+
+    def use(self, *advisories, index=None, details=None):
+        self.osv = FakeOSV(index or {}, details or {}, github={"wagtail/wagtail": list(advisories)})
+
+    def test_advisory_missing_in_osv_is_a_finding(self):
+        self.use(advisory("GHSA-table", "wagtail", self.RANGE, self.PATCHED, sev="high"),
+                 advisory("GHSA-copy", "Wagtail", "8.0-8.0.1, 8.1", "8.0.2, 8.1.1", cve="CVE-2026-1"),
+                 advisory("GHSA-gone", "wagtail", "8.1", "8.1.1", withdrawn="2026-12-08T00:00:00Z"),
+                 advisory("GHSA-npm", "wagtail", "<= 9", "9.1", eco="npm"))
+        for version, fix in (("8.0.1", "8.0.2"), ("8.1", "8.1.1")):
+            with self.subTest(version=version):
+                rc, out, err = self.run_cli(self.lock(version), "--json")
+                self.assertEqual(1, rc, err)
+                self.assertEqual([("GHSA-table", [], "HIGH", fix), ("GHSA-copy", ["CVE-2026-1"], "MODERATE", fix)],
+                                 [(f["id"], f["aliases"], f["severity"], f["fixed"])
+                                  for f in json.loads(out)["findings"]])
+        rc, out, err = self.run_cli(self.lock("8.1.1"))
+        self.assertEqual((0, ""), (rc, out), err)
+
+    def test_advisory_osv_names_is_not_reported_twice(self):
+        self.use(advisory("GHSA-same", "wagtail", "8.1", "8.1.1"),
+                 advisory("GHSA-cve", "wagtail", "8.1", "8.1.1", cve="CVE-2026-2"),
+                 advisory("GHSA-withdrawn", "wagtail", "8.1", "8.1.1"),
+                 index={("PyPI", "wagtail", "8.1"): ["GHSA-same", "PYSEC-2", "GHSA-withdrawn"]},
+                 details={"GHSA-same": vuln("GHSA-same", "wagtail", "PyPI", fixed="8.1.1"),
+                          "PYSEC-2": vuln("PYSEC-2", "wagtail", "PyPI", fixed="8.1.1", aliases=["CVE-2026-2"]),
+                          "GHSA-withdrawn": vuln("GHSA-withdrawn", "wagtail", "PyPI", withdrawn="2026-12-08")})
+        _, out, _ = self.run_cli(self.lock("8.1"), "--json")
+        self.assertEqual(["GHSA-same", "PYSEC-2"], [f["id"] for f in json.loads(out)["findings"]])
+
+    def test_allowlist_covers_it(self):
+        self.use(advisory("GHSA-table", "wagtail", self.RANGE, self.PATCHED))
+        allow = self.tmp / "allow.toml"
+        allow.write_text('[[allow]]\nid = "GHSA-table"\nreason = "unused"\nexpires = 2027-01-01\n')
+        self.assertEqual(0, self.run_cli(self.lock("8.1"), "--allowlist", allow)[0])
+
+    def test_only_listed_public_packages_are_asked_for(self):
+        self.use()
+        self.run_cli(self.tmp / "rs")
+        self.run_cli(self.lock("8.1", name="other"))
+        self.run_cli(self.lock("8.1", registry="https://pypi.example.com/simple"))
+        self.assertEqual([], self.osv.repos)
+        self.run_cli(self.tmp / "py")
+        self.assertEqual(["facelessuser/pymdown-extensions", "urllib3/urllib3"], self.osv.repos)
+
+    def test_failed_or_empty_answer_is_two_never_clean(self):
+        good = advisory("GHSA-x", "wagtail", "8.1", "8.1.1")
+        for answer in ([], [None], [dict(good, ghsa_id=None)], [dict(good, vulnerabilities=None)],
+                       [dict(good, vulnerabilities=[{"package": "wagtail"}])]):
+            with self.subTest(answer=answer):
+                self.use(*answer)
+                self.osv.github = {"wagtail/wagtail": answer}
+                rc, out, _ = self.run_cli(self.lock("8.1.1"), "--json")
+                self.assertEqual(2, rc)
+                self.assertIn("wagtail/wagtail", json.loads(out)["errors"][0])
+        self.osv.fail_on = "github"
+        rc, _, err = self.run_cli(self.lock("8.1.1"))
+        self.assertEqual(2, rc)
+        self.assertIn("rate limit exceeded", err)
+        self.assertIn("INCOMPLETE", err)
+
+    def test_ranges_as_maintainers_write_them(self):
+        def fix(affected, patched, version):
+            m = lock_audit.github_match({"vulnerable_version_range": affected, "patched_versions": patched}, version)
+            return m and m[0]
+
+        for affected, patched, version, want in (
+                (self.RANGE, self.PATCHED, "5.2", "7.4.5"),
+                (self.RANGE, self.PATCHED, "8.0", "8.0.2"),
+                (self.RANGE, self.PATCHED, "7.4.6", None),
+                (self.RANGE, self.PATCHED, "8.0.3", None),
+                (self.RANGE, self.PATCHED, "9.0", None),
+                ("<7.0.10, <7.4.4, <8.0.1", "7.0.10, 7.4.4, 8.0.1", "7.4.5", None),  # its own series is fixed
+                ("<7.0.10, <7.4.4, <8.0.1", "7.0.10, 7.4.4, 8.0.1", "7.3", "7.4.4"),
+                ("<7.0.9, 7.1-7.3.3, 8.0rc1", "7.0.9, 7.3.4, 8.0rc2", "8.0rc1", "8.0rc2"),
+                ("<6.3.8, 6.4 - 7.0.5", "6.3.8, 7.0.6", "7.0", "7.0.6"),
+                (">= 1.26.0, <2.8.1", "2.8.1", "2.8.0", "2.8.1"),
+                (">= 1.26.0, <2.8.1", "2.8.1", "1.25", None),
+                (">=1.0,<1.2, >= 2.0, <= 2.3", "1.2, 2.4", "2.3", "2.4"),
+                (">=1.0,<1.2, >= 2.0, <= 2.3", "1.2, 2.4", "1.9", None),
+                ("= 4.14.7", "4.14.8", "4.14.7", "4.14.8"),
+                ("= 4.14.7", "4.14.8", "4.14.6", None),
+                ("< 7.4.2", ">= 7.4.2", "7.4.1", "7.4.2"),
+                (">= 4.5.0, <= 4.16.0", None, "4.15.1", "-"),
+                (">= 4.5.0, <= 4.16.0", None, "4.17", None)):
+            with self.subTest(affected=affected, version=version):
+                self.assertEqual(want, fix(affected, patched, version))
+
+    def test_contradicting_or_worded_fixes_do_not_hide_an_affected_version(self):
+        for affected, patched, version in (
+                ("<=7.4.4, 8.0", "7.4.5", "8.0"),  # fixed in the older series only
+                ("<=7.4.4, >=8.0", "7.4.5", "8.0"),
+                (">= 8.0", "7.4.5", "8.1"),
+                (">= 2.6.0, <= 2.6.2", "2.5.9", "2.6.1"),
+                ("<= 1.2.3", "> 1.2.3", "1.2.3"),
+                ("<= 8.1", "8.1", "8.1"),
+                ("<= 8.1", "8.0.5", "8.1"),
+                ("<=8.1", "None (8.0 and 8.1 affected)", "8.1"),
+                (">= 2.14.0", "", "2.15.0")):
+            with self.subTest(affected=affected, patched=patched):
+                self.assertEqual(("-", True), lock_audit.github_match(
+                    {"vulnerable_version_range": affected, "patched_versions": patched}, version))
+        # An open end alone: the fixes close it.
+        for version, want in (("2.14.0", ("2.15.0", True)), ("2.15.0", None), ("2.16", None)):
+            self.assertEqual(want, lock_audit.github_match(
+                {"vulnerable_version_range": ">=2.14.0", "patched_versions": "2.15.0"}, version))
+
+    def test_only_a_clearly_other_package_is_skipped(self):
+        for eco, name, reported in (("pip", None, True), ("pip", "", True), ("pip", "Wagtail CMS", True),
+                                    ("other", "wagtail", True), ("", "", True), (None, None, True),
+                                    ("PyPI", "Wagtail", True), ("pip", "wagtail-other", False),
+                                    ("npm", "wagtail", False), ("rust", "", False)):
+            with self.subTest(eco=eco, name=name):
+                self.use(advisory("GHSA-x", name, "<8.1.1", "8.1.1", eco=eco))
+                self.assertEqual(int(reported), self.run_cli(self.lock("8.1"))[0])
+        self.use(dict(advisory("GHSA-x", "", "", ""), vulnerabilities=[
+            {"package": None, "vulnerable_version_range": "8.1", "patched_versions": "8.1.1"}]))
+        self.assertEqual(1, self.run_cli(self.lock("8.1"))[0])
+
+    def test_unreadable_range_is_reported_until_the_last_fix(self):
+        for affected in ("3.2.0 + 3.2.1 and current main", ">=3.0.0 & <=3.2.1", "", None):
+            with self.subTest(affected=affected):
+                self.use(advisory("GHSA-odd", "wagtail", affected, "3.3.0"))
+                rc, out, _ = self.run_cli(self.lock("3.2.0"), "--json")
+                self.assertEqual(1, rc)
+                self.assertIn("not readable", json.loads(out)["findings"][0]["summary"])
+                self.assertEqual(0, self.run_cli(self.lock("3.3.0"))[0])
+        self.use(dict(advisory("GHSA-none", "wagtail", "", ""), vulnerabilities=[]))
+        self.assertEqual(1, self.run_cli(self.lock("3.2.0"))[0])
+
+    def test_every_page_is_read(self):
+        class Response(io.BytesIO):
+            def __init__(self, body, link=None):
+                super().__init__(json.dumps(body).encode())
+                self.headers = {"Link": link} if link else {}
+
+        t = lock_audit.UrllibTransport("https://osv.invalid")
+        api = "https://api.github.com/repositories/1/security-advisories?after=x"
+        answers = [Response([1], f'<{api}>; rel="next", <https://api.github.com/z>; rel="last"'), Response([2])]
+        with patch("urllib.request.urlopen", side_effect=answers) as opened:
+            self.assertEqual([1, 2], t.github_advisories("o/r"))
+        self.assertEqual(api, opened.call_args.args[0].full_url)
+        for first in (Response({"message": "no"}), Response([1], '<https://elsewhere.invalid/>; rel="next"')):
+            with patch("urllib.request.urlopen", side_effect=[first]), self.assertRaises(lock_audit.AuditError):
+                t.github_advisories("o/r")
 
 
 GO_MOD = textwrap.dedent("""\
