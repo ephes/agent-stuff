@@ -54,6 +54,23 @@ class GuardTest(unittest.TestCase):
             (f"bash -c 'cd {r} && git stash pop'", w),
             (f"env FOO=1 git -C {r} commit -am x", w),
             ("git commit -m x\nls", r),
+            ("ls\n\ngit commit -m x", r),
+            ("ls;\ngit commit -m x", r),
+            # The descriptor of a redirection is no argument of the command.
+            (f"cp a.txt {r}/ 2>/dev/null", w),
+            (f"cp a.txt {r}/ >/dev/null 2>&1", w),
+            (f"rsync -a a/ {r}/ 2>> {w}/log", w),
+            (f"2>/dev/null cp a.txt {r}/", w),
+            (f"cp a.txt {r}/ &>/dev/null", w),
+            (f"ls 2>{r}/err.txt", w),
+            (f"ls &> {r}/all.txt", w),
+            (f"ls >& {r}/all.txt", w),
+            (f"ls >| {r}/f.txt", w),
+            (f"out=$(ls 2>{r}/err.txt)", w),
+            ("rm -rf 2026 &>/dev/null", r),
+            ("mkdir 2026 2>/dev/null >/dev/null", r),
+            ("rm 2026 2>&1 >/dev/null", r),
+            ("rm 2026 >/dev/null", r),
         ]:
             with self.subTest(cmd=cmd):
                 self.assertIsNotNone(self.blocked(cmd, cwd))
@@ -73,6 +90,17 @@ class GuardTest(unittest.TestCase):
             (f"{r}/tools/bin/tool remove --apply {w}", w),
             (f"echo hi > {w}/out.txt", w),
             ("git commit -m 'mention ~/projects in a message'", w),
+            (f"rm -rf {w}/build 2>/dev/null", r),
+            (f"cp f.txt {w}/ 2>&1", r),
+            ("git status >&2", r),
+            ("git log 2>&1 | head", r),
+            ("git log 2>&- <&-", r),
+            ("out=$(git status 2>&1)", r),
+            ("(git log 2>&1) | head", r),
+            ("(echo hi >&2)", r),
+            ("echo `git log 2>&1`", r),
+            ("echo x >&$fd", r),
+            (f"cat < {r}/f.txt 2>/dev/null", w),
         ]:
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.blocked(cmd, cwd))
@@ -172,6 +200,8 @@ class GuardTest(unittest.TestCase):
         for cmd in [
             "git push",
             "git push -u origin HEAD",
+            "git push 2>&1",
+            "git push 2>/dev/null",
             "git push -o ci.skip origin main",
             "git push --repo=up origin main",
             "git push --force-with-lease origin main",

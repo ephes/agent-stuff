@@ -6,8 +6,8 @@ Two small guards for agent shells. Python 3 stdlib only.
   blocks (exit 2, reason on stderr) commands that would write inside
   `~/projects`, which is read-only for agents: `git`
   commit/checkout/switch/stash/pull/reset/merge/rebase/restore/clean and
-  similar, `rm`/`mv`/`touch`/`mkdir`/`cp`/`tee`/`sed -i` and `>` redirects onto
-  paths there, and build or test tools (`make`, `npm`, `uv`, `cargo`,
+  similar, `rm`/`mv`/`touch`/`mkdir`/`cp`/`tee`/`sed -i` and redirects (`>`,
+  `>>`, `2>`, `&>`, `>|`) onto paths there, and build or test tools (`make`, `npm`, `uv`, `cargo`,
   `pytest`, `xcodebuild`, ...) run with a working directory there. It follows
   `cd`, `git -C` and `bash -c`. Reads, `git fetch` and
   `git -C ~/projects/<repo> worktree add ~/workspaces/...` stay allowed. It

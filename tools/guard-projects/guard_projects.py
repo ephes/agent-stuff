@@ -30,7 +30,8 @@ BUILD = {
     "pip3", "poetry", "pytest", "tox", "nox", "go", "xcodebuild", "swift",
     "gradle", "mvn", "molecule", "vite", "tsc",
 }
-SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
+SEPARATORS = set(";&|\n")
+REDIRECT = re.compile(r"[<>&|]*[<>][<>&|]*")  # ">", ">>", ">&", "&>", ">|", "<", "<<", "<>" ...
 WRAPPERS = {"sudo", "env", "command", "nohup", "time", "exec", "xargs"}
 
 
@@ -56,7 +57,7 @@ def _segments(command):
     lexer.whitespace_split = True
     seg = []
     for tok in lexer:
-        if tok in SEPARATORS or set(tok) <= set(";&|") and tok:
+        if tok and set(tok) <= SEPARATORS:  # a run is one token: "&&", ";\n", a blank line
             if seg:
                 yield seg
             seg = []
@@ -85,14 +86,36 @@ def blocked_reason(command, cwd, root=None, env=None):
     return None
 
 
+def _split_redirects(words):
+    """``words`` without their redirections, and the files those write to.
+
+    The descriptor of ``2>/dev/null`` and ``2>&1`` arrives as a word of its own
+    and is no argument of the command. (``cp a 2 >f`` looks the same here.)
+    """
+    rest, files = [], []
+    digit = False  # the word right before is a single digit
+    it = iter(words)
+    for w in it:
+        if not REDIRECT.fullmatch(w):
+            rest.append(w)
+            digit = re.fullmatch(r"[0-9]", w)
+            continue
+        if digit and not w.startswith("&"):  # "&>" takes no descriptor
+            rest.pop()
+        digit = False
+        target = next(it, None)
+        # ">&1", ">&-", ">&$fd", also at the end of "$(...)", "(...)" or backticks
+        duplicates = w.endswith("&") and re.fullmatch(r"([0-9]*-?|\$\w+)[)`]*", target or "")
+        if target and ">" in w and not duplicates:
+            files.append(target)
+    return rest, files
+
+
 def _check(words, cwd, root, exported):
-    # Redirections anywhere in the segment.
-    for i, w in enumerate(words):
-        if w in (">", ">>") and i + 1 < len(words):
-            if _inside(_expand(words[i + 1], cwd), root):
-                return f"redirects output into {words[i + 1]}", cwd
-    words = [w for i, w in enumerate(words)
-             if w not in (">", ">>", "<") and (i == 0 or words[i - 1] not in (">", ">>", "<"))]
+    words, redirects = _split_redirects(words)
+    for target in redirects:
+        if _inside(_expand(target, cwd), root):
+            return f"redirects output into {target}", cwd
     env = dict(exported)  # plus leading VAR=value: used to resolve pushes
     while words and ("=" in words[0] and not words[0].startswith("=")
                      or words[0] in WRAPPERS):
