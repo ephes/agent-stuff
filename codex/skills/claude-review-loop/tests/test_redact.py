@@ -281,6 +281,12 @@ class TestNewSecretShapes(unittest.TestCase):
             "see hooks.slack.com/services/ for setup",
             "token_type = 'Bearer'",
             "def f(password: str = '', token: str = DEFAULT): pass",
+            "token: str = settings.auth.default_token",
+            'DB_PASSWORD="$POSTGRES_PASSWORD"',
+            'GH_TOKEN="$GITHUB_API_TOKEN_2026"',
+            'TOKEN="$(read_github_token)"',
+            'TOKEN_FILE="$HOME/.config/app2026/token"',
+            'password = "%(database_password)s"',
             'cache_key = f"episode:{episode.pk}:download-state"',
         ):
             with self.subTest(text):

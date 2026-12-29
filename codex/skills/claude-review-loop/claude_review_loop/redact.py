@@ -45,9 +45,9 @@ SECRET_VALUE_PATTERNS = (
 
 _GENERIC_ASSIGNMENT_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_])(?P<prefix>(?P<key_quote>['\"]?)"
-    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P=key_quote)\s*(?:[:=]|:\s*str\s*=)\s*)"
+    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P=key_quote)\s*(?:[:=]|:\s*str\s*=(?=\s*['\"]))\s*)"
     # A quoted value may hold the special characters of a generated Django key.
-    r"(?:(?P<quote>['\"])[A-Za-z0-9._~+/=!@#$%^&*()-]{16,}(?P=quote)"
+    r"(?:(?P<quote>['\"])(?P<quoted>[A-Za-z0-9._~+/=!@#$%^&*()-]{16,})(?P=quote)"
     r"|(?P<value>[A-Za-z0-9._~+/=-]{16,}))"
 )
 
@@ -100,6 +100,12 @@ def _redact_values(text):
             entropy_markers = sum(char.isdigit() or char in ".+/~="
                                   for char in match.group("value"))
             if entropy_markers < 2:
+                return match.group(0)
+        else:
+            # "$DB_PASSWORD", "$(read_token)" and "%(password)s" only name a secret.
+            special = set(match.group("quoted")) & set("!@#$%^&*()")
+            digits = sum(char.isdigit() for char in match.group("quoted"))
+            if special and (digits < 2 or len(special - set("()")) < 2):
                 return match.group(0)
         changed = True
         return f"{match.group('prefix')}{quote}{_REDACTED}{quote}"

@@ -658,6 +658,8 @@ def run_attempt(name, client=None, run_as=None):
     if resp.get("status") != "started":
         _not_started(adir, f"blocked: {resp.get('reason') or resp.get('status')}", run_as)
         return EX_BUSY
+    # Settled by this start: a later restart must not take its account from an old refusal.
+    (adir.parent / "blocked.json").unlink(missing_ok=True)
     run = dict(resp.get("run") or run, name=name)
     attempt = resp.get("attempt") or {}
     dispatch = resp.get("dispatch") or {}

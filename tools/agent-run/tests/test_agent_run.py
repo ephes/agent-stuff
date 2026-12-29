@@ -3669,7 +3669,8 @@ class VibeTests(Base):
         with mock.patch.object(ticks.subprocess, "Popen") as popen:
             ticks.spawn("vb1")
         self.assertEqual(["vb1", "--run-as", "vibe"], popen.call_args.args[0][2:])
-        self.assertEqual(runner.EX_BUSY, runner.run_attempt("vb1", self.client))
+        self.st.block = None
+        self.assertEqual(0, self.agent_run("vb1").returncode)  # a plain start settles the request
         with mock.patch.object(ticks.subprocess, "Popen") as popen:
             ticks.spawn("vb1")
         self.assertEqual(["vb1"], popen.call_args.args[0][2:])

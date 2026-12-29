@@ -56,7 +56,8 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
    up to 120 s). `blocked` (quota, pause, limits, repository lock) or 409: exit 75, nothing ran,
    no attempt on the server; the local attempt directory is removed again and
    `<name>/blocked.json` (time, reason, a requested `--run-as vibe`) is left for the scheduler's cool-down and the
-   later start. The start answer (run, attempt, `dispatch`, `review`,
+   later start on this host, until a start succeeds. A start the work app did not answer, or a run it moves to the other
+   host, keeps `vibe` only when the run was created with `--run-as vibe`. The start answer (run, attempt, `dispatch`, `review`,
    `open_intents`) is stored in `attempt.json` (the record `resync` needs).
 4. The answer must say `launch: true` and arrive within 150 s; otherwise nothing starts and the
    attempt ends as `finish(failed, model_ran=false)` (reservation released).
