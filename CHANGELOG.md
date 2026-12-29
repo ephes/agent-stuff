@@ -7,7 +7,8 @@ harnesses with their own changelog record their changes there.
 
 - The test suites run faster and no longer depend on how busy the Mac is; no test was dropped or weakened. Stub
   programs come from `tools/testkit/stubs.py`, because macOS examines every new executable file at its first start.
-  README ("CI") says what to watch for in new tests. `claude-review-loop`: its tests copy one prepared repository.
+  README ("CI") says what to watch for in new tests. The runner tests of `claude-review-loop` and
+  `pi-review-loop` no longer take a slow start of their fake reviewer for a stall.
 - `guard-projects` (still enabled nowhere): the descriptor of `2>/dev/null` or `2>&1` no longer counts as an argument, so
   `cp a ~/projects/x/ 2>/dev/null` is blocked and `git push 2>&1` is not. It also sees `&>`, `>&` and `>|` into
   `~/projects` and commands after a blank line.

@@ -439,6 +439,8 @@ class TurnTest(Fixture):
                     rc, _, err = self.finish(p)
                     self.assertEqual(rc, 0, err)
                 self.assertEqual(order.read_text().split(), list("abcd"))
+                # The process beside the last command lets go of the slot a moment after its end.
+                self.assertTrue(self.wait_for(lambda: not hs.is_held(self.dir / "slot-0.lock")))
 
     def test_a_new_caller_does_not_overtake(self):
         self.entry(50)

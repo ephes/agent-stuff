@@ -19,7 +19,8 @@ class TestRunner(unittest.TestCase):
         self.tmp.cleanup()
 
     def _run(self, mode, **kw):
-        defaults = dict(stall_timeout=2, retry_grace=1, global_deadline=30,
+        # No stall before the deadline: a fake that is slow is none. The stall test sets its own limit.
+        defaults = dict(stall_timeout=30, retry_grace=30, global_deadline=30,
                         poll_interval=0.05, model="fake/model")
         defaults.update(kw)
         return runner.run_review(cmd=FAKE + [mode], run_dir=self.run_dir, **defaults)
