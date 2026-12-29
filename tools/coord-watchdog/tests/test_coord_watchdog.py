@@ -2114,6 +2114,16 @@ class DailyTest(unittest.TestCase):
                 self.assertEqual(want, "--go-public" in cmd, extra)
                 self.assertEqual(["--", f"{self.tmp}/projects/podcast"], cmd[-2:])
 
+    def test_lock_audit_takes_more_paths_from_the_site_file(self):
+        (self.tmp / "more").mkdir()
+        site = {"CW_LOCK_AUDIT_MORE_PATHS": f"{self.tmp}/more {self.tmp}/gone"}
+        with mock.patch.object(cw.after_reboot, "_SITE", site):
+            cfg = cw.Config.load(None, env=self.env)
+            other = cw.Config.load(None, env=dict(self.env, CW_LOCK_AUDIT_MORE_PATHS=f"{self.tmp}/other"))
+        self.assertEqual([f"{self.tmp}/more", f"{self.tmp}/gone"], cw.lock_audit_paths(cfg)[-2:])
+        self.assertEqual(f"{self.tmp}/more", cw.lock_audit_cmd(cfg)[-1])
+        self.assertEqual(f"{self.tmp}/other", cw.lock_audit_paths(other)[-1])
+
     def test_lock_audit_reports_each_new_finding_once(self):
         extra = {"CW_PROBLEMS_INTERVAL_MIN": "0"}
         self.audit([self.finding("filelock", "GHSA-b", sev="LOW", fixed="4.2.12"),

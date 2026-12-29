@@ -122,14 +122,19 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "LOCK_AUDIT_INTERVAL_MIN": ("1440", "float"),
     "LOCK_AUDIT_PATHS": (" ".join(f"~/projects/{r}" for r in (
         "archive", "cast-bootstrap5", "cast-react", "cast-svelte", "cast-vue", "cast-webcomponents",
-        "django-cast", "django-chat", "django-indieweb", "django-resume", "echoport", "fastdeploy",
-        "graphyard", "homelab", "homepage", "mailgun-relay", "nyxmon", "ops-control", "ops-deploy",
-        "ops-library", "opsgate", "pipy", "podcast", "python-podcast", "voxhelm", "work-ledger")), "str"),
+        "cast_hosting", "cast_registry", "daybook", "desktop-django-starter", "django-cast", "django-chat",
+        "django-indieweb", "django-resume", "djdesk", "echoport", "fastdeploy", "games", "graphyard", "homelab",
+        "homepage", "kptncook", "mailgun-relay", "nyxmon", "ops-control", "ops-deploy", "ops-library", "opsgate",
+        "pi-extensions", "pipy", "podcast", "podcast-pipeline", "podcast-transcript", "python-podcast",
+        "slopscope", "specsync", "voxhelm", "work-ledger")), "str"),
+    # More paths, for repos whose names must not stand here; empty: CW_LOCK_AUDIT_MORE_PATHS of the private site file.
+    "LOCK_AUDIT_MORE_PATHS": ("", "str"),
     # vault-migration holds the password migration (real user data, scout G 1209): never sent.
     "LOCK_AUDIT_EXCLUDE": ("*/vault-migration/*", "str"),
     # lock-audit `--go-public` (go.mod names no registry, so the caller asserts its modules are
     # public): auto = only while LOCK_AUDIT_PATHS is the built-in list of the owner's repos, whose Go
-    # modules are public; 1 = always (custom paths too); 0 = never (Go modules counted, not sent).
+    # modules (those of LOCK_AUDIT_MORE_PATHS too) are public; 1 = always (custom paths too); 0 = never (Go
+    # modules counted, not sent).
     "LOCK_AUDIT_GO_PUBLIC": ("auto", "str"),
     "LOCK_AUDIT_BIN": (str(Path(__file__).resolve().parents[1] / "lock-audit/bin/lock-audit"), "str"),
     "LOCK_AUDIT_ALLOWLIST": (str(Path(__file__).resolve().parents[1] / "lock-audit/allowlist.toml"), "str"),
@@ -212,6 +217,8 @@ class Config:
             parse_duration_minutes(raw["USAGE_MAX_AGE"])
         raw["SOURCE"] = raw["SOURCE"] or coord_source_default()
         raw["TELEGRAM_CMD"] = raw["TELEGRAM_CMD"] or after_reboot.site_values().get("CW_TELEGRAM_CMD", "")
+        raw["LOCK_AUDIT_MORE_PATHS"] = (raw["LOCK_AUDIT_MORE_PATHS"]
+                                        or after_reboot.site_values().get("CW_LOCK_AUDIT_MORE_PATHS", ""))
         if raw["SOURCE"] not in ("file", "workapp"):
             raise ConfigError(f"SOURCE: file or workapp, not {raw['SOURCE']!r}")
         return cfg
@@ -1593,10 +1600,14 @@ def daily_problems(cfg: Config, state: dict, now: float) -> None:
     notify_lines(cfg, state, "Harness-Meldungen (Tag)", head, lines or ["(nur zurückgehaltene Meldungen)"], now)
 
 
+def lock_audit_paths(cfg: Config) -> list[str]:
+    return cfg.s("LOCK_AUDIT_PATHS").split() + cfg.s("LOCK_AUDIT_MORE_PATHS").split()
+
+
 def lock_audit_cmd(cfg: Config) -> list[str]:
     import glob
     paths = []
-    for raw in cfg.s("LOCK_AUDIT_PATHS").split():
+    for raw in lock_audit_paths(cfg):
         paths += sorted(glob.glob(os.path.expanduser(raw))) if any(c in raw for c in "*?[") else (
             [os.path.expanduser(raw)] if os.path.exists(os.path.expanduser(raw)) else [])
     cmd = [cfg.s("PYTHON_BIN"), cfg.s("LOCK_AUDIT_BIN"), "--json"]
@@ -1613,13 +1624,13 @@ def lock_audit_cmd(cfg: Config) -> list[str]:
 
 
 def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
-    """``lock-audit --json`` over LOCK_AUDIT_PATHS: one line per package version with a new advisory
-    (the ids, highest severity, the highest fix, the group). An error (exit 2, a network failure)
-    never counts as clean: it is reported once (until a complete run) and raised, so ``daily``
+    """``lock-audit --json`` over LOCK_AUDIT_PATHS and LOCK_AUDIT_MORE_PATHS: one line per package
+    version with a new advisory (the ids, highest severity, the highest fix, the group). An error (exit
+    2, a network failure) never counts as clean: it is reported once (until a complete run) and raised, so ``daily``
     keeps the known findings and retries in an hour."""
     st = state.setdefault("lock_audit", {})
     st["last_run"] = now
-    missing = [p for p in cfg.s("LOCK_AUDIT_PATHS").split()
+    missing = [p for p in lock_audit_paths(cfg)
                if not any(c in p for c in "*?[") and not os.path.exists(os.path.expanduser(p))]
     if missing:
         log_line(cfg, "watchdog.log", f"lock audit: missing, not checked: {' '.join(missing)}", now)

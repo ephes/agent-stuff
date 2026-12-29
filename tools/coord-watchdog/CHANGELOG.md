@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The daily lock audit covers 12 more repositories with a lockfile, among them `podcast-transcript`, `podcast-pipeline`,
+  `kptncook` and `daybook`. `LOCK_AUDIT_MORE_PATHS` (from the private site file) adds those whose names must not
+  stand in this repository.
+
 - Tests: the ones about a child that holds the output open no longer wait out its 30 seconds. No change to the script.
 
 - `load-high` counts busy CPUs as `heavy-slot` does (`load1` of its status) instead of the 5-minute load average, which

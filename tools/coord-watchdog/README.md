@@ -268,7 +268,7 @@ note again.
   passed on, only counted; without the secret check no line is passed on. When the work app cannot
   be read the cursor stays and the job tries again an hour later.
 - **Lock audit** ([`tools/lock-audit`](../lock-audit/README.md)). `lock-audit --json` over
-  `LOCK_AUDIT_PATHS` (missing paths are skipped and named in `watchdog.log`) with
+  `LOCK_AUDIT_PATHS` and `LOCK_AUDIT_MORE_PATHS` (missing paths are skipped and named in `watchdog.log`) with
   `LOCK_AUDIT_EXCLUDE` and the allowlist `LOCK_AUDIT_ALLOWLIST` (when the file exists). One line per package version with an advisory
   not reported before: lockfile, package, version, group, number of new advisories, highest
   severity, the highest fixed version reported ("höchster Fix", a hint rather than a proven
@@ -276,7 +276,7 @@ note again.
   ids. A finding is keyed by lockfile, package, version and advisory, so the same advisory in a
   second version of a package is new. The known findings (state `lock_audit`)
   follow each complete run, so a finding that went away and comes back is new again. An error
-  (exit 2, no JSON, timeout) is sent as "Lock-Audit unvollständig" (once, until a complete run) and
+  (exit 2, no JSON, timeout; also when GitHub cannot be read because `gh` has no login) is sent as "Lock-Audit unvollständig" (once, until a complete run) and
   never counts as clean: the known findings stay and the audit is retried every hour.
 
 ## Settings
@@ -333,8 +333,9 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 | `PROBLEMS_INTERVAL_MIN` | 1440 | harness-problem summary every so often (work-app mode); 0 disables |
 | `PROBLEMS_LOOKBACK_DAYS` | 7 | how far back a late report is still read |
 | `LOCK_AUDIT_INTERVAL_MIN` | 1440 | lock audit every so often; 0 disables |
-| `LOCK_AUDIT_PATHS` | `~/projects/` archive cast-bootstrap5 cast-react cast-svelte cast-vue cast-webcomponents django-cast django-chat django-indieweb django-resume echoport fastdeploy graphyard homelab homepage mailgun-relay nyxmon ops-control ops-deploy ops-library opsgate pipy podcast python-podcast voxhelm work-ledger | space-separated paths or globs for `lock-audit` |
-| `LOCK_AUDIT_GO_PUBLIC` | `auto` | lock-audit `--go-public` (go.mod names no registry; the flag asserts its modules are public): `auto` only while `LOCK_AUDIT_PATHS` is the built-in list of the owner's repos, `1` always, `0` never (Go modules counted, not sent) |
+| `LOCK_AUDIT_PATHS` | `~/projects/` archive cast-bootstrap5 cast-react cast-svelte cast-vue cast-webcomponents cast_hosting cast_registry daybook desktop-django-starter django-cast django-chat django-indieweb django-resume djdesk echoport fastdeploy games graphyard homelab homepage kptncook mailgun-relay nyxmon ops-control ops-deploy ops-library opsgate pi-extensions pipy podcast podcast-pipeline podcast-transcript python-podcast slopscope specsync voxhelm work-ledger | space-separated paths or globs for `lock-audit` |
+| `LOCK_AUDIT_MORE_PATHS` | `CW_LOCK_AUDIT_MORE_PATHS` of the private site file `~/.config/agent-stuff/site.env` | more of them, for repositories whose names must not stand in this public one |
+| `LOCK_AUDIT_GO_PUBLIC` | `auto` | lock-audit `--go-public` (go.mod names no registry; the flag asserts its modules are public): `auto` only while `LOCK_AUDIT_PATHS` is the built-in list of the owner's repos (then for `LOCK_AUDIT_MORE_PATHS` too: list no private Go modules there), `1` always, `0` never (Go modules counted, not sent) |
 | `LOCK_AUDIT_EXCLUDE` | `*/vault-migration/*` | space-separated `--exclude` globs (the password migration is never sent) |
 | `LOCK_AUDIT_BIN`, `LOCK_AUDIT_ALLOWLIST` | `../lock-audit/bin/lock-audit`, `../lock-audit/allowlist.toml` | run with `PYTHON_BIN` |
 | `LOCK_AUDIT_TIMEOUT_SEC` | 600 | limit of one lock-audit run |
