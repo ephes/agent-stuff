@@ -45,9 +45,10 @@ SECRET_VALUE_PATTERNS = (
 
 _GENERIC_ASSIGNMENT_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_])(?P<prefix>(?P<key_quote>['\"]?)"
-    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P=key_quote)\s*[:=]\s*)"
-    r"(?P<quote>['\"]?)"
-    r"(?P<value>[A-Za-z0-9._~+/=_-]{16,})(?P=quote)"
+    r"(?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P=key_quote)\s*(?:[:=]|:\s*str\s*=)\s*)"
+    # A quoted value may hold the special characters of a generated Django key.
+    r"(?:(?P<quote>['\"])[A-Za-z0-9._~+/=!@#$%^&*()-]{16,}(?P=quote)"
+    r"|(?P<value>[A-Za-z0-9._~+/=-]{16,}))"
 )
 
 _PRIVATE_KEY_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----")
@@ -94,13 +95,13 @@ def _redact_values(text):
         nonlocal changed
         if not _is_secret_assignment_key(match.group("key")):
             return match.group(0)
-        value = match.group("value")
-        quoted = bool(match.group("quote"))
-        entropy_markers = sum(char.isdigit() or char in ".+/~=" for char in value)
-        if not quoted and entropy_markers < 2:
-            return match.group(0)
+        quote = match.group("quote") or ""
+        if not quote:
+            entropy_markers = sum(char.isdigit() or char in ".+/~="
+                                  for char in match.group("value"))
+            if entropy_markers < 2:
+                return match.group(0)
         changed = True
-        quote = match.group("quote")
         return f"{match.group('prefix')}{quote}{_REDACTED}{quote}"
 
     out = _GENERIC_ASSIGNMENT_RE.sub(redact_assignment, out)

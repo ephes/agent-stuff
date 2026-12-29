@@ -9,6 +9,8 @@ harnesses with their own changelog record their changes there.
   delta. A staged rename, which the `agent-run` relay always produces, used to look like an added copy.
 - Review harnesses: a change that does not fit into the bundle is refused with that reason and the dropped sections,
   no longer with "no changes to review".
+- Review harnesses and the handoff secret check also recognise a quoted secret with special characters, such as a generated
+  Django `SECRET_KEY`, and one behind a type annotation (`API_KEY: str = "..."`).
 - Workers leave no processes behind: `coordination/rules/common.md` tells them to stop their background processes and
   searches by PID before they finish, not to hold an input open with `tail -f /dev/null |` (155 such orphans on one
   host), and not to search the whole disk.

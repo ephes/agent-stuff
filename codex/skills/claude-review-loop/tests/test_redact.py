@@ -209,6 +209,7 @@ _FAKE_TOKEN = "0123456789abcdef" * 2 + "fake"
 _FAKE_BASIC = "ZmFrZS11c2VyOmZha2UtcGFzcw=="  # base64 of fake-user:fake-pass
 _FAKE_SLACK_PATH = "T00000FAKE/B00000FAKE/" + "FAKEFAKEFAKE" * 2
 _FAKE_MAILGUN = "key-" + "0f" * 16
+_FAKE_DJANGO_KEY = "django-insecure-" + "fake&2(x9$m3@!^%#*)" * 2
 
 
 class TestNewSecretShapes(unittest.TestCase):
@@ -228,6 +229,8 @@ class TestNewSecretShapes(unittest.TestCase):
         ("slack-webhook",
          "url = https://hooks.slack.com/services/" + _FAKE_SLACK_PATH,
          _FAKE_SLACK_PATH),
+        ("django-key", f"SECRET_KEY = {_FAKE_DJANGO_KEY!r}", _FAKE_DJANGO_KEY),
+        ("annotated", f'API_KEY: str = "{_FAKE_TOKEN}"', _FAKE_TOKEN),
         ("mailgun", f"mg = Client({_FAKE_MAILGUN!r})", _FAKE_MAILGUN),
     )
 
@@ -277,6 +280,8 @@ class TestNewSecretShapes(unittest.TestCase):
             "monkey-" + "0f" * 16,
             "see hooks.slack.com/services/ for setup",
             "token_type = 'Bearer'",
+            "def f(password: str = '', token: str = DEFAULT): pass",
+            'cache_key = f"episode:{episode.pk}:download-state"',
         ):
             with self.subTest(text):
                 self.assertEqual(redact.redact_text(text), (text, False))
