@@ -589,8 +589,13 @@ with one try per attempt.
   runner names no deploy target, so several targets proposed before it are ambiguous), a reference to an earlier
   attempt, a refused intent or a refused finish leaves delivery pending and logs the reason. After a lost reply,
   repeat resync during the restore window. Recovery makes no model, Git or deploy calls.
-  A 409 (other kind/item, another active attempt) is logged
-  and that attempt is left for the coordinator.
+  Attempts go oldest first, because the app takes a clerk only after its job. An attempt the app refuses
+  (400: the clerk's job or the item is missing; 409: other kind/item, another active attempt, a later attempt
+  already stored the handoff) or whose result is not delivered is logged, `resync` prints their number and
+  exits 1. The same goes for a bundle that cannot be delivered again: its handoff arrives as `blocked`. A refused
+  result counts in every pass, also one refused before the restore. Repeat `resync` on every host as work-ledger
+  `docs/runs-restore.md` says: a clerk's job may come from the other host. What stays refused is left for
+  the coordinator.
 - `gc` removes an attempt only when the timezone-aware `at` in `delivered.json` is more than
   14 days old. Pending attempts stay in the spool. An unreadable receipt, missing or invalid
   timestamp, or future date keeps the attempt and logs its run name and attempt ID to stderr.

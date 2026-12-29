@@ -193,12 +193,14 @@ def main(argv=None):
         if a.cmd == "after-boot":
             return cmd_after_boot(a)
         if a.cmd == "resync":
-            done, damaged = ticks.resync_counts(_client())
+            done, damaged, missing = ticks.resync_counts(_client())
+            text = f"resynced {done} attempts"
             if damaged:
-                print(f"resynced {done} attempts, skipped {damaged} with damaged spool files")
-                return 1
-            print(f"resynced {done} attempts")
-            return 0
+                text += f", skipped {damaged} with damaged spool files"
+            if missing:
+                text += f", {missing} not restored (reasons above): repeat on every host, keep dispatch paused"
+            print(text)
+            return 1 if damaged or missing else 0
         if a.cmd == "gc":
             rows = ticks.gc_rows(a.days, dry_run=True) if a.dry_run else ticks.run_gc(a.days)
             for r in rows:

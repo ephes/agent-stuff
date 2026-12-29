@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `resync` after a restore of the work app sends the attempts oldest first instead of by name, and exits 1 with the
+  number of attempts the app refused or whose result was not delivered. A clerk (`merge-<job>`) used to go before its
+  job, was refused, and `resync` still reported success; the app then started a second clerk for merged work.
 - A run with `brief-needs: xcode` goes to studio, the only host with Xcode. The runner assigns it there before the
   start, so the work app no longer places it on a less loaded host, and a start on atlas hands it over instead of
   running it. A run fixed to atlas with that header is refused with the reason.

@@ -331,29 +331,51 @@ def resync(client):
     return resync_counts(client)[0]
 
 
+def _start_order(entry):
+    """Oldest attempt first. The work app takes a clerk only after its job, and no earlier attempt
+    of a job whose handoff a later one has stored."""
+    try:
+        att = _read_attempt(entry[2])
+    except SpoolError:
+        return 0.0, False  # reported when its turn comes
+    return store.parse_iso(att["created_at"]).timestamp(), att.get("run", {}).get("kind") == "clerk"
+
+
 def resync_counts(client):
     """After a work-app restore: re-create missing runs/attempts from local attempt.json files of
-    the last 14 days, deliver results, report running attempts as running."""
-    done = damaged = 0
-    for name, aid, adir in store.attempts():
+    the last 14 days, deliver results, report running attempts as running. Returns the numbers of
+    attempts restored, with damaged files, and refused or not delivered completely."""
+    done = damaged = missing = 0
+    for name, aid, adir in sorted(store.attempts(), key=_start_order):
         held = runner.delivery_lock(adir, wait=True)
         if held is not None:
             with held:
                 try:
-                    if _resync_attempt(client, name, aid, adir):
-                        done += 1
+                    restored = _resync_attempt(client, name, aid, adir)
+                    done += restored is True
+                    missing += restored is False
                 except SpoolError as exc:
                     damaged += 1
                     runner.log(f"resync {name}/{aid}: unreadable or invalid {exc}")
-    return done, damaged
+    return done, damaged, missing
+
+
+def _refusal(adir):
+    """Why the work app refused the finish of this attempt, or None."""
+    try:
+        receipt = store.read_json(adir / "delivered.json", {})
+    except (ValueError, OSError):
+        return None
+    return receipt.get("refused") if isinstance(receipt, dict) else None
 
 
 def _resync_attempt(client, name, aid, adir):
+    """True: restored. False: refused or not delivered (the reason is logged). None: nothing to restore."""
     att = _read_attempt(adir)
     if store.age_s(att.get("created_at")) > store.RETENTION_DAYS * 86400:
-        return False
+        return None
     if "attempt" not in att:
-        return False  # never started on the server
+        return None  # never started on the server
     res = _read_result(adir, att)
     live = res is None and not _runner_dead(att)
     running = att.get("phase") in ("running", "ended") or bool(att.get("pgid"))
@@ -392,7 +414,19 @@ def _resync_attempt(client, name, aid, adir):
         elif res.pop("restore_intent", False):
             # The restored app already has the finish; only its delivery receipt may be missing.
             runner.write_result(adir, res)
-        return (adir / "delivered.json").exists() or runner.deliver_locked(client, adir, att, res)
+        if (adir / "delivered.json").exists():
+            refusal = _refusal(adir)
+            if refusal:
+                runner.log(f"resync {name}/{aid}: ended in the work app, which refused the local result: {refusal}")
+            return not refusal
+        ho = res.get("handoff") or {}
+        had_bundle = ho.get("state") == "bundle"
+        if not runner.deliver_locked(client, adir, att, res) or _refusal(adir):
+            return False
+        if had_bundle and ho.get("state") == "blocked":
+            runner.log(f"resync {name}/{aid}: handoff blocked: {ho.get('reason')}")
+            return False
+        return True
     elif live and att.get("pgid"):
         client.running(aid, att.get("worker_pid"), att["pgid"], att.get("worker_start"))
     return True

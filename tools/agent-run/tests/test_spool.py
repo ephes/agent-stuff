@@ -1,4 +1,5 @@
 """One damaged local record must not stop independent attempts."""
+import datetime as dt
 import io
 import json
 import os
@@ -121,6 +122,69 @@ class SpoolTests(unittest.TestCase):
                 self.assertEqual(0, cli.main(["resync"]))
             self.assertEqual("resynced 2 attempts", out.getvalue().strip())
             self.assertTrue((self.first / "delivered.json").exists())
+
+    def test_resync_sends_the_oldest_attempt_first(self):
+        # By name the clerk "a" goes before its job "b", and a job's attempts go by their random ids.
+        self.seed()
+        early, late = store.attempt_dir("b", "f" * 32), self.second
+        now = store.now()
+        for path, kind, hours in ((early, "implement", 3), (late, "implement", 2), (self.first, "clerk", 1)):
+            name = path.parent.name
+            store.write_json(path / "attempt.json", dict(
+                name=name, attempt_id=path.name, phase="ended", created_at=store.iso(now - dt.timedelta(hours=hours)),
+                run=dict(name=name, kind=kind), attempt=dict(attempt_id=path.name)))
+            runner.write_result(path, runner.make_result("finished", 0, "report", True))
+        self.assertEqual(3, ticks.resync(self.client))
+        self.assertEqual([early.name, late.name, self.first.name],
+                         [c.args[0]["attempt"]["attempt_id"] for c in self.client.resync.call_args_list])
+
+    def test_resync_cli_reports_refused_attempts(self):
+        refused = api.ApiError(400, "No run 'job'")
+        for call, side_effect in ((self.client.resync, [refused, {}]), (self.client.finish, [refused, {}])):
+            self.seed()
+            call.side_effect = side_effect
+            with mock.patch.object(cli, "_client", return_value=self.client):
+                with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(1, cli.main(["resync"]))
+                self.assertIn("resynced 1 attempts, 1 not restored", out.getvalue())
+                self.assertIn(f"a/{self.first.name}", log.getvalue())
+                self.assertIn("No run 'job'", log.getvalue())
+                call.side_effect = None
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(0, cli.main(["resync"]))
+                self.assertEqual("resynced 2 attempts", out.getvalue().strip())
+
+    def test_resync_reports_a_bundle_that_is_blocked_on_the_way(self):
+        self.seed()
+        self.client.finish.side_effect = None
+        self.client.upload_bundle.side_effect = api.ApiError(409, "different bundle")
+        att = store.read_json(self.first / "attempt.json")
+        store.write_json(self.first / "attempt.json", {**att, "run": dict(name="a", kind="implement", repo="o/r")})
+        runner.write_result(self.first, runner.make_result("finished", 0, "report", True, handoff=dict(
+            state="bundle", bundle="b", head="h", base="c", sha256="d", branch="e", uploaded=True, proof="ok")))
+        with redirect_stderr(io.StringIO()) as log:
+            self.assertEqual((1, 0, 1), ticks.resync_counts(self.client))
+        self.assertIn("handoff blocked: bundle upload refused: HTTP 409: different bundle", log.getvalue())
+
+    def test_resync_never_counts_a_refused_result_as_restored(self):
+        self.seed()
+        self.second.joinpath("attempt.json").unlink()
+        self.client.resync.return_value = {"attempt": {"state": "abandoned"}}
+        self.client.finish.side_effect = api.ApiError(409, "attempt is already abandoned")
+        for _ in range(2):  # refused now, then known from the receipt
+            with redirect_stderr(io.StringIO()) as log:
+                self.assertEqual((0, 0, 1), ticks.resync_counts(self.client))
+            self.assertIn("already abandoned", log.getvalue())
+        self.client.finish.assert_called_once()
+
+    def test_resync_leaves_out_attempts_without_a_loss(self):
+        self.seed()
+        for path, changes in ((self.first, dict(created_at=store.iso(store.now() - dt.timedelta(days=15)))),
+                              (self.second, dict(attempt=None))):
+            att = {**store.read_json(path / "attempt.json"), **changes}
+            store.write_json(path / "attempt.json", {k: v for k, v in att.items() if v is not None})
+        self.assertEqual((0, 0, 0), ticks.resync_counts(self.client))
+        self.client.resync.assert_not_called()
 
     def test_outage_and_client_errors_are_shared(self):
         self.seed()
