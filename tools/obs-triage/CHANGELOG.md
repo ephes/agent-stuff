@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The LaunchAgent copies under `chezmoi/` are gone. The dotfiles repository holds the current ones; installing the copies
+  would have brought the routine Telegram digests back.
+
 - `launchd-check` also runs on atlas and reports installed jobs that launchd has not loaded
   (`missing`), from the second sample on. They used to be skipped, so a job lost in a failed reload
   stayed unnoticed until the next login. A job kept unloaded on purpose must be disabled

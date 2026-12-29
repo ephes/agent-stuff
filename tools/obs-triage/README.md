@@ -226,11 +226,10 @@ manual `run` without the option always runs.
    lost is sent again (a repeat rather than a loss). No new item and no
    problem: no message.
 
-Once the registered Journal session's v4 morning round is live and reads
-the previous day's `obs-triage` items, add `--no-findings-push` to the
-chezmoi source for the Studio LaunchAgent (both 07:30 and 10:30 are in the
-same plist) and apply it. Routine digests generated after the switch will
-reach macmini with an empty message. Work items, run history, receipts and
+The Studio LaunchAgent (07:30 and 10:30, one plist in the dotfiles) runs with
+`--no-findings-push` since the Journal round reads the previous day's
+`obs-triage` items (2026-12-18). Routine digests reach macmini with an empty
+message. Work items, run history, receipts and
 Nyxmon freshness continue. High-severity findings still get a same-day push.
 Failed or incomplete investigations and findings
 without a confirmed Work App item still produce their existing notices.
@@ -351,12 +350,9 @@ The item `obs-weekly` must exist (`OBS_TRIAGE_WEEKLY_ITEM` names another).
 The three LaunchAgents `de.wersdoerfer.obs-triage` (daily 07:30 and the
 10:30 catch-up, both `run --unless-done`),
 `de.wersdoerfer.obs-launchd-check` (every 600 s) and `de.wersdoerfer.obs-weekly`
-(Monday 08:30), logs in `~/Library/Logs/`, and their reload script are kept
-in `tools/obs-triage/chezmoi/` until the tool is released; then they move
-into the dotfiles repository (`private_Library/LaunchAgents/`,
-`run_onchange_after_reload-obs-triage.sh.tmpl`, and the three plist names in
-the Studio-only block of `.chezmoiignore`, see `chezmoiignore.patch`). The
-jobs run from `~/projects/agent-stuff`, so they work once that checkout is
+(Monday 08:30), logs in `~/Library/Logs/`, and their reload scripts are in the
+dotfiles repository (`private_Library/LaunchAgents/`,
+`run_onchange_after_reload-obs-*.sh.tmpl`). The jobs run from `~/projects/agent-stuff`, so they work once that checkout is
 fast-forwarded to a commit that contains this tool.
 
 `de.wersdoerfer.obs-login-check` (hourly and at load, `login-check`) exists only
