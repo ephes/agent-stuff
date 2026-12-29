@@ -106,8 +106,9 @@ caller's job.
 - `2` failed review (`INVALID`, `CRASHED`, `STALLED`, `STALLED_RETRY`,
   `PROVIDER_ERROR`); never a pass. Read `error`, `stderr.log`, `events.jsonl`.
   Usual causes: a transient provider stall, an unresolved merge (`diff --cc`),
-  residual ANSI diff data, a `git diff` without `--default-prefix`, or
-  Diffstat plus context larger than `--max-bundle-bytes`. A `PROVIDER_ERROR`
+  residual ANSI diff data, a `git diff` without `--default-prefix`, or a
+  change (or Diffstat plus context) larger than `--max-bundle-bytes`: review
+  smaller slices or raise the limit. A `PROVIDER_ERROR`
   `error` starts with the provider status and message (e.g. `401: Failed to
   authenticate: OAuth token revoked`: log in again in that environment). Fix
   the cause and rerun with a fresh run directory.

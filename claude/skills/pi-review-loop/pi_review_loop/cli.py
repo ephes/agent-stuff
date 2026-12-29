@@ -270,7 +270,7 @@ def main(argv=None, *, quota_block=None):
         return 2
 
     if not b.has_changes:
-        msg = "no changes to review; refusing to treat an empty bundle as clean"
+        msg = b.empty_reason
         print(f"pi-review-loop: {msg}", file=sys.stderr)
         now = time.monotonic()
         ReviewResult(state=INVALID, items=[], model=model, cost=None,

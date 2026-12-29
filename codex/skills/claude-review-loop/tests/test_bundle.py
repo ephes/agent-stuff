@@ -209,6 +209,16 @@ class TestBundle(unittest.TestCase):
         res = self._build(max_bundle_bytes=200)
         self.assertTrue(any(t.get("dropped") for t in res.truncations))
 
+    def test_a_diff_over_the_cap_is_named_as_the_reason_for_an_empty_bundle(self):
+        with open(os.path.join(self.repo, "a.py"), "w") as fh:
+            fh.write("x = 1\n" * 2000)
+        res = self._build(max_bundle_bytes=2000)
+        self.assertFalse(res.has_changes)
+        self.assertIn("do not fit", res.empty_reason)
+        self.assertIn("2000 bytes", res.empty_reason)
+        self.assertIn("Unstaged diff", res.empty_reason)
+        self.assertNotIn("no changes to review", res.empty_reason)
+
     def test_large_skip_manifest_is_droppable(self):
         target = os.path.join(self.repo, "a.py")
         for index in range(40):
@@ -599,6 +609,16 @@ class TestBaselineDelta(unittest.TestCase):
                                       baseline_ref=first.baseline_commit))
         self.assertIn("nothing changed since the previous review", text)
         self.assertNotIn("slice change", text)
+
+    def test_delta_bundle_shows_the_old_path_of_a_staged_move_as_deleted(self):
+        self._write("old.py", "".join(f"line {n}\n" for n in range(40)))
+        git(self.repo, "add", "old.py")
+        git(self.repo, "commit", "-qm", "long enough for rename detection")
+        first = self._round_one()
+        git(self.repo, "mv", "old.py", "moved.py")
+        text = self._text(self._build("round-2.md",
+                                      baseline_ref=first.baseline_commit))
+        self.assertIn("rename from old.py\nrename to moved.py", text)
 
     def test_delta_bundle_reports_a_file_deleted_since_the_baseline(self):
         first = self._round_one()

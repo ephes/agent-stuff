@@ -473,9 +473,8 @@ def main(argv=None, *, codex_bin=None, extra_env=None, quota_check=None):
                      access_program=args.cyber_access_program)
 
     if not b.has_changes:
-        return _fail(args.run_dir, model,
-                     "no changes to review; refusing to treat an empty bundle "
-                     "as clean", state=INVALID, effort=effort,
+        return _fail(args.run_dir, model, b.empty_reason,
+                     state=INVALID, effort=effort,
                      access_program=args.cyber_access_program)
 
     try:

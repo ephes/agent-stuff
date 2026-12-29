@@ -39,6 +39,8 @@ class BundleResult:
     baseline_ref: str = None
     baseline_commit: str = None
     has_changes: bool = False
+    # Why there is nothing to review; None when has_changes.
+    empty_reason: str = None
 
 
 # Walking a path by descriptor needs each ancestor opened. Ordinary traversal
@@ -525,8 +527,10 @@ def build_bundle(repo, out_path, *, max_file_size, max_diff_bytes_per_file,
     baseline_commit = None
     snapshot = None
     if delta_mode or record_baseline:
+        # --no-renames: with rename detection git names only the new path of a
+        # staged move, and the old file would stay in the snapshot.
         tracked_changed = [p for p in _diff(
-            repo, "--name-only", "-z", "HEAD",
+            repo, "--no-renames", "--name-only", "-z", "HEAD",
             replacement_log=decoding_replacements).split("\0") if p]
         # A path that is both staged-deleted and present untracked (after
         # `git rm --cached`) is two states at once, and a tree holds one. Keep
@@ -725,10 +729,23 @@ def build_bundle(repo, out_path, *, max_file_size, max_diff_bytes_per_file,
     # review of nothing as clean.
     has_changes = any(title != diffstat_title and title not in context_titles
                       for _, title, _ in secs)
+    empty_reason = None
+    if not has_changes:
+        dropped = [t["section"] for t in truncations
+                   if t.get("dropped") and t["section"] != diffstat_title]
+        if dropped:
+            empty_reason = (
+                f"the changes do not fit into the review bundle (limit "
+                f"{max_bundle_bytes} bytes; dropped: {', '.join(dropped)}); "
+                "nothing was reviewed. Review smaller slices or raise "
+                "--max-bundle-bytes")
+        else:
+            empty_reason = ("no changes to review; refusing to treat an empty "
+                            "bundle as clean")
 
     with open(out_path, "w", encoding="utf-8", newline="") as fh:
         fh.write(text)
     return BundleResult(path=out_path, skipped_files=skipped,
                         truncations=truncations, redactions=redactions,
                         baseline_ref=base_tree, baseline_commit=baseline_commit,
-                        has_changes=has_changes)
+                        has_changes=has_changes, empty_reason=empty_reason)

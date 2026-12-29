@@ -586,7 +586,7 @@ def _main(argv=None):
     if not b.has_changes:
         # A verdict over an empty bundle is meaningless, and a CLEAN one would
         # let a driver pass the gate having reviewed nothing.
-        msg = "no changes to review; refusing to treat an empty bundle as clean"
+        msg = b.empty_reason
         print(f"claude-review-loop: {msg}", file=sys.stderr)
         now = time.monotonic()
         try:
