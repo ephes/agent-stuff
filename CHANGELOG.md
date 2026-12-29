@@ -5,6 +5,9 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Workers leave no processes behind: `coordination/rules/common.md` tells them to stop their background processes and
+  searches by PID before they finish, not to hold an input open with `tail -f /dev/null |` (155 such orphans on one
+  host), and not to search the whole disk.
 - Reviews and other model calls (`claude -p`) run without a `heavy-slot` slot: on 2026-12-28 they held 4.3 of the
   Studio's 14.9 slot hours. `heavy-slot` itself waits for idle CPUs instead of a low load average.
 - `work-session` and `work-ledger` start a search with `work find`, which looks through everything at once, private
