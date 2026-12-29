@@ -3655,6 +3655,33 @@ class VibeTests(Base):
         self.assertEqual(["cleanup"], self.calls())
         self.assertTrue((adir / "delivered.json").exists())
 
+    def test_dead_runner_names_the_commits_it_saved(self):
+        adir = self.dead_vibe_attempt("vd7", report="done\n")
+        store.write_json(adir / vibe.COLLECTED, {"at": store.iso()})
+        (adir / vibe.BUNDLE).write_bytes(b"bundle")
+        ticks.deliver(self.client, start_assigned=False)
+        self.assertIn(f"its commits are in {adir / vibe.BUNDLE}", self.st.finish_bodies[-1]["report"])
+
+    def test_a_start_as_vibe_that_was_put_off_stays_vibe(self):
+        self.st.add_run(name="vb1", kind="scout")
+        self.st.block = "quota: no admissible pool"
+        self.assertEqual(runner.EX_BUSY, runner.run_attempt("vb1", self.client, run_as="vibe"))
+        with mock.patch.object(ticks.subprocess, "Popen") as popen:
+            ticks.spawn("vb1")
+        self.assertEqual(["vb1", "--run-as", "vibe"], popen.call_args.args[0][2:])
+        self.assertEqual(runner.EX_BUSY, runner.run_attempt("vb1", self.client))
+        with mock.patch.object(ticks.subprocess, "Popen") as popen:
+            ticks.spawn("vb1")
+        self.assertEqual(["vb1"], popen.call_args.args[0][2:])
+
+    def test_resync_keeps_the_account(self):
+        self.assertEqual("vibe", ticks.create_fields({"name": "x", "run_as": "vibe"})["run_as"])
+
+    def test_a_scout_without_its_repository_is_told_so(self):
+        note = launch.vibe_note({"name": "x", "kind": "scout", "repo": "ephes/demo"}, "codex", None)
+        self.assertIn("ephes/demo is not in your workspace", note)
+        self.assertNotIn("not in your workspace", launch.vibe_note({"name": "x", "kind": "scout"}, "codex", None))
+
     def test_dead_runner_without_the_marker_collects_again(self):
         adir = self.dead_vibe_attempt("vd5", report="half a rep")  # cut off before the marker
         ticks.deliver(self.client, start_assigned=False)

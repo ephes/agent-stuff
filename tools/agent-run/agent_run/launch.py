@@ -588,7 +588,8 @@ def vibe_code(run, provider):
 
 def vibe_note(run, provider, code):
     if not code:
-        return vibe.NOTE.format(tools=vibe.TOOLS[provider])
+        missing = vibe.NO_CODE_NOTE.format(repo=run["repo"]) if run.get("repo") else ""
+        return vibe.NOTE.format(tools=vibe.TOOLS[provider]) + missing
     base = f" (branch `{code['base']}`)" if "base" in code else ""
     return vibe.CODE_NOTE.format(repo=code["repo"], base=base) + (
         vibe.DELIVER_NOTE.format(branch=f"impl/{run['name']}") if "author" in code else vibe.READ_NOTE)

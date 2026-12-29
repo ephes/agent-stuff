@@ -55,7 +55,8 @@ the caller. The host name is the short hostname (`AGENT_RUN_HOST` overrides).
    the directory; dirs 0700, files 0600), then `start` (retried with the same `attempt_id` for
    up to 120 s). `blocked` (quota, pause, limits, repository lock) or 409: exit 75, nothing ran,
    no attempt on the server; the local attempt directory is removed again and
-   `<name>/blocked.json` (time, reason) is left for the scheduler's cool-down. The start answer (run, attempt, `dispatch`, `review`,
+   `<name>/blocked.json` (time, reason, a requested `--run-as vibe`) is left for the scheduler's cool-down and the
+   later start. The start answer (run, attempt, `dispatch`, `review`,
    `open_intents`) is stored in `attempt.json` (the record `resync` needs).
 4. The answer must say `launch: true` and arrive within 150 s; otherwise nothing starts and the
    attempt ends as `finish(failed, model_ran=false)` (reservation released).
@@ -229,7 +230,7 @@ missing or null field means `jochen`, any other value (also `""` or `false`) ref
   the pool's token from the starter's store (`agent-auth sync`; a starter without the profile or the
   token refuses the job, `model_ran=false`); its final message is the report, `worker.log` has only
   stderr. Every other run needs a Claude pool and a repository (next point); a Claude scout
-  with one gets the same. Model and effort from `dispatch` as usual (Claude without an effort: `medium`). Any other
+  with one gets the same; a scout with a repository on a Codex pool gets no code, and its note says so. Model and effort from `dispatch` as usual (Claude without an effort: `medium`). Any other
   kind (checked before a clerk fetches anything) or a host without the starter refuse the start with
   exit 2 and `model_ran=false`.
 - **Runs with a repository** (profile `claude-code`): the starter clones `https://github.com/<repo>` without

@@ -56,6 +56,8 @@ TOOLS = {"codex": "in a read-only Codex sandbox, in a throwaway workspace that i
 NOTE = ("\n\nRunner note (run as vibe): you run as the agent account `vibe` {tools} "
         "owner's files, `~/projects`, `agent-run`, `heavy-slot` and the review relay are out of your "
         "reach. Your final message is the report: put everything the brief asks for into it.\n")
+NO_CODE_NOTE = ("The code of the repository {repo} is not in your workspace. Where the brief needs it, say so in your"
+                " final message instead of guessing.\n")
 CODE_NOTE = ("\n\n## Workspace (runner, run as vibe; overrides every older workspace, tool, review, push and delivery"
              " rule in this brief)\n"
              "- You run headless as the agent account `vibe`. Your start directory is a fresh clone of the"

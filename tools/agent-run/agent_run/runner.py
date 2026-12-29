@@ -577,10 +577,16 @@ CLERK_OUTCOME_NOTE = {
 }
 
 
-def _not_started(adir, reason):
+def _write_blocked(run_dir, reason, run_as):
+    """The scheduler's cool-down. ``run_as`` (only a requested ``vibe``) is for ``ticks.spawn``."""
+    store.write_json(run_dir / "blocked.json", {"at": store.iso(), "reason": reason}
+                     | ({"run_as": run_as} if run_as == "vibe" else {}))
+
+
+def _not_started(adir, reason, run_as=None):
     """No attempt exists on the server: drop the local attempt directory and leave one
-    ``blocked.json`` per run (the scheduler's cool-down; no pile of empty attempts)."""
-    store.write_json(adir.parent / "blocked.json", {"at": store.iso(), "reason": reason})
+    ``blocked.json`` per run (no pile of empty attempts)."""
+    _write_blocked(adir.parent, reason, run_as)
     shutil.rmtree(adir, ignore_errors=True)
     log(f"{adir.parent.name}: {reason}")
 
@@ -623,8 +629,7 @@ def run_attempt(name, client=None, run_as=None):
             # The work app then blocks (and assigns) a start only Claude can take.
             claudecheck.refresh(client, log, START_DEADLINE_S)
         except (api.Unreachable, api.ApiError) as exc:
-            store.write_json(store.ensure_dir(store.run_dir(name)) / "blocked.json",
-                             {"at": store.iso(), "reason": "claude does not answer on this host"})
+            _write_blocked(store.ensure_dir(store.run_dir(name)), "claude does not answer on this host", run_as)
             log(f"{name}: no start: claude does not answer here and the work app could not be told ({exc})")
             return EX_NOAPP if isinstance(exc, api.Unreachable) else EX_BUSY
 
@@ -648,10 +653,10 @@ def run_attempt(name, client=None, run_as=None):
         log(f"{name}: no answer to start ({exc}): nothing started")
         return EX_NOAPP
     except api.ApiError as exc:
-        _not_started(adir, f"start refused: {exc}")
+        _not_started(adir, f"start refused: {exc}", run_as)
         return EX_BUSY
     if resp.get("status") != "started":
-        _not_started(adir, f"blocked: {resp.get('reason') or resp.get('status')}")
+        _not_started(adir, f"blocked: {resp.get('reason') or resp.get('status')}", run_as)
         return EX_BUSY
     run = dict(resp.get("run") or run, name=name)
     attempt = resp.get("attempt") or {}

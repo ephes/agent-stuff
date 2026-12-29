@@ -4,6 +4,10 @@
 
 - Review relay: a worker that replaces its branch `fix` by `fix/part2` can go on asking for reviews. The fetch into
   the snapshot failed on the old name, and every further request of the attempt was refused.
+- A start asked for with `--run-as vibe` that is put off (limit, busy host, `claude` down) starts as `vibe` later. The
+  `deliver` tick started it as the owner. `resync` after a restore of the work app also keeps a run's `run_as`.
+- When the runner of an implementation as `vibe` dies, the report names the file with the commits it saved.
+- A scout as `vibe` with a repository that lands on a Codex pool is told that the code is not in its workspace.
 - A run with an item gets the item's stage, decision, next step and three latest notes with its brief, read from the
   work app at the start. Runs as `vibe` do not. If the work app does not answer, the run starts without them.
 - `--run-as vibe` also takes private repositories, for those the starter lists (`private_repos`; needs that ops-deploy

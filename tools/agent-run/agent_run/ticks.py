@@ -103,17 +103,22 @@ def dead_attempt_result(adir, att, model_ran=True, rebooted=None):
         if text.strip():
             report += "\n--- final message (from the starter) ---\n" + problems.neutralize(text)
     report += problems.section(adir)
+    if (adir / vibe.BUNDLE).exists():
+        report += f"\n\nRunner: its commits are in {adir / vibe.BUNDLE} (not handed off, not checked).\n"
     return runner.write_result(adir, runner.make_result("unknown", None, report, True, **extra))
 
 
 def spawn(name, log_dir=None):
-    """Start ``agent-run <name>`` detached (own session; it outlives this tick)."""
+    """Start ``agent-run <name>`` detached (own session; it outlives this tick). A start asked for
+    with ``--run-as vibe`` and put off keeps that account: without it the owner would run the work."""
+    blocked = store.read_json(store.state_dir() / name / "blocked.json") or {}
+    argv = [name, "--run-as", "vibe"] if blocked.get("run_as") == "vibe" else [name]
     log_dir = log_dir or store.run_dir(name)
     out = open(os.path.join(log_dir, "spawn.log"), "ab")
     bin_ = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin",
                         "agent-run")
     try:
-        p = subprocess.Popen([sys.executable, bin_, name], stdin=subprocess.DEVNULL, stdout=out,
+        p = subprocess.Popen([sys.executable, bin_, *argv], stdin=subprocess.DEVNULL, stdout=out,
                              stderr=out, start_new_session=True, close_fds=True)
     finally:
         out.close()
@@ -310,7 +315,7 @@ def deliver(client, start_assigned=True):
 
 CREATE_FIELDS = ("name", "kind", "item", "parent", "campaign", "rules_ref", "repo",
                  "host_requirement", "account", "model", "effort", "task_hours",
-                 "implementer_pool", "integrates", "brief")
+                 "implementer_pool", "integrates", "run_as", "brief")
 
 
 def create_fields(run):
