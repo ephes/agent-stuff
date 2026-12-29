@@ -158,8 +158,8 @@ The note ends with `(matches nothing; remove it)` when the entry matches no find
 ## Daily run
 
 [coord-watchdog](../coord-watchdog/README.md) runs `lock-audit --json` once a day on studio
-(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos and `podcast` under `~/projects`,
-with `--go-public` since their Go modules are public, `LOCK_AUDIT_GO_PUBLIC`;
+(`DAILY_HOST`) over `LOCK_AUDIT_PATHS` (the infrastructure repos, `podcast`,
+the public websites, pipy and the public Django packages under `~/projects`, with `--go-public` since their Go modules are public, `LOCK_AUDIT_GO_PUBLIC`;
 `tools/vault-migration` of ops-control is excluded because it belongs to the password migration)
 with this allowlist, and sends one line per package version with a new advisory (`Lock-Audit: neue
 Sicherheitsbefunde`, a note on the work-app item `coord-watchdog`, no herdr popup). A finding

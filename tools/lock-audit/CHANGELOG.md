@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The shipped allowlist holds its first entry: CVE-2026-137940 (Pillow `ImageMath`, no fixed
+  version yet, unused in the audited repositories) until 2027-03-31. Other Pillow advisories
+  still report.
+
 - Audit and preview report malformed uv and Cargo package tables as file errors (exit 2)
   and continue checking valid inputs. Historical uv distribution tables and Cargo root
   crates are recognized, including projects with only local packages. A dependency without

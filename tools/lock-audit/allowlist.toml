@@ -8,3 +8,9 @@
 # lockfile = "*/ops-deploy/uv.lock"
 # reason = "the fix is only in the next major version; planned with the ops-deploy refresh"
 # expires = 2027-03-01
+
+[[allow]]
+id = "CVE-2026-137940"
+package = "pillow"
+reason = "ImageMath only, which no audited repository uses; no fixed version (Pillow 13.0.0 is the latest)"
+expires = 2027-03-31

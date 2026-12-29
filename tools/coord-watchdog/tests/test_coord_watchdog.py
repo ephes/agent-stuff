@@ -2247,6 +2247,9 @@ class DailyTest(unittest.TestCase):
         body = self.calls.read_text()
         self.assertIn("Lock-Audit unvollständig", body)
         self.assertIn("timed out", body)
+        # a listed path that does not exist is named by every run, a failed one too
+        self.assertEqual(2, (self.tmp / "state" / "watchdog.log").read_text().count(
+            f"lock audit: missing, not checked: {self.tmp}/missing\n"))
         state = json.loads((self.tmp / "state" / "daily.json").read_text())["lock_audit"]
         self.assertEqual(T0 + 86400 + 3600, state["retry_at"])  # retried in an hour, reported once
         self.calls.unlink()

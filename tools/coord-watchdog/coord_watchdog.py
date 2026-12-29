@@ -117,12 +117,14 @@ DEFAULTS: dict[str, tuple[str, str]] = {
     "DAILY_HOST": ("studio", "str"),
     "PROBLEMS_INTERVAL_MIN": ("1440", "float"),
     "PROBLEMS_LOOKBACK_DAYS": ("7", "float"),
-    # Lockfiles of the public infrastructure repos and podcast against OSV (tools/lock-audit); one line per
-    # new finding. Space-separated paths and globs; a missing path is skipped.
+    # Lockfiles of the owner's repos against OSV (tools/lock-audit); one line per new finding.
+    # Space-separated paths and globs; a missing path is skipped and named in watchdog.log.
     "LOCK_AUDIT_INTERVAL_MIN": ("1440", "float"),
     "LOCK_AUDIT_PATHS": (" ".join(f"~/projects/{r}" for r in (
-        "echoport", "fastdeploy", "graphyard", "homelab", "mailgun-relay", "nyxmon", "ops-control",
-        "ops-deploy", "ops-library", "opsgate", "podcast", "voxhelm", "work-ledger")), "str"),
+        "archive", "cast-bootstrap5", "cast-react", "cast-svelte", "cast-vue", "cast-webcomponents",
+        "django-cast", "django-chat", "django-indieweb", "django-resume", "echoport", "fastdeploy",
+        "graphyard", "homelab", "homepage", "mailgun-relay", "nyxmon", "ops-control", "ops-deploy",
+        "ops-library", "opsgate", "pipy", "podcast", "python-podcast", "voxhelm", "work-ledger")), "str"),
     # vault-migration holds the password migration (real user data, scout G 1209): never sent.
     "LOCK_AUDIT_EXCLUDE": ("*/vault-migration/*", "str"),
     # lock-audit `--go-public` (go.mod names no registry, so the caller asserts its modules are
@@ -1613,6 +1615,10 @@ def daily_lock_audit(cfg: Config, state: dict, now: float) -> None:
     keeps the known findings and retries in an hour."""
     st = state.setdefault("lock_audit", {})
     st["last_run"] = now
+    missing = [p for p in cfg.s("LOCK_AUDIT_PATHS").split()
+               if not any(c in p for c in "*?[") and not os.path.exists(os.path.expanduser(p))]
+    if missing:
+        log_line(cfg, "watchdog.log", f"lock audit: missing, not checked: {' '.join(missing)}", now)
     cmd = lock_audit_cmd(cfg)
     if not cmd:
         log_line(cfg, "watchdog.log", "lock audit: no path of LOCK_AUDIT_PATHS exists", now)

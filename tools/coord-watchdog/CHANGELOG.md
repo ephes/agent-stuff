@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The daily lock audit also covers the public websites, pipy and the public Django packages with a
+  lockfile (`LOCK_AUDIT_PATHS`); so far nobody was told about their advisories. A listed checkout
+  that does not exist on the host is named in `watchdog.log` instead of being skipped silently.
+
 - While a login is broken (`auth-broken`), the logins are read in every cycle instead of every
   `AUTH_CHECK_MIN`: on 2026-12-28 the finding stayed open for 37 minutes after Claude answered again.
 

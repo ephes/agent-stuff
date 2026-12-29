@@ -1145,6 +1145,27 @@ class AllowlistTest(Base):
                                  [(f["package"], f["version"], f["id"], f["aliases"])
                                   for f in data["findings"]])
 
+    def test_shipped_allowlist_hides_the_known_pillow_advisory_only(self):
+        (self.tmp / "img").mkdir()
+        (self.tmp / "img" / "uv.lock").write_text(textwrap.dedent("""\
+            version = 1
+
+            [[package]]
+            name = "pillow"
+            version = "13.0.0"
+            source = { registry = "https://pypi.org/simple" }
+        """))
+        known, new = "GHSA-rr9w-vmjp-9cg9", "GHSA-new"
+        self.osv = FakeOSV({("PyPI", "pillow", "13.0.0"): [known, new]},
+                           {known: vuln(known, "pillow", "PyPI", aliases=["CVE-2026-137940"]),
+                            new: vuln(new, "pillow", "PyPI")})
+        shipped = Path(lock_audit.__file__).with_name("allowlist.toml")
+        for day, still_open in ((dt.date(2027, 3, 31), [new]), (dt.date(2027, 4, 1), [new, known])):
+            with self.subTest(day=day):
+                rc, out, err = self.run_cli(self.tmp / "img", "--json", "--allowlist", shipped, today=day)
+                self.assertEqual(1, rc, err)
+                self.assertEqual(still_open, [f["id"] for f in json.loads(out)["findings"]])
+
     def test_everything_allowed_is_clean(self):
         allow = self.write("""\
             [[allow]]
