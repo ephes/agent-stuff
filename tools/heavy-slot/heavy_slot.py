@@ -55,6 +55,7 @@ DEFAULT_DIR = "~/.cache/heavy-slot"
 DEFAULT_CONFIG = "~/.config/heavy-slot/config"
 WAITING = "waiting"  # waiter registry (one locked file per waiting caller)
 EXCLUSIVE = "exclusive.lock"  # one --exclusive run at a time: held with a slot, never while waiting
+ADMISSION = "admission.lock"  # held for the moment in which a caller looks at the slots and takes one
 LOG = "log"  # admission log: one JSON line per admitted command, one file per day
 LOG_WRITER_LIMIT = 10  # seconds a detached process of the log may take for writing one line
 # What ends a process group politely (Ctrl-C, a tool's time limit, a closed terminal). The detached
@@ -76,6 +77,7 @@ DEFAULT_SLOTS = 3
 MAX_SLOTS = 64
 DEFAULT_MAX_WAIT = 7200.0
 POLL = 2.0
+ADMISSION_WAIT = 1.0  # seconds to wait for the admission lock, which is held for milliseconds
 WINDOW = 5.0  # seconds the load is measured over, and how long a new holder's CPUs may take to show in it
 STATUS_WINDOW = 1.0  # the same for ``--status``, which waits for it
 # A waiter refreshes its entry with every attempt. One not refreshed for this long (stopped, or a
@@ -1294,10 +1296,30 @@ def take(paths: list[Path], directory: Path, exclusive: bool, max_load: float,
         if not got:
             return "exclusive"
         mine.append(got)
-    blocked = take_slot(paths, directory, max_load, mine)
+    # One caller at a time: two at the same moment would both find that no slot was just taken.
+    admission = lock_admission(directory) if max_load else None
+    try:
+        blocked = take_slot(paths, directory, max_load, mine)
+    finally:
+        if admission:
+            os.close(admission[0])
     if blocked:
         release(mine)
     return blocked
+
+
+def lock_admission(directory: Path) -> tuple[int, Path] | None:
+    """The admission lock. None when the file cannot be used or its holder does not let go (it was
+    stopped): the caller goes on without it, and at worst two start in one measurement."""
+    end = time.monotonic() + ADMISSION_WAIT
+    while True:
+        try:
+            got = try_acquire([directory / ADMISSION])
+        except OSError:
+            return None
+        if got or time.monotonic() >= end:
+            return got
+        time.sleep(0.01)
 
 
 def take_slot(paths: list[Path], directory: Path, max_load: float,
@@ -1326,6 +1348,10 @@ def take_slot(paths: list[Path], directory: Path, max_load: float,
         # Behind a closed gate only one slot is eligible: losing it to another caller is the gate's.
         return "load" if gated and candidates else "slots"
     mine.append(got)
+    try:
+        os.utime(got[0])  # for ``just_taken`` of the next caller; the holder line is written later
+    except OSError:
+        pass
     return None
 
 

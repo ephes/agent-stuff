@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Two callers that looked at the slots at the same moment both started on the same idle CPUs, without the pause for a new
+  measurement in between. Looking and taking now happen under a short common lock (`admission.lock`).
 - Tests: the program under test polls every 0.1 s and measures for 0.5 s (`tests/fast_heavy_slot.py`), and the tests wait
   for files and messages instead of fixed sleeps. Some still start the real program. The program itself is unchanged.
 - The load gate looks at the CPUs that are really busy (average of five seconds) and no longer at the 1-minute load

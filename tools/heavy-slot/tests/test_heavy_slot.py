@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -1121,6 +1122,45 @@ class CapacityTest(Fixture):
             self.assertIsNone(hs.take(paths, self.dir, False, 8, mine))
             self.assertIsNone(hs.take(paths, self.dir, False, 0, mine))  # no gate, no pause
 
+    def test_two_callers_at_the_same_moment_are_one_admission(self):
+        paths = hs.slot_paths(self.dir, 3)
+        self.dir.mkdir()
+        self.hold("slot-0.lock")
+        for path in paths:
+            path.touch()
+            os.utime(path, (time.time() - 60,) * 2)
+        both, real, results, mine = threading.Barrier(2), hs.try_acquire, [], []
+
+        def together(wanted):  # both have looked at the slots before one of them takes its own
+            if wanted == paths:
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    both.wait(0.5)
+            return real(wanted)
+
+        self.addCleanup(lambda: hs.release(mine))
+        with mock.patch.object(hs.METER, "busy", return_value=1.0), mock.patch.object(hs.METER, "window", 5.0), \
+                mock.patch.object(hs, "try_acquire", together), mock.patch.object(hs, "ADMISSION_WAIT", 30, create=True):
+            callers = [threading.Thread(target=lambda: results.append(hs.take(paths, self.dir, False, 8, mine)))
+                       for _ in range(2)]
+            for caller in callers:
+                caller.start()
+            for caller in callers:
+                caller.join()
+        self.assertCountEqual([None, "load"], results)
+
+    def test_a_stuck_admission_holds_nobody_back_for_long(self):
+        paths = hs.slot_paths(self.dir, 2)
+        self.hold(hs.ADMISSION)
+        for unusable in (False, True):
+            if unusable:
+                (self.dir / hs.ADMISSION).unlink()
+                (self.dir / hs.ADMISSION).mkdir()
+            mine = []
+            with self.subTest(unusable=unusable), mock.patch.object(hs, "ADMISSION_WAIT", 0.05), \
+                    mock.patch.object(hs.METER, "busy", return_value=1.0):
+                self.assertIsNone(hs.take(paths, self.dir, False, 8, mine))
+            hs.release(mine)
+
     def test_an_idle_pool_admits_without_measuring(self):
         self.program = BIN  # the real window is what it must not wait for
         started = time.monotonic()
@@ -1341,9 +1381,11 @@ class CapacityTest(Fixture):
             self.assertEqual((mine, hs.is_held(fresh / hs.EXCLUSIVE)), ([], False))
             # pool idle behind a closed gate, but the one eligible slot goes to another caller first
             with mock.patch.object(hs, "any_held", return_value=False), \
+                    mock.patch.object(hs, "ADMISSION_WAIT", 0), \
                     mock.patch.object(hs, "try_acquire", return_value=None) as attempt:
                 self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 10, []), "load")
-            attempt.assert_called_once_with([fresh / "slot-0.lock"])
+            self.assertEqual([mock.call([fresh / "slot-0.lock"])],
+                             [call for call in attempt.call_args_list if call != mock.call([fresh / hs.ADMISSION])])
             mine = []
             self.assertIsNone(hs.take(hs.slot_paths(fresh, 2), fresh, False, 100, mine))
             self.assertEqual(len(mine), 1)

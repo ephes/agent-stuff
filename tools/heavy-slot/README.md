@@ -50,6 +50,9 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   starve the queue. Waiting callers say why (`load 13.20 >= max_load 12, waiting`, `a slot was just
   taken, waiting` or `no free slot, waiting`). While the gate is closed every caller competes for the same slot (the first usable
   one), so two callers that both saw an idle pool cannot both start.
+  With the gate on, a caller looks at the slots and takes one under `<dir>/admission.lock`, which it holds
+  for milliseconds: two callers at the same moment are never both admitted to the same idle CPUs. If that
+  file cannot be used, or somebody holds it longer than a second, the caller goes on without it.
 - **Per-host config.** `~/.config/heavy-slot/config` (`HEAVY_SLOT_CONFIG` overrides the path; chezmoi
   renders it per host: studio `slots = 5`, `max_load = 12`; atlas `slots = 6`, `max_load = 14`;
   the thresholds since 2026-12-29):
