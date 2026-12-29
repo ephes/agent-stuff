@@ -114,6 +114,11 @@ class Fixture(unittest.TestCase):
             time.sleep(0.05)
         return False
 
+    def assert_freed(self, *names):
+        """The process beside a command lets go of its slot a moment after the command has ended."""
+        for name in names or ("slot-0.lock",):
+            self.assertTrue(self.wait_for(lambda: not hs.is_held(self.dir / name)), f"{name} is still held")
+
     def until_released(self, before=""):
         """A shell command that runs ``before``, says so and ends only when the test lets it. Returns the
         command, a function that waits until it has come that far and one that lets it end: however slow
@@ -439,8 +444,7 @@ class TurnTest(Fixture):
                     rc, _, err = self.finish(p)
                     self.assertEqual(rc, 0, err)
                 self.assertEqual(order.read_text().split(), list("abcd"))
-                # The process beside the last command lets go of the slot a moment after its end.
-                self.assertTrue(self.wait_for(lambda: not hs.is_held(self.dir / "slot-0.lock")))
+                self.assert_freed()
 
     def test_a_new_caller_does_not_overtake(self):
         self.entry(50)
@@ -820,6 +824,7 @@ class RunTest(Fixture):
         self.assertTrue(self.wait_for(waiting.exists))
         fcntl.flock(fd, fcntl.LOCK_UN)
         self.assertEqual(p.wait(timeout=30), 0)
+        self.assert_freed()
         rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual(out, "slot-0.lock\tfree\n")
         self.assertNotIn("heavy-slot:", (self.dir / "slot-0.lock").read_text())
@@ -863,7 +868,7 @@ class RunTest(Fixture):
         os.killpg(p.pid, signal.SIGKILL)
         p.communicate()
         self.assertEqual(p.returncode, -signal.SIGKILL)  # the command was heavy-slot's own pid
-        self.assertFalse(hs.is_held(self.dir / "slot-0.lock"))
+        self.assert_freed()
 
     def test_holder_line_failure_does_not_stop_the_command(self):
         out = self.tmp / "out"
@@ -984,6 +989,7 @@ class RunTest(Fixture):
 
     def test_free_slot_shows_no_old_holder(self):
         self.finish(self.start("--", "true"))
+        self.assert_freed()
         rc, out, _ = self.status_of(self.start("--status"))
         self.assertEqual(out, "slot-0.lock\tfree\n")
         self.assertEqual(hs.holder(self.dir / "slot-0.lock"), "")
@@ -1165,6 +1171,7 @@ class CapacityTest(Fixture):
         out, err = exclusive.communicate()
         self.assertEqual(out, "slot-1.lock\n", err)
         self.assertNotIn("waiting", err)
+        self.assert_freed("slot-1.lock", hs.EXCLUSIVE)
         rc, out, _ = self.finish(self.start("--status", "--json"))
         self.assertEqual((json.loads(out)["held"], json.loads(out)["exclusive"]), (1, None))
 
@@ -1904,6 +1911,7 @@ class LogTest(Fixture):
         self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         # the log folder is no part of the pool's status
+        self.assert_freed()
         self.assertEqual(self.status_of(self.start("--status"))[1], "slot-0.lock\tfree\n")
 
     @macos_log
@@ -2252,6 +2260,7 @@ class LogTest(Fixture):
         self.assertTrue(hs.pid_alive(writer()))
         self.assertFalse(self.settled(p.pid, timeout=0.2))  # in the caller's group: ending the group ends it
         # It holds no slot either: the pool is free, and the next command runs.
+        self.assert_freed()
         self.assertEqual(self.status_of(self.start("--status"))[1], "slot-0.lock\tfree\n")
         self.assertEqual(self.finish(self.start("--", "echo", "next")), (0, "next\n", ""))
         self.assertEqual([record["cmd"] for record in self.records()], ["echo next"])
