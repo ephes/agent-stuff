@@ -16,8 +16,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "testkit"))
 
 import tm_guard as tg
+from stubs import write_stub
 
 NOW = 1_795_170_000
 
@@ -35,9 +37,7 @@ RUNNING = {
 
 
 def script(path: Path, body: str) -> str:
-    path.write_text("#!/bin/bash\n" + body)
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    return str(path)
+    return str(write_stub(path, "#!/bin/bash\n" + body))
 
 
 class Base(unittest.TestCase):

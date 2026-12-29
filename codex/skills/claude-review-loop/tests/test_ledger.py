@@ -7,6 +7,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 from claude_review_loop import ledger
+from tests.repos import committed_repo
 
 
 def item(severity="Warning", path="a.py", message="fix the guard"):
@@ -494,17 +495,7 @@ class TestLedgerCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = os.path.join(self.tmp.name, "repo")
-        os.makedirs(self.repo)
-        for args in (["init", "-q"], ["config", "user.email", "t@t"],
-                     ["config", "user.name", "t"]):
-            subprocess.run(["git", *args], cwd=self.repo, check=True,
-                           capture_output=True)
-        with open(os.path.join(self.repo, "a.py"), "w") as fh:
-            fh.write("print(1)\n")
-        subprocess.run(["git", "add", "a.py"], cwd=self.repo, check=True,
-                       capture_output=True)
-        subprocess.run(["git", "commit", "-qm", "i"], cwd=self.repo, check=True,
-                       capture_output=True)
+        committed_repo(self.repo, {"a.py": "print(1)\n"})
         with open(os.path.join(self.repo, "a.py"), "w") as fh:
             fh.write("print(2)\n")
 

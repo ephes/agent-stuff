@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tests: the fake servers end at once, and stub programs start without the check of new files by macOS. No change to
+  the tool.
+
 - `setup` and `sync` also hand the token to the starter of agent-run workers as vibe (`agent-run-vibe
   token-store`), on hosts whose starter runs Claude scouts; `sync --only-starter` does only that, on this host.
 

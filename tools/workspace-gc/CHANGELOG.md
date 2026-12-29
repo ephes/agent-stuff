@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the repositories most tests start from are built once and copied. No change to the tool.
+
 - A run lock that cannot be opened (`Operation not permitted`, for example inside the Codex sandbox) is a
   one-line refusal with exit 2 instead of a traceback. It says to leave the checkout in place.
 

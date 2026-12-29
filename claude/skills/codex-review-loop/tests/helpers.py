@@ -1,5 +1,7 @@
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,25 @@ def git(repo, *args):
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
 
 
+_template = None
+
+
+def committed_repo():
+    """A repository with one commit, built once per process; every fixture works on a copy."""
+    global _template
+    if _template is None:
+        _template = tempfile.mkdtemp(prefix="codex-review-template-")
+        atexit.register(shutil.rmtree, _template, True)
+        git(_template, "init", "-q")
+        git(_template, "config", "user.email", "t@t")
+        git(_template, "config", "user.name", "t")
+        with open(os.path.join(_template, "a.py"), "w") as fh:
+            fh.write("print(1)\n")
+        git(_template, "add", "a.py")
+        git(_template, "commit", "-qm", "i")
+    return _template
+
+
 class RepoFixture:
     """A throwaway repository with one uncommitted change, a private
     CODEX_HOME for the fake, and a private lock pool."""
@@ -25,14 +46,8 @@ class RepoFixture:
         self.home = os.path.join(self.root, "codex-home")
         self.lock = os.path.join(self.root, "locks")
         self.ledger = os.path.join(self.root, "ledger")
-        os.makedirs(self.repo)
         os.makedirs(self.home)
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "user.email", "t@t")
-        git(self.repo, "config", "user.name", "t")
-        self.write("a.py", "print(1)\n")
-        git(self.repo, "add", "a.py")
-        git(self.repo, "commit", "-qm", "i")
+        shutil.copytree(committed_repo(), self.repo)
         self.write("a.py", "print(2)\n")
         self.runs = 0
 

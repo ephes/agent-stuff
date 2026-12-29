@@ -118,6 +118,18 @@ skill suites use `discover -s tests` from the skill directory). Use Python
 importing the harness they select the newest working `python3.1x` on PATH
 (3.19 down to 3.10), or exit with a one-line prerequisite error.
 
+Tests must not depend on how busy the machine is, and should not wait longer than they have to:
+
+- Wait for the event itself (a file, a line of output, a process gone) with a generous limit, never for a fixed time
+  that is "surely enough". Let the test release the program it holds back, instead of letting it sleep.
+- Write stub programs with `write_stub` from `tools/testkit/stubs.py`. macOS examines every new executable file at its
+  first start (118 ms against 3 ms on atlas, 2026-12-29), so a suite that writes its own stub in each test spends most
+  of its time there.
+- Build a git repository that many tests start from once per process and copy it (`committed_repo`, `network_repo`,
+  `bare_remote` in the suites' helpers).
+- Polling intervals of the real program are shortened from the outside (`tests/fast_heavy_slot.py`,
+  `tests/quick_agent_run.py`), and some tests keep starting the real program unchanged.
+
 The `tools/model-floor` suite fails when an OpenAI model id below GPT-6.2
 appears outside history in this repository's tracked (and new, not ignored)
 files; it reads every tracked file, so it runs before every push.
@@ -194,6 +206,7 @@ agent-stuff/
     agent-run/          # runner for coordination runs against the work app (stdlib)
     lock-audit/         # lockfiles against OSV (stdlib), run daily by coord-watchdog
     session-metrics/    # weekly key figures of reviews, runs, harness problems and heavy-slot (stdlib)
+    testkit/            # shared by the test suites, not a tool: stub programs macOS starts without a delay
   coordination/         # versioned rules (rules/), campaign add-ons, brief templates, skip list
   README.md
 ```

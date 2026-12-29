@@ -2,9 +2,11 @@ import getpass
 import io
 import json
 import os
-import stat
+import signal
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -21,16 +23,22 @@ os.environ["HAPPY_HOME_DIR"] = "/nonexistent/happy"
 os.environ["AGENT_STUFF_SITE_ENV"] = "/nonexistent/site.env"
 os.environ.pop("CW_TELEGRAM_CMD", None)
 sys.path.insert(0, str(TOOL))
+sys.path.insert(0, str(TOOL.parent / "testkit"))
 
 import coord_watchdog as cw  # noqa: E402
+from stubs import write_stub  # noqa: E402
 
 T0 = 2_000_000_000.0
 MIN = 60.0
 
 
 def write_exe(path: Path, body: str) -> Path:
-    path.write_text("#!/bin/bash\n" + body)
-    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return write_stub(path, "#!/bin/bash\n" + body)
+
+
+def write_python(path: Path, body: str) -> Path:
+    """A program that the watchdog starts as ``PYTHON_BIN <path>``."""
+    path.write_text(body)
     return path
 
 
@@ -95,7 +103,7 @@ class Fixture(unittest.TestCase):
 
     def busy(self, cpus: float | None):
         """The busy CPUs heavy-slot reports (None: it could not measure them)."""
-        write_exe(self.bin / "heavy-slot", f"print({json.dumps(json.dumps({'load1': cpus, 'cores': 16}))})\n")
+        write_python(self.bin / "heavy-slot", f"print({json.dumps(json.dumps({'load1': cpus, 'cores': 16}))})\n")
 
     def write_ps(self):
         self.ps.write_text("\n".join(self.procs) + "\n")
@@ -437,11 +445,13 @@ class UsageHeartbeatLoadTest(Fixture):
         _, out = self.run_check()
         self.assertEqual(self.keys(out), ["usage-check", "usage-stale"])
         # one provider fresh again, the other not readable: the stale one has recovered
-        work, stub = self.bin / "work", (self.bin / "work").read_text()
+        work = self.bin / "work"
+        kept = work.rename(self.bin / "kept"), work.with_name("work.stub").rename(self.bin / "kept.stub")
         write_exe(work, 'case "$*" in *codex*) exit 1 ;; esac\nexit 0\n')
         _, out = self.run_check(extra={"CW_USAGE_PROVIDERS": "claude,codex"})
         self.assertEqual(self.keys(out), ["usage-check"])
-        work.write_text(stub)
+        for path, name in zip(kept, ("work", "work.stub")):
+            path.replace(self.bin / name)
         self.work_rc.write_text("0")
         _, out = self.run_check()
         self.assertEqual(self.keys(out), [])
@@ -548,7 +558,7 @@ class UsageHeartbeatLoadTest(Fixture):
         self.busy(15.8)
         _, out = self.run_check(T0 + 36 * MIN, quiet)
         self.assertEqual(self.keys(out), ["load"])
-        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        write_python(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         _, out = self.run_check(T0 + 41 * MIN, quiet)
         self.assertEqual(self.keys(out), ["load"])
         self.assertIn("current reading failed", out)
@@ -826,6 +836,22 @@ class DiagTokenTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.cfg = cw.Config.load(None, {"CW_SOURCE": "workapp"})
 
+    def until(self, condition, message):
+        deadline = time.time() + 20
+        while not condition():
+            self.assertLess(time.time(), deadline, message)
+            time.sleep(0.02)
+
+    @staticmethod
+    def group_alive(pgid):
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:  # macOS: only a killed member that nobody has reaped yet is left
+            return False
+        return True
+
     def test_katharina_token_file(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "inherited"}):
             env = cw.claude_env(self.cfg)
@@ -858,29 +884,59 @@ class DiagTokenTest(unittest.TestCase):
         run_dir = self.home / "diag3"
         run_dir.mkdir()
         (run_dir / "brief.md").write_text("x" * 1_000_000)  # more than a pipe buffer, never read
-        marker = self.home / "survivor"
+        ignoring = self.home / "ignoring"
         claude = write_exe(self.home / "claude3",
-                           f'(trap "" TERM; sleep 3; touch {marker}) & sleep 60\n')
+                           f'(trap "" TERM; touch {ignoring}; exec sleep 60) & sleep 60\n')
         cfg = cw.Config.load(None, {"CW_SOURCE": "workapp", "CW_CLAUDE_BIN": str(claude),
-                                    "CW_DIAG_TIMEOUT_MIN": "0.02"})
+                                    "CW_DIAG_TIMEOUT_MIN": "0.005"})
+        groups, real_popen = [], subprocess.Popen
+
+        def popen(*args, **kwargs):  # the time limit begins once the child ignores SIGTERM
+            proc = real_popen(*args, **kwargs)
+            groups.append(proc.pid)
+            self.until(ignoring.exists, "the fake never started its child")
+            return proc
+
         started = time.time()
-        cw.diag_run(cfg, run_dir)
+        with mock.patch.object(cw.subprocess, "Popen", popen):
+            cw.diag_run(cfg, run_dir)
         self.assertLess(time.time() - started, 40)
         self.assertTrue(json.loads((run_dir / "status.json").read_text())["timed_out"])
-        time.sleep(4)
-        self.assertFalse(marker.exists(), "a child that ignored SIGTERM survived")
+        self.until(lambda: not self.group_alive(groups[0]), "a child that ignored SIGTERM survived")
 
     def test_a_detached_child_holding_the_pipe_does_not_hold_the_run(self):
         run_dir = self.home / "diag2"
         run_dir.mkdir()
         (run_dir / "brief.md").write_text("brief")
-        # Like a restarted feeder: a child in its own session that keeps stdout open for a while.
-        claude = write_exe(self.home / "claude2", 'cat > /dev/null; (sleep 60 &) ; printf "done"\n')
+        # Like a restarted feeder: a child that keeps stdout and stderr open, here until the test ends it.
+        child = self.home / "child"
+        claude = write_exe(self.home / "claude2",
+                           f'cat > /dev/null; sleep 60 & echo $! > {child}; printf "done"\n')
         cfg = cw.Config.load(None, {"CW_SOURCE": "workapp", "CW_CLAUDE_BIN": str(claude),
                                     "CW_DIAG_TIMEOUT_MIN": "5"})
-        started = time.time()
-        cw.diag_run(cfg, run_dir)
-        self.assertLess(time.time() - started, 45)
+        stored, waits, real_read, readers = threading.Event(), [], os.read, set()
+
+        def os_read(fd, size):
+            if threading.get_ident() in readers:  # it asks for more, so it has kept what it read before
+                stored.set()
+            data = real_read(fd, size)
+            if b"done" in data:
+                readers.add(threading.get_ident())
+            return data
+
+        class Reader(threading.Thread):
+            """Notes how long the run would wait for the pipe instead of waiting that long."""
+
+            def join(self, timeout=None):
+                waits.append(timeout)
+                stored.wait(20)  # what Claude wrote has arrived; the pipe stays open
+                super().join(0.2)
+
+        with mock.patch.object(cw.threading, "Thread", Reader), mock.patch.object(cw.os, "read", os_read):
+            cw.diag_run(cfg, run_dir)
+        self.assertEqual(len(waits), 2)
+        self.assertTrue(all(wait is not None and 0 <= wait <= 30 for wait in waits), waits)
+        os.kill(int(child.read_text()), signal.SIGKILL)  # raises when it had already ended: it held the pipe
         status = json.loads((run_dir / "status.json").read_text())
         self.assertEqual((status["rc"], status["timed_out"]), (0, False))
         self.assertEqual((run_dir / "summary.md").read_text(), "done")
@@ -999,7 +1055,7 @@ class WorkAppMode(unittest.TestCase):
                   f' cat {self.data}/coord.json ;; esac ;;\n'
                   '  "usage status") exit 0 ;;\n'
                   'esac\nexit 0\n')
-        write_exe(self.bin / "heavy-slot",
+        write_python(self.bin / "heavy-slot",
                   'print(\'{"load1": 3.5, "cores": 16, "slots": 3, "held": 2, "waiting": 1, "max_load": 16}\')\n')
         self.flags([])
         self.beats({"coordinator": 1, "watchdog-studio": 1})
@@ -1296,7 +1352,7 @@ class WorkAppMode(unittest.TestCase):
         self.telegram()
         rows = [{"name": "codex", "status": "crit", "detail": "expired: secret-detail"},
                 {"name": "claude-main", "status": "warn", "detail": "expires"}]
-        write_exe(self.bin / "auth", f"print({json.dumps(json.dumps({'rows': rows}))})\nraise SystemExit(2)\n")
+        write_python(self.bin / "auth", f"print({json.dumps(json.dumps({'rows': rows}))})\nraise SystemExit(2)\n")
         self.beats({"coordinator": 120, "watchdog-studio": 1})  # another finding: stays in the work app
         extra = {"CW_AUTH_CHECK_MIN": "60", "CW_AGENT_AUTH_BIN": str(self.bin / "auth")}
         for m in (0, 5, 65):
@@ -1420,13 +1476,13 @@ class WorkAppMode(unittest.TestCase):
     def test_heartbeat_names_holders_above_a_lowered_slot_count(self):
         # Scout E 1209, bundle 10: held above slots is explained by the held_above count; held stays the
         # real total. (The clean-cycle test above is the old status without the field: no token.)
-        write_exe(self.bin / "heavy-slot",
+        write_python(self.bin / "heavy-slot",
                   'print(\'{"load1": 3.5, "cores": 16, "slots": 2, "held": 3, "held_above": 1, "waiting": 0,'
                   ' "max_load": 16}\')\n')
         self.run_check()
         note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
         self.assertEqual(note, "findings 0 load1=3.50 cores=16 slots=2 held=3 held_above=1 waiting=0 max_load=16")
-        write_exe(self.bin / "heavy-slot",
+        write_python(self.bin / "heavy-slot",
                   'print(\'{"load1": 3.5, "cores": 16, "slots": 2, "held": 2, "held_above": 0, "waiting": 0,'
                   ' "max_load": 16}\')\n')
         self.calls.write_text("")
@@ -1435,7 +1491,7 @@ class WorkAppMode(unittest.TestCase):
         self.assertEqual(note, "findings 0 load1=3.50 cores=16 slots=2 held=2 held_above=0 waiting=0 max_load=16")
 
     def test_heartbeat_names_the_exclusive_waiters(self):
-        write_exe(self.bin / "heavy-slot",
+        write_python(self.bin / "heavy-slot",
                   'print(\'{"load1": 3.5, "cores": 16, "slots": 2, "held": 2, "waiting": 9, "waiting_exclusive": 8,'
                   ' "stopped": 0, "max_load": 16}\')\n')
         self.run_check()
@@ -1448,7 +1504,7 @@ class WorkAppMode(unittest.TestCase):
         def status(stopped):
             snap = {"load1": 3.5, "cores": 16, "slots": 3, "held": 3, "held_above": 0, "waiting": 0,
                     "stopped": len(stopped), "stopped_waiters": stopped, "max_load": 16}
-            write_exe(self.bin / "heavy-slot", f"print({json.dumps(json.dumps(snap))})\n")
+            write_python(self.bin / "heavy-slot", f"print({json.dumps(json.dumps(snap))})\n")
 
         def note():
             text = self.calls.read_text().split("--note ")[-1].splitlines()[0]
@@ -1472,7 +1528,7 @@ class WorkAppMode(unittest.TestCase):
         self.assertIn("waiter on studio stopped (ps state T) for 60 min: pid 79201 since 03:00:00: pytest", out)
         self.assertTrue(note().startswith("findings 1 "))
         # an unreadable status keeps the finding open; a resumed waiter closes it
-        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        write_python(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 61 * MIN)
         self.assertEqual(self.keys(self.run_check(now=T0 + 61 * MIN)[1]), ["stopped-waiter:79201"])
         # also when the limit was raised meanwhile: only a fresh reading may close or reopen it
@@ -1485,10 +1541,10 @@ class WorkAppMode(unittest.TestCase):
         self.assertEqual(self.keys(self.run_check(now=T0 + 90 * MIN)[1]), [])
         # a failed read never opens a finding, even past the hour of the last good reading;
         # ps without an answer (stopped_waiters null) counts as a failed read
-        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        write_python(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         self.beats({"coordinator": 1, "watchdog-studio": 1}, now=T0 + 151 * MIN)
         self.assertEqual(self.keys(self.run_check(now=T0 + 151 * MIN)[1]), [])
-        write_exe(self.bin / "heavy-slot", 'print(\'{"load1": 1.0, "cores": 16, "waiting": 1, "stopped": null,'
+        write_python(self.bin / "heavy-slot", 'print(\'{"load1": 1.0, "cores": 16, "waiting": 1, "stopped": null,'
                                            ' "stopped_waiters": null}\')\n')
         self.assertEqual(self.keys(self.run_check(now=T0 + 151 * MIN)[1]), [])
         self.assertEqual(note(), "findings 0 load1=1.00 cores=16 waiting=1")
@@ -1507,7 +1563,7 @@ class WorkAppMode(unittest.TestCase):
     def test_the_secondary_reports_its_own_stopped_waiters(self):
         snap = {"load1": 1.0, "cores": 18, "waiting": 0, "stopped": 1,
                 "stopped_waiters": ["pid 4242 since 01:00:00: cargo test"]}
-        write_exe(self.bin / "heavy-slot", f"print({json.dumps(json.dumps(snap))})\n")
+        write_python(self.bin / "heavy-slot", f"print({json.dumps(json.dumps(snap))})\n")
         self.flags([{"name": "watchdog_primary", "value": "atlas"}])
         self.beats({"coordinator": 120, "watchdog-atlas": 1})
         self.assertEqual(self.keys(self.run_check()[1]), [])
@@ -1517,7 +1573,7 @@ class WorkAppMode(unittest.TestCase):
         self.assertEqual((rc, self.keys(out)), (1, ["stopped-waiter:4242"]))
 
     def test_heartbeat_sends_no_load_average_as_busy_cpus_without_heavy_slot(self):
-        write_exe(self.bin / "heavy-slot", "raise SystemExit(2)\n")
+        write_python(self.bin / "heavy-slot", "raise SystemExit(2)\n")
         self.run_check()
         note = self.calls.read_text().split("--note ", 1)[1].splitlines()[0]
         self.assertRegex(note, r"^findings 0 cores=\d+$")
@@ -1686,7 +1742,7 @@ class DailyTest(unittest.TestCase):
         self.audit_out = self.tmp / "audit.json"
         self.audit_rc = self.tmp / "audit.rc"
         self.audit_rc.write_text("0")
-        write_exe(self.bin / "lock-audit",  # run as PYTHON_BIN <bin> ... : a python script
+        write_python(self.bin / "lock-audit",  # run as PYTHON_BIN <bin> ... : a python script
                   "import sys, pathlib\n"
                   f"pathlib.Path({str(self.tmp / 'audit.args')!r}).write_text(' '.join(sys.argv[1:]))\n"
                   f"print(pathlib.Path({str(self.audit_out)!r}).read_text())\n"
@@ -1985,7 +2041,7 @@ class DailyTest(unittest.TestCase):
         import time as _time
         self.audit([self.finding("filelock", "GHSA-a")])
         release = self.tmp / "release"
-        slow = write_exe(self.bin / "slow-audit",  # a python script: waits until released (at most 30 s)
+        slow = write_python(self.bin / "slow-audit",  # a python script: waits until released (at most 30 s)
                          "import pathlib, runpy, sys, time\n"
                          f"for _ in range(600):\n    if pathlib.Path({str(release)!r}).exists(): break\n"
                          "    time.sleep(0.05)\n"

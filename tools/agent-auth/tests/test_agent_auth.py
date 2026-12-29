@@ -22,8 +22,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "testkit"))
 
 import agent_auth as aa
+from stubs import write_stub
 
 # Built at runtime: no secret-shaped literal in the repository (coordination secret scan).
 TOKEN = "sk-ant-" + "oat01-" + "A" * 40 + "_b-" + "9" * 20
@@ -66,9 +68,7 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="agent-auth-test-"))
         self.home = self.tmp / "home"
         self.home.mkdir()
-        stub = self.tmp / "claude"
-        stub.write_text(STUB)
-        stub.chmod(0o755)
+        stub = write_stub(self.tmp / "claude", STUB)
         self.log = self.tmp / "stub.log"
         self.env = {
             "HOME": str(self.home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -186,9 +186,7 @@ class CheckTest(Base):
         self.token_file("claude-katharina")
         rc, rows = self.rows()
         self.assertEqual((rc, rows["claude-program"]["status"]), (0, "ok"))
-        hanging = self.tmp / "hanging"
-        hanging.write_text("#!/bin/sh\nexec sleep 30\n")
-        hanging.chmod(0o755)
+        hanging = write_stub(self.tmp / "hanging", "#!/bin/sh\nexec sleep 30\n")
         for program, why in ((hanging, "no answer within 1 s"), (self.tmp / "absent", "No such file")):
             with mock.patch.dict(os.environ, AGENT_AUTH_CLAUDE_BIN=str(program)), \
                     mock.patch.object(aa, "PROGRAM_TIMEOUT_S", 1):
@@ -395,7 +393,8 @@ class HappyBase(Base):
         FakeHappy.calls = []
         FakeHappy.verify_status = "passed"
         self.server = UnixHTTPServer(str(self.sockdir / "server.sock"), FakeHappy)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # shutdown() waits for the next poll, by default up to 0.5 s in every test
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
@@ -508,9 +507,7 @@ class CaptureTest(Base):
     def setUp(self) -> None:
         super().setUp()
         self.token = "sk-ant-" + "oat01-" + re.sub(r"[^A-Za-z0-9_-]", "x", secrets.token_urlsafe(80))[:94]
-        stub = self.tmp / "claude-setup"
-        stub.write_text(SETUP_STUB.replace("{python}", sys.executable))
-        stub.chmod(0o755)
+        stub = write_stub(self.tmp / "claude-setup", SETUP_STUB.replace("{python}", sys.executable))
         os.environ.update({"AGENT_AUTH_CLAUDE_BIN": str(stub), "STUB_SETUP_TOKEN": self.token,
                            "STUB_SETUP_ARGS": str(self.tmp / "args"), "AGENT_AUTH_SETUP_QUIET": "0.3",
                            "CLAUDE_CODE_OAUTH_TOKEN": "inherited"})
@@ -643,8 +640,7 @@ class SetupTest(HappyBase):
         self.hosts.mkdir()
         (self.tmp / "vibe").mkdir()
         for name, text in (("ssh", FAKE_SSH), ("sudo", FAKE_SUDO), ("ctl", FAKE_CTL)):
-            (self.tmp / name).write_text(text)
-            (self.tmp / name).chmod(0o755)
+            write_stub(self.tmp / name, text)
         os.environ.update({
             "AGENT_AUTH_HOST": "studio", "AGENT_AUTH_HOSTS": "studio atlas",
             "AGENT_AUTH_SSH": str(self.tmp / "ssh"), "AGENT_AUTH_SUDO": str(self.tmp / "sudo"),
@@ -702,9 +698,8 @@ class SetupTest(HappyBase):
         folder = self.tmp / "starter"
         folder.mkdir(exist_ok=True)
         (folder / "config.json").write_text(json.dumps({"profiles": profiles}))
-        (folder / "agent-run-vibe").write_text(
-            f'#!/bin/sh\n[ {rc} = 0 ] || exit {rc}\necho "$1 $2" >> "{folder}/log"\ncat > "{folder}/$2"\n')
-        (folder / "agent-run-vibe").chmod(0o755)
+        write_stub(folder / "agent-run-vibe",
+                   f'#!/bin/sh\n[ {rc} = 0 ] || exit {rc}\necho "$1 $2" >> "{folder}/log"\ncat > "{folder}/$2"\n')
         return folder
 
     def test_the_starter_of_vibe_workers_gets_the_token_where_it_runs_claude(self):
@@ -929,9 +924,8 @@ class SetupTest(HappyBase):
     def test_peer_token_file_changed_while_the_password_was_typed(self):
         (self.hosts / "studio.env").write_text("export AGENT_AUTH_VIBE_CTL=/nonexistent\n")
         (self.hosts / "atlas.noroot").write_text("")
-        sudo = self.tmp / "sudo"
         # Another run replaces atlas's token file while sudo asks there.
-        sudo.write_text(FAKE_SUDO.replace(
+        write_stub(self.tmp / "sudo", FAKE_SUDO.replace(
             '-v) ', '-v) printf "%s\\n" "$OTHER" > "$HOME/.config/claude-main/oauth-token"; '))
         os.environ["AGENT_AUTH_VIBE_CTL"] = str(self.tmp / "ctl")
         os.environ["OTHER"] = TOKEN[:-3] + "zzz"

@@ -313,5 +313,6 @@ def serve():
     st = State()
     handler = type("H", (Handler,), {"state": st})
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    # shutdown() waits for the next poll: with the default of 0.5 s that was a third of the suite's time.
+    threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return srv, st, f"http://127.0.0.1:{srv.server_address[1]}"

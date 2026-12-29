@@ -1,4 +1,5 @@
 """agent-run against a fake work app (tests/fake_server.py): runs, spool, deliver, handoff."""
+import atexit
 import base64
 import datetime as dt
 import hashlib
@@ -7,6 +8,7 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -22,11 +24,14 @@ from unittest import mock
 
 TOOL = Path(__file__).resolve().parents[1]
 BIN = TOOL / "bin" / "agent-run"
+QUICK = TOOL / "tests" / "quick_agent_run.py"  # the same program with short pauses
 FAKE = TOOL / "tests" / "fake_agent.py"
 FAKE_STARTER = TOOL / "tests" / "fake_starter.py"
 sys.path.insert(0, str(TOOL))
+sys.path.insert(0, str(TOOL.parent / "testkit"))
 
 from agent_run import afterboot, api, cli, handoff, launch, problems, proc, rules, runner, schedule, secretscan, store, ticks, vibe  # noqa: E402
+from stubs import write_stub  # noqa: E402
 from tests import fake_server  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -39,16 +44,33 @@ def git(*args, cwd=None):
                           env=dict(os.environ, **GIT_ENV)).stdout.strip()
 
 
+_remotes = {}  # the files of a remote -> a bare repository with them, built once and then copied
+
+
+def bare_remote(files):
+    key = tuple(sorted(files.items()))
+    if key not in _remotes:
+        home = Path(tempfile.mkdtemp(prefix="agent-run-remote-"))
+        atexit.register(shutil.rmtree, home, True)
+        git("init", "-q", "--bare", "-b", "main", str(home / "bare.git"))
+        git("clone", "-q", str(home / "bare.git"), str(home / "seed"))
+        for name, text in files.items():
+            (home / "seed" / name).write_text(text)
+        git("add", "-A", cwd=home / "seed")
+        git("commit", "-qm", "init", cwd=home / "seed")
+        git("push", "-q", "origin", "HEAD:main", cwd=home / "seed")
+        _remotes[key] = home / "bare.git"
+    return _remotes[key]
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="agent-run-test-")).resolve()
         self.srv, self.st, self.url = fake_server.serve()
         home = self.tmp / "home"
         (home / ".claude-katharina").mkdir(parents=True)
-        guard = self.tmp / "guard"
-        guard.write_text("#!/bin/sh\n[ -n \"$FAKE_GUARD_MSG\" ] && echo \"$FAKE_GUARD_MSG\" >&2\n"
-                         "exit ${FAKE_GUARD_RC:-0}\n")
-        guard.chmod(0o755)
+        guard = write_stub(self.tmp / "guard", "#!/bin/sh\n[ -n \"$FAKE_GUARD_MSG\" ] && echo \"$FAKE_GUARD_MSG\" >&2\n"
+                                               "exit ${FAKE_GUARD_RC:-0}\n")
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("AGENT_RUN", "WORK_", "CLAUDE"))}
         self.env.update(GIT_ENV)
@@ -78,7 +100,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def agent_run(self, *args, timeout=60, **env):
-        return subprocess.run([sys.executable, str(BIN), *args], env=dict(self.env, **env),
+        return subprocess.run([sys.executable, str(QUICK), *args], env=dict(self.env, **env),
                               capture_output=True, text=True, timeout=timeout)
 
     def attempt_dirs(self, name):
@@ -94,15 +116,19 @@ class Base(unittest.TestCase):
         """A bare 'GitHub' repo ephes/<name> with one commit on main."""
         bare = self.tmp / "remotes" / "ephes" / f"{name}.git"
         bare.parent.mkdir(parents=True, exist_ok=True)
-        git("init", "-q", "--bare", "-b", "main", str(bare))
-        work = self.tmp / f"seed-{name}"
-        git("clone", "-q", str(bare), str(work))
-        for fname, text in (files or {"README": "hello\n"}).items():
-            (work / fname).write_text(text)
-        git("add", "-A", cwd=work)
-        git("commit", "-qm", "init", cwd=work)
-        git("push", "-q", "origin", "HEAD:main", cwd=work)
+        shutil.copytree(bare_remote(files or {"README": "hello\n"}), bare, copy_function=shutil.copyfile)
         return bare
+
+    def seed(self, name="demo"):
+        """A clone of that remote for the test to push from."""
+        work = self.tmp / f"seed-{name}"
+        if not work.exists():
+            git("clone", "-q", str(self.tmp / "remotes" / "ephes" / f"{name}.git"), str(work))
+        return work
+
+    def released(self, go):
+        """The end of a worker's shell line that lasts until the test creates ``go`` (or removes its folder)."""
+        return f"while [ -e {self.tmp} ] && [ ! -e {go} ]; do sleep 0.05; done"
 
 
 class SecretScanTests(unittest.TestCase):
@@ -588,7 +614,7 @@ class RunTests(Base):
 
     def test_waits_for_background_children_then_stops_them(self):
         self.st.add_run(name="w9", brief="FAKE: (sleep 60 &) ; true\n")
-        r = self.agent_run("w9")
+        r = self.agent_run("w9", AGENT_RUN_GROUP_GRACE="0.5")
         self.assertEqual(0, r.returncode, r.stderr)
         att = store.read_json(self.only_attempt("w9") / "attempt.json")
         self.assertTrue(proc.group_empty(att["pgid"]))
@@ -673,8 +699,7 @@ class RunTests(Base):
         # atlas 2026-12-22: macOS held `claude` for a confirmation after a Homebrew update.
         claude = self.tmp / "claude"
         for script, text in (("exec sleep 60", "does not respond"), ("kill -9 $$", "killed by signal 9")):
-            claude.write_text(f"#!/bin/sh\n{script}\n")
-            claude.chmod(0o755)
+            write_stub(claude, f"#!/bin/sh\n{script}\n")
             limit = 1 if "sleep" in script else 30
             with mock.patch.object(launch, "AUTH_STATUS_TIMEOUT_S", limit), \
                     self.assertRaises(launch.LaunchRefused) as refused:
@@ -1213,7 +1238,8 @@ class ProblemTests(Base):
 
 class DeliverTests(Base):
     def test_outage_at_finish_spools_and_deliver_sends_once(self):
-        self.st.add_run(name="d1", brief="FAKE: sleep 1.5\n")
+        go = self.tmp / "go"
+        self.st.add_run(name="d1", brief=f"FAKE: {self.released(go)}\n")
         p = subprocess.Popen([sys.executable, str(BIN), "d1"], env=self.env,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         deadline = time.time() + 20
@@ -1221,6 +1247,7 @@ class DeliverTests(Base):
             self.assertLess(time.time(), deadline)
             time.sleep(0.05)
         self.st.down = True          # the app goes away while the worker runs
+        go.touch()
         out, err = p.communicate(timeout=60)
         self.assertEqual(1, p.returncode, err)  # finished locally, delivery pending
         adir = self.only_attempt("d1")
@@ -1490,6 +1517,12 @@ class DeliverTests(Base):
         time.sleep(0.2)  # the worker is past its start
         return p, self.only_attempt(name)
 
+    def until(self, condition, seconds=20):
+        deadline = time.time() + seconds
+        while not condition():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.02)
+
     def next_login(self, boot=False, after=60):
         """The host as the next login finds it, ``after`` seconds from now."""
         at = str(time.time() + after)
@@ -1575,10 +1608,12 @@ class DeliverTests(Base):
         self.assertEqual([], self.st.restarts)
 
     def test_work_finished_just_before_the_signal_stays_finished(self):
-        self.st.add_run(name="sd11", brief="FAKE: sleep 1\n")
+        go = self.tmp / "go"
+        self.st.add_run(name="sd11", brief=f"FAKE: {self.released(go)}\n")
         p, adir = self.start_run("sd11")
         att = store.read_json(adir / "attempt.json")
         p.send_signal(signal.SIGSTOP)  # the runner notices neither the exit nor the signal at once
+        go.touch()
         deadline = time.time() + 20
         while "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(att["worker_pid"])],
                                         capture_output=True, text=True).stdout:
@@ -1637,23 +1672,36 @@ class DeliverTests(Base):
         self.assertEqual(409, caught.exception.status)
 
     def test_a_runner_under_nohup_ignores_the_end_of_its_terminal(self):
-        self.st.add_run(name="nh1", brief="FAKE: sleep 2\n")
+        go = self.tmp / "go"
+        self.st.add_run(name="nh1", brief=f"FAKE: {self.released(go)}\n")
         old = signal.signal(signal.SIGHUP, signal.SIG_IGN)  # inherited, as from nohup
         try:
             p, adir = self.start_run("nh1")
         finally:
             signal.signal(signal.SIGHUP, old)
         p.send_signal(signal.SIGHUP)
+        time.sleep(0.5)  # it would have ended by now
+        self.assertIsNone(p.poll())
+        go.touch()
         self.assertEqual(0, p.wait(timeout=30))
         self.assertFalse((adir / ticks.REBOOTED).exists())
 
     def test_a_cancel_in_the_work_app_is_never_restarted(self):
         # seen by the heartbeat; the shutdown comes on top while the group stops
-        self.st.add_run(name="sd6", brief="FAKE: trap '' TERM; sleep 3\n")
+        ready, go = self.tmp / "ready", self.tmp / "go"
+        self.st.add_run(name="sd6", brief=f"FAKE: trap '' TERM; touch {ready}; {self.released(go)}\n")
         p, a = self.start_run("sd6")
+        self.until(ready.exists)  # the worker lets SIGTERM pass
         self.st.cancel.add("sd6")
-        time.sleep(1.5)
+        said = b""
+        while b"cancel: stopping process group" not in said:
+            self.assertTrue(select.select([p.stderr], [], [], 30)[0], said)
+            chunk = os.read(p.stderr.fileno(), 65536)
+            self.assertTrue(chunk, said)
+            said += chunk
         p.send_signal(signal.SIGTERM)
+        self.until((a / ticks.REBOOTED).exists)  # the runner has it while the group still runs
+        go.touch()
         p.wait(timeout=60)
         self.assertEqual("cancelled", self.st.finish_bodies[-1]["state"])
         # asked for, but the shutdown comes before the next heartbeat
@@ -2172,7 +2220,7 @@ class DeliverTests(Base):
         self.st.add_run(name="q1", assigned_host="studio")
         for status in (500, 502, 200):
             self.st.answers = [("a" * 32 + "/finish", status, b"<h1>error</h1>")] * 50
-            with mock.patch.object(ticks, "spawn") as spawn:
+            with mock.patch.object(ticks, "spawn") as spawn, mock.patch.object(runner, "DELIVER_DEADLINE_S", 0.1):
                 self.assertEqual(1, ticks.deliver(self.client))
             spawn.assert_called_once_with("q1")
         self.assertEqual(["p2"], [b["report"] for b in self.st.finish_bodies])
@@ -2721,7 +2769,7 @@ class HandoffTests(Base):
 
     def test_pick_base_prefers_closest_branch(self):
         bare = self.remote()
-        seed = self.tmp / "seed-demo"
+        seed = self.seed("demo")
         git("switch", "-q", "-c", "develop", cwd=seed)
         for i in range(3):
             (seed / f"d{i}").write_text("d")
@@ -2825,7 +2873,7 @@ class ClerkTests(Base):
         self.assertIn("result refused by the work app", r.stderr)
 
     def test_integration_proof_uses_the_branches_the_remote_has_now(self):
-        bare, work = self.remote(), self.tmp / "seed-demo"
+        bare, work = self.remote(), self.seed("demo")
         git("commit", "-q", "--allow-empty", "-m", "feature", cwd=work)
         sha = git("rev-parse", "HEAD", cwd=work)
         git("push", "-q", "origin", "HEAD:feature", "HEAD:release", "HEAD:moved",
@@ -2854,7 +2902,7 @@ class ClerkTests(Base):
                 check("main")
 
     def test_clerk_finish_checks_the_published_branch_tip(self):
-        bare, work = self.remote(), self.tmp / "seed-demo"
+        bare, work = self.remote(), self.seed("demo")
         git("commit", "-q", "--allow-empty", "-m", "integration", cwd=work)
         sha = git("rev-parse", "HEAD", cwd=work)
         git("push", "-q", "origin", "HEAD:target", "HEAD:other", cwd=work)
@@ -2916,7 +2964,8 @@ class ClerkTests(Base):
         adir = store.attempt_dir("m", "2" * 8 + "-0000-4000-8000-" + "2" * 12)
         self.st.down = True
         r = self.agent_run("intent", "--sha", "a" * 40, "--branch", "main", "--deploy-target",
-                           "none", AGENT_RUN_DIR=str(adir), AGENT_RUN_ATTEMPT=adir.name)
+                           "none", AGENT_RUN_DIR=str(adir), AGENT_RUN_ATTEMPT=adir.name,
+                           AGENT_RUN_START_DEADLINE="0.3")
         self.assertEqual(1, r.returncode)
         self.assertIn("Do not push", r.stderr)
         self.assertEqual("intent", store.read_journal(adir / "journal.jsonl")[0]["type"])

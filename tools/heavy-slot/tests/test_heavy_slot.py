@@ -19,12 +19,15 @@ from unittest import mock
 
 TOOL = Path(__file__).resolve().parents[1]
 BIN = TOOL / "bin" / "heavy-slot"
+FAST = TOOL / "tests" / "fast_heavy_slot.py"  # the same program with short intervals
 sys.path.insert(0, str(TOOL))
 
 import heavy_slot as hs  # noqa: E402
 
 
 class Fixture(unittest.TestCase):
+    program = FAST  # BIN in the tests that depend on the real intervals
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="heavy-slot-test-"))
         self.dir = self.tmp / "slots"
@@ -49,7 +52,7 @@ class Fixture(unittest.TestCase):
             time.sleep(0.05)
 
     def start(self, *args, new_group=False, **env):
-        p = subprocess.Popen([sys.executable, str(BIN), *args], env=dict(self.env, **env),
+        p = subprocess.Popen([sys.executable, str(self.program), *args], env=dict(self.env, **env),
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                              process_group=0 if new_group else None)
         self.procs.append(p)
@@ -111,6 +114,15 @@ class Fixture(unittest.TestCase):
             time.sleep(0.05)
         return False
 
+    def until_released(self, before=""):
+        """A shell command that runs ``before``, says so and ends only when the test lets it. Returns the
+        command, a function that waits until it has come that far and one that lets it end: however slow
+        the host, it neither ends too early nor is it asked too soon. It also ends with the test's folder."""
+        ready, go = self.tmp / "ready", self.tmp / "go"
+        script = (f"{before}: > {shlex.quote(str(ready))}; "
+                  f"while [ -e {shlex.quote(str(self.tmp))} ] && [ ! -e {shlex.quote(str(go))} ]; do sleep 0.05; done")
+        return script, lambda: self.assertTrue(self.wait_for(ready.exists), "the command did not start"), go.touch
+
 
 class CapTest(Fixture):
     def test_one_slot_serializes_two_runs(self):
@@ -125,24 +137,24 @@ class CapTest(Fixture):
 
     def test_two_slots_run_two_at_once(self):
         marker = self.tmp / "running"
-        script = f'echo x >> {shlex.quote(str(marker))}; sleep 1'
+        script, _, let_end = self.until_released(f"echo x >> {shlex.quote(str(marker))}; ")
         a = self.start("--", "sh", "-c", script, HEAVY_SLOTS="2")
         b = self.start("--", "sh", "-c", script, HEAVY_SLOTS="2")
-        self.assertTrue(self.wait_for(lambda: marker.exists() and len(marker.read_text().split()) == 2,
-                                      timeout=0.9))
+        self.assertTrue(self.wait_for(lambda: marker.exists() and len(marker.read_text().split()) == 2))
+        let_end()
         self.finish(a)
         self.finish(b)
 
     def test_waits_while_busy_and_runs_once_free(self):
         fd = self.hold()
         p = self.start("--", "echo", "ran")
-        self.assertTrue(self.wait_for(lambda: (self.dir / "slot-0.lock").exists()))
-        time.sleep(0.5)
+        self.assertTrue(self.wait_for(lambda: self.waiting(p)))
+        time.sleep(0.5)  # and goes on waiting
         self.assertIsNone(p.poll())
         fcntl.flock(fd, fcntl.LOCK_UN)
         rc, out, err = self.finish(p)
         self.assertEqual((rc, out), (0, "ran\n"))
-        self.assertIn("no free slot, waiting (holders: pid 1 since 00:00:00: test holder)", err)
+        self.assertIn("no free slot, waiting (holders: pid 1 since 00:00:00: test holder)", self.seen_stderr)
         self.assertIn("got slot-0.lock", err)
 
     def test_gives_up_after_max_wait(self):
@@ -189,6 +201,7 @@ class CapTest(Fixture):
                         fcntl.flock(fd, fcntl.LOCK_UN)
 
     def test_zero_max_wait_waits_until_a_slot_is_free(self):
+        self.program = BIN  # one wait with the real interval
         fd = self.hold()
         marker = self.tmp / "ran"
         p = self.start("--", "touch", str(marker), HEAVY_SLOT_MAX_WAIT="0")
@@ -202,26 +215,31 @@ class CapTest(Fixture):
     def test_release_after_max_wait_is_too_late(self):
         fd = self.hold()
         p = self.start("--max-wait", "0.3", "--", "echo", "ran")
-        time.sleep(0.8)
+        self.assertTrue(self.wait_for(lambda: p.poll() is not None or self.waiting(p)))
+        if p.poll() is None:  # asleep past its deadline, it finds a free slot when it wakes up
+            p.send_signal(signal.SIGSTOP)
+        time.sleep(0.4)
         fcntl.flock(fd, fcntl.LOCK_UN)
+        if p.poll() is None:
+            p.send_signal(signal.SIGCONT)
         rc, out, _ = self.finish(p)
         self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""))
 
     def test_short_max_wait_still_retries(self):
         fd = self.hold()
-        p = self.start("--max-wait", "1", "--", "echo", "ran")
-        self.assertTrue(self.wait_for(lambda: p.poll() is not None or self.waiting(p), timeout=5))
-        time.sleep(0.15)
+        p = self.start("--max-wait", "4", "--", "echo", "ran", HEAVY_SLOT_TEST_POLL="60")
+        self.assertTrue(self.wait_for(lambda: p.poll() is not None or self.waiting(p)))
         fcntl.flock(fd, fcntl.LOCK_UN)
         rc, out, _ = self.finish(p)
         self.assertEqual((rc, out), (0, "ran\n"))
 
     def test_command_reusing_fd_3_keeps_the_slot(self):
-        first = self.start("--", "sh", "-c", "exec 3>&1; exec 4>&1; exec 5>&1; sleep 1")
-        self.assertTrue(self.wait_for(lambda: hs.is_held(self.dir / "slot-0.lock")))
-        time.sleep(0.3)  # the shell has replaced its low descriptors by now
+        script, started, let_end = self.until_released("exec 3>&1; exec 4>&1; exec 5>&1; ")
+        first = self.start("--", "sh", "-c", script)
+        started()  # the shell has replaced its low descriptors
         rc, _, _ = self.finish(self.start("--max-wait", "0.3", "--", "true"))
         self.assertEqual(rc, hs.EX_TEMPFAIL)
+        let_end()
         self.assertEqual(self.finish(first)[0], 0)
 
     def test_nested_call_does_not_wait_for_itself(self):
@@ -331,11 +349,14 @@ raise SystemExit(subprocess.call(command, pass_fds=pass_fds))
         self.assertEqual((rc, out), (0, "after\n"))
 
     def test_background_child_keeps_the_slot_until_it_ends(self):
-        # the shell exits at once; the sleep it started inherited the slot and holds it ~1.5 s
-        first = self.start("--", "sh", "-c", "sleep 1.5 >/dev/null 2>&1 & exit 0")
+        # the shell exits at once; the child it started inherited the slot and holds it
+        script, started, let_end = self.until_released()
+        first = self.start("--", "sh", "-c", f"({script}) >/dev/null 2>&1 & exit 0")
         self.assertEqual(self.finish(first)[0], 0)
+        started()
         rc, _, _ = self.finish(self.start("--max-wait", "0.3", "--", "true"))
         self.assertEqual(rc, hs.EX_TEMPFAIL)
+        let_end()
         rc, out, _ = self.finish(self.start("--max-wait", "10", "--", "echo", "later"))
         self.assertEqual((rc, out), (0, "later\n"))
 
@@ -496,7 +517,8 @@ class TurnTest(Fixture):
         release = self.hold_releasable("slot-1.lock")
         first = self.start("--slots", "2", "--max-load", "0.000001", "--max-wait", "60", "--", "true")
         self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == 1))
-        rc, out, err = self.finish(self.start("--slots", "2", "--max-wait", "60", "--", "echo", "ran"))
+        rc, out, err = self.finish(self.start("--slots", "2", "--max-wait", "60", "--", "echo", "ran",
+                                              HEAVY_SLOT_TEST_GRACE="0.5"))
         self.assertEqual((rc, out), (0, "ran\n"), err)
         self.assertIsNone(first.poll())
         release()
@@ -506,7 +528,7 @@ class TurnTest(Fixture):
         release = self.hold_releasable()
         first = self.start("--max-wait", "60", "--", "true")
         self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == 1))
-        second = self.start("--max-wait", "60", "--", "echo", "ran")
+        second = self.start("--max-wait", "60", "--", "echo", "ran", HEAVY_SLOT_TEST_GRACE="0.5")
         self.assertTrue(self.wait_for(lambda: len(hs.waiters(self.dir, False)) == 2))
         os.kill(first.pid, signal.SIGSTOP)
         release()
@@ -730,13 +752,14 @@ class RunTest(Fixture):
         self.assertEqual(p.returncode, 6, p.stderr)
 
     def test_low_limit_keeps_the_lock_off_low_descriptors(self):
-        script = 'ulimit -n 64; "$1" "$2" -- sh -c "exec 3>&1; exec 4>&1; exec 5>&1; sleep 1" >/dev/null'
-        first = subprocess.Popen(["sh", "-c", script, "sh", sys.executable, str(BIN)], env=self.env,
+        command, started, let_end = self.until_released("exec 3>&1; exec 4>&1; exec 5>&1; ")
+        script = 'ulimit -n 64; "$1" "$2" -- sh -c "$3" >/dev/null'
+        first = subprocess.Popen(["sh", "-c", script, "sh", sys.executable, str(BIN), command], env=self.env,
                                  stdin=subprocess.DEVNULL)
-        self.assertTrue(self.wait_for(lambda: hs.is_held(self.dir / "slot-0.lock")))
-        time.sleep(0.3)
+        started()
         rc, _, _ = self.finish(self.start("--max-wait", "0.3", "--", "true"))
         self.assertEqual(rc, hs.EX_TEMPFAIL)
+        let_end()
         self.assertEqual(first.wait(timeout=30), 0)
 
     def test_closed_stdout_keeps_output_out_of_the_lock_file(self):
@@ -821,10 +844,10 @@ class RunTest(Fixture):
 
     def test_sigterm_reaches_the_command(self):
         flag = self.tmp / "term"
-        p = self.start("--", "sh", "-c", "trap 'echo got > \"$1\"; exit 9' TERM; while :; do sleep 0.1; done",
-                       "sh", str(flag))
-        self.assertTrue(self.wait_for(lambda: hs.holder(self.dir / "slot-0.lock").endswith(": sh")))
-        time.sleep(0.3)
+        script, started, _ = self.until_released("trap 'echo got > \"$1\"; exit 9' TERM; ")
+        p = self.start("--", "sh", "-c", script, "sh", str(flag))
+        started()  # the trap is set
+        self.assertTrue(hs.holder(self.dir / "slot-0.lock").endswith(": sh"))
         p.send_signal(signal.SIGTERM)
         rc, _, _ = self.finish(p)
         self.assertEqual(rc, 9)
@@ -990,8 +1013,12 @@ class CpuMeterTest(unittest.TestCase):
         meter = hs.CpuMeter()
         meter.window = 0.3
         self.assertIsNone(meter.busy())
-        time.sleep(0.3)
-        self.assertTrue(0 <= meter.busy() <= hs.cores())
+        readings = []
+        end = time.monotonic() + 10
+        while not readings and time.monotonic() < end:  # None until the window is full
+            time.sleep(0.1)
+            readings = [load for load in [meter.busy()] if load is not None]
+        self.assertTrue(readings and 0 <= readings[0] <= hs.cores(), readings)
 
     def test_the_gate_while_measuring_and_without_a_reading(self):
         with mock.patch.object(hs.METER, "busy", return_value=None):
@@ -1087,6 +1114,7 @@ class CapacityTest(Fixture):
             self.assertIsNone(hs.take(paths, self.dir, False, 0, mine))  # no gate, no pause
 
     def test_an_idle_pool_admits_without_measuring(self):
+        self.program = BIN  # the real window is what it must not wait for
         started = time.monotonic()
         rc, out, err = self.finish(self.start("--max-load", "100000", "--", "echo", "ran"))
         self.assertEqual((rc, out, err), (0, "ran\n", ""))
@@ -1327,6 +1355,9 @@ class CapacityTest(Fixture):
         entry.parent.mkdir(parents=True)
         entry.write_text("pid x since 00:00:00: live\n")
         failed = subprocess.CompletedProcess([], 1, stdout="", stderr="ps: denied\n")
+        window = mock.patch.object(hs, "STATUS_WINDOW", 0.05)  # the load is not the point here
+        window.start()
+        self.addCleanup(window.stop)
         with mock.patch.object(hs.subprocess, "run", return_value=failed):
             self.assertEqual(hs.queue(self.dir), (["pid x since 00:00:00: live"], None))
         with mock.patch.object(hs.subprocess, "run", side_effect=OSError(1, "Operation not permitted")):
@@ -1403,8 +1434,8 @@ class FollowConfigTest(Fixture):
         self.env.pop("HEAVY_SLOT_MAX_LOAD", None)
         self.env.pop("HEAVY_SLOTS", None)
 
-    def said(self, p, text):
-        """True once ``p`` has written ``text`` to stderr. Reads the pipe's descriptor directly (no
+    def said(self, p, text, times=1):
+        """True once ``p`` has written ``text`` to stderr (``times`` times). Reads the pipe's descriptor directly (no
         buffer that could hide bytes already read), so do not mix with ``waiting`` for one process."""
         import select
         heard = self.__dict__.setdefault("heard", {})
@@ -1414,7 +1445,7 @@ class FollowConfigTest(Fixture):
             if not chunk:
                 break
             heard[p.pid] = heard.get(p.pid, b"") + chunk
-        return text.encode() in heard.get(p.pid, b"")
+        return heard.get(p.pid, b"").count(text.encode()) >= times
 
     def snap(self):
         rc, out, err = self.finish(self.start("--status", "--json"))
@@ -1460,17 +1491,18 @@ class FollowConfigTest(Fixture):
         self.config("slots = 1\nmax_load = 0\n")
         self.hold()
         waiter = self.start("--max-wait", "30", "--", "echo", "ran")
-        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
-        for broken in ("slots = many\n", "slot = 2\n", "slots = 2\nmax_load = -1\n", "\xff\n"):
+        self.assertTrue(self.wait_for(lambda: self.said(waiter, "waiting")))
+        for count, broken in enumerate(("slots = many\n", "slot = 2\n", "slots = 2\nmax_load = -1\n", "\xff\n"), 1):
             path = self.tmp / "config"
             draft = self.tmp / "config.draft"
             draft.write_bytes(broken.encode("latin-1"))
             os.replace(draft, path)
-            time.sleep(2.5)  # one retry of the waiter reads each version
+            self.assertTrue(self.wait_for(lambda: self.said(waiter, "cannot be used", count)))
             self.assertIsNone(waiter.poll())
         self.config("slots = 2\nmax_load = 0\n")
         rc, out, err = self.finish(waiter)
         self.assertEqual((rc, out), (0, "ran\n"), err)
+        err = self.heard[waiter.pid].decode() + err
         self.assertEqual(err.count("cannot be used"), 4, err)
         self.assertIn("still slots 1, max_load 0", err)
 
@@ -1489,15 +1521,14 @@ class FollowConfigTest(Fixture):
         self.config("slots = 1\nmax_load = 0\n")
         self.hold()
         waiter = self.start("--max-wait", "4", "--", "echo", "ran")
-        self.assertTrue(self.wait_for(lambda: self.waiting(waiter)))
+        self.assertTrue(self.wait_for(lambda: self.said(waiter, "waiting")))
         fifo = self.tmp / "config.fifo"
         os.mkfifo(fifo)
         os.replace(fifo, self.tmp / "config")
-        start = time.monotonic()
+        self.assertTrue(self.wait_for(lambda: self.said(waiter, "not a regular file")))
+        # It went on past the fifo: it still gives up when its own time is over.
         rc, out, err = self.finish(waiter, timeout=15)
         self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
-        self.assertLess(time.monotonic() - start, 8)
-        self.assertIn("not a regular file", err)
         # A new caller is not held up by it either: a warning and the defaults.
         rc, out, err = self.finish(self.start("--status", "--json"), timeout=15)
         self.assertEqual((rc, json.loads(out)["slots"]), (0, hs.DEFAULT_SLOTS), err)
@@ -1601,7 +1632,9 @@ class FollowConfigTest(Fixture):
 
 
 # A command that closes what it inherited, as ssh does at its start.
-CLOSER = ("import os, sys, time\n"
+# It takes SIGINT as usual also when the suite was started with `&`, which hands down "ignore".
+CLOSER = ("import os, signal, sys, time\n"
+          "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
           "os.closerange(3, 1024)\n"
           "open(sys.argv[1], 'w').close()\n")
 
@@ -1639,9 +1672,12 @@ class ClosedDescriptorsTest(Fixture):
             self.assertTrue(self.wait_for(lambda: not self.held()))
 
     def test_a_stopped_command_keeps_the_slot_and_goes_on(self):
-        p = self.start_closer(then="time.sleep(1); sys.exit(7)", new_group=True)
+        go = self.tmp / "go"
+        p = self.start_closer(then=f"\nwhile not os.path.exists({str(go)!r}): time.sleep(0.02)\nsys.exit(7)",
+                              new_group=True)
         os.killpg(p.pid, signal.SIGSTOP)
-        time.sleep(1.5)
+        go.touch()  # running, it would end now
+        time.sleep(0.5)
         self.assertIsNone(p.poll())
         self.assertTrue(self.held())
         os.killpg(p.pid, signal.SIGCONT)

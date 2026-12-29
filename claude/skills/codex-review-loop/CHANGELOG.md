@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the repository most tests start from is built once and copied. No change to the harness.
+
 - Verdicts take ranges and lists: `accepted:1-8`, `accepted:1,3,5-7,rejected:2`. An id without a
   verdict takes the one before it. Both used to be refused before the start. The parser is shared with
   `pi-review-loop` and `agent-run review --verdicts`.

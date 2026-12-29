@@ -110,7 +110,7 @@ class Commands(unittest.TestCase):
         self.folders = {"happy1": str(self.task)}
         self.answers = {"usage": {"usage": [window()]}, "flag": {"flags": [flag()]},
                         "coord": {"coordinations": [lead("projekte", "happy", "happy1"), lead("stamm", "claude", "c1"),
-                                                    lead("fern", "claude", "c2", "atlas")]}}
+                                                    lead("fern", "claude", "c2", "elsewhere.invalid")]}}
         for patch in (mock.patch.dict(os.environ, {"LAGE_STATE": str(self.dir / "state")}),
                       mock.patch.object(lage, "work", self.work),
                       mock.patch.object(lage, "happy_folders", lambda: self.get_folders())):

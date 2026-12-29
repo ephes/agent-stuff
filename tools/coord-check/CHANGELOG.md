@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the one with a session that has ended no longer waits a full tick. No change to the script.
+
 - The full check is due after 50 instead of 110 minutes: the session's prompt cache lasts an hour, and every
   longer pause wrote the whole conversation to it again. `--max-s 3000` for campaigns is no longer needed.
 

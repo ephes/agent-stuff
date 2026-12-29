@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from claude_review_loop import workspace
+from tests.repos import committed_repo
 
 
 def git(repo, *args):
@@ -19,16 +20,8 @@ class TestReviewCopy(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         base = os.path.realpath(self.tmp.name)
         self.repo = os.path.join(base, "src")
-        os.mkdir(self.repo)
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "user.email", "t@t")
-        git(self.repo, "config", "user.name", "t")
-        self.write("keep.py", "KEEP = 1\n")
-        self.write("gone.py", "GONE = 1\n")
-        self.write("staged.py", "STAGED = 1\n")
-        self.write(".gitignore", "ignored.txt\n")
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "init")
+        committed_repo(self.repo, {"keep.py": "KEEP = 1\n", "gone.py": "GONE = 1\n",
+                                   "staged.py": "STAGED = 1\n", ".gitignore": "ignored.txt\n"}, "init")
         self.first = git(self.repo, "rev-parse", "HEAD").strip()
         self.write("keep.py", "KEEP = 2\n")
         os.remove(os.path.join(self.repo, "gone.py"))

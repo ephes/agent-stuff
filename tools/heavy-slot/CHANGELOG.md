@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the program under test polls every 0.1 s and measures for 0.5 s (`tests/fast_heavy_slot.py`), and the tests wait
+  for files and messages instead of fixed sleeps. Some still start the real program. The program itself is unchanged.
 - The load gate looks at the CPUs that are really busy (average of five seconds) and no longer at the 1-minute load
   average, which on macOS also counts background work queued for the efficiency cores: on 2026-12-28 callers on the
   Studio waited nine hours for it, often with idle fast CPUs. `max_load` is now a number of busy CPUs, default the CPU

@@ -1,7 +1,6 @@
 import io
 import json
 import os
-import stat
 import sys
 import tempfile
 import threading
@@ -13,7 +12,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-import claude_usage_read as cur
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "testkit"))
+
+import claude_usage_read as cur  # noqa: E402
+from stubs import write_stub  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
 NOW = datetime(2026, 11, 6, 15, 0, tzinfo=timezone.utc)
@@ -386,9 +388,7 @@ class CliTest(unittest.TestCase):
 
     def fake(self, name, body):
         path = self.dir / name
-        path.write_text(f"#!{sys.executable}\n" + body)
-        path.chmod(path.stat().st_mode | stat.S_IEXEC)
-        return str(path)
+        return str(write_stub(path, f"#!{sys.executable}\n" + body))
 
     def fake_claude(self, fixture_name, exit_code=0, debug=""):
         return self.fake("claude", (

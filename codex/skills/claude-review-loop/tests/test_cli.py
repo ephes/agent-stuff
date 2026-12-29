@@ -11,6 +11,8 @@ import unittest
 import json
 from unittest import mock
 
+from tests.repos import committed_repo
+
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FAKE = os.path.join(SKILL_ROOT, "tests", "fake_claude.py")
 LEGACY_BIN = os.path.realpath(os.path.join(
@@ -90,16 +92,7 @@ class TestCli(unittest.TestCase):
                                     return_value=(self.tmp_base, None))
         patcher.start()
         self.addCleanup(patcher.stop)
-        for args in (["init", "-q"], ["config", "user.email", "t@t"],
-                     ["config", "user.name", "t"]):
-            subprocess.run(["git", *args], cwd=self.repo, check=True,
-                           capture_output=True)
-        with open(os.path.join(self.repo, "a.py"), "w") as fh:
-            fh.write("print(1)\n")
-        subprocess.run(["git", "add", "a.py"], cwd=self.repo, check=True,
-                       capture_output=True)
-        subprocess.run(["git", "commit", "-qm", "i"], cwd=self.repo, check=True,
-                       capture_output=True)
+        committed_repo(self.repo, {"a.py": "print(1)\n"})
         with open(os.path.join(self.repo, "a.py"), "w") as fh:
             fh.write("print(2)\n")
 
@@ -1342,16 +1335,7 @@ class TestBaselineCli(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = os.path.join(self.tmp.name, "repo")
-        os.makedirs(self.repo)
-        for args in (["init", "-q"], ["config", "user.email", "t@t"],
-                     ["config", "user.name", "t"]):
-            subprocess.run(["git", *args], cwd=self.repo, check=True,
-                           capture_output=True)
-        self._write("a.py", "print(1)\n")
-        subprocess.run(["git", "add", "a.py"], cwd=self.repo, check=True,
-                       capture_output=True)
-        subprocess.run(["git", "commit", "-qm", "i"], cwd=self.repo, check=True,
-                       capture_output=True)
+        committed_repo(self.repo, {"a.py": "print(1)\n"})
         self._write("a.py", "print('slice')\n")
         self._write("slice_only.py", "SLICE = 1\n")
 
@@ -1455,14 +1439,7 @@ class TestRepositoryCopyCli(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = os.path.realpath(self.tmp.name)
         self.repo = os.path.join(self.base, "repo")
-        os.makedirs(self.repo)
-        for args in (["init", "-q"], ["config", "user.email", "t@t"],
-                     ["config", "user.name", "t"]):
-            self._git(*args)
-        self._write("a.py", "print(1)\n")
-        self._write("gone.py", "GONE = 1\n")
-        self._git("add", ".")
-        self._git("commit", "-qm", "i")
+        committed_repo(self.repo, {"a.py": "print(1)\n", "gone.py": "GONE = 1\n"})
         self._write("a.py", "print(2)\n")
         os.remove(os.path.join(self.repo, "gone.py"))
         self._write("new.py", "NEW = 1\n")

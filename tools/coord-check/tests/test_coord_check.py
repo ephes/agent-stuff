@@ -18,13 +18,15 @@ from unittest import mock
 TOOL = Path(__file__).resolve().parents[1]
 BIN = TOOL / "bin" / "coord-check"
 sys.path.insert(0, str(TOOL))
+sys.path.insert(0, str(TOOL.parent / "testkit"))
 
 import coord_check as cc  # noqa: E402
+from stubs import write_stub  # noqa: E402
 
 # Answers come from answers.json: the first key that starts the command line wins. A list is played one
 # answer per call, the last one stays. {"exit", "err"} fails, {"hang"} leaves a child that keeps the pipes.
 FAKE = """#!{python}
-import json, os, subprocess, sys, time
+import json, os, sys
 from pathlib import Path
 home = Path({home!r})
 line = " ".join(sys.argv[1:])
@@ -41,6 +43,7 @@ if isinstance(answer, list):
     count.write_text(str(n + 1))
     answer = answer[min(n, len(answer) - 1)]
 if "hang" in answer:
+    import subprocess, time  # only here: this fake starts hundreds of times
     child = subprocess.Popen(["sleep", "60"])
     (home / "child").write_text(str(child.pid))
     time.sleep(60)
@@ -75,15 +78,11 @@ class Fixture(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        fake = bin_dir / "work"
-        fake.write_text(FAKE.format(python=sys.executable, home=str(self.tmp)))
-        fake.chmod(0o755)
+        write_stub(bin_dir / "work", FAKE.format(python=sys.executable, home=str(self.tmp)))
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "COORD_CHECK_STATE": str(self.tmp / "state"),
                     "AGENT_STUFF_SITE_ENV": str(self.tmp / "no-site.env"),
                     "COORD_CHECK_LAGE": str(bin_dir / "lage")}
-        lage = bin_dir / "lage"
-        lage.write_text("#!/bin/sh\necho 'Lage: heute ist So 27.12.2026, 19:00 MEZ.'\n")
-        lage.chmod(0o755)
+        write_stub(bin_dir / "lage", "#!/bin/sh\necho 'Lage: heute ist So 27.12.2026, 19:00 MEZ.'\n")
         for name in ("COORD_CHECK_LOGIN_HOST", "COORD_CHECK_LOGIN_FILES", "WORK_COORDINATION"):
             self.env.pop(name, None)
         patch = mock.patch.dict(os.environ, self.env, clear=True)
@@ -336,7 +335,9 @@ class ProcessTests(Fixture):
         session = subprocess.Popen(["sleep", "60"])
         self.addCleanup(session.wait)
         self.addCleanup(session.kill)
-        loop = self.spawn([sys.executable, str(BIN), *self.args(**{
+        quick = ("import sys; sys.path.insert(0, sys.argv.pop(1)); import coord_check as cc\n"
+                 "cc.TICK_S = 0.2; sys.exit(cc.main(sys.argv[1:]))")  # how often it looks at its session
+        loop = self.spawn([sys.executable, "-c", quick, str(TOOL), *self.args(**{
             "session-pid": session.pid, "max-s": 60, "interval-s": 60})])
         self.until(lambda: self.calls("items"))
         session.kill()

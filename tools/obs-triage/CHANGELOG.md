@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: stub programs start without the check of new files by macOS (`tools/testkit/stubs.py`). No change to the tool.
+
 - The LaunchAgent copies under `chezmoi/` are gone. The dotfiles repository holds the current ones; installing the copies
   would have brought the routine Telegram digests back.
 

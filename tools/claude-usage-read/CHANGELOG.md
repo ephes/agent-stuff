@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: stub programs start without the check of new files by macOS (`tools/testkit/stubs.py`). No change to the tool.
+
 - A reset time without a year that has just passed over New Year ("Dec 31 at 11pm", read on
   1 January) is now placed in the old year. It came out a year too late.
 

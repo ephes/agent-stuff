@@ -7,7 +7,6 @@ import io
 import json
 import os
 import shlex
-import stat
 import sys
 import tempfile
 import time
@@ -17,17 +16,17 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "testkit"))
 
 os.environ["COORD_SOURCE_FILE"] = os.devnull  # the host's real cutover switch never leaks into tests
 import obs_triage as ot
+from stubs import write_stub
 
 TODAY = datetime.now().strftime("%Y-%m-%d")
 
 
 def script(path: Path, body: str) -> str:
-    path.write_text("#!/bin/bash\n" + body)
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    return str(path)
+    return str(write_stub(path, "#!/bin/bash\n" + body))
 
 
 KNOWN = [{"slug": "old-thing", "observation": "same"}]

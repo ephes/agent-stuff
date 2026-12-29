@@ -5,6 +5,7 @@
 local bare repository for it, so ls-remote, clone and push work offline.
 """
 
+import atexit
 import os
 import shutil
 import subprocess
@@ -23,6 +24,28 @@ def sh(*args, cwd=None, input=None):
     if proc.returncode != 0:
         raise AssertionError(f"{args} failed: {proc.stderr}")
     return proc.stdout
+
+
+_template = None
+
+
+def network_template():
+    """The bare repository every test starts from, built once per process. The tests get a copy: building
+    it anew each time took five git calls, more than most tests themselves."""
+    global _template
+    if _template is None:
+        home = tempfile.mkdtemp(prefix="wsgc-template-")
+        atexit.register(shutil.rmtree, home, True)
+        bare, seed = os.path.join(home, "net.git"), os.path.join(home, "seed")
+        sh("git", "init", "-q", "--bare", bare)
+        sh("git", "clone", "-q", bare, seed)
+        GitFixture.write(seed, "README.md", "hello\n")
+        GitFixture.write(seed, ".gitignore", ".venv/\ndb.sqlite3\n.cache/\n")
+        sh("git", "add", "-A", cwd=seed)
+        sh("git", "commit", "-qm", "init", cwd=seed)
+        sh("git", "push", "-q", "origin", "main", cwd=seed)
+        _template = bare
+    return _template
 
 
 def ok_signals(**kw):
@@ -72,16 +95,7 @@ class GitFixture(unittest.TestCase):
 
     def network_repo(self, name="proj"):
         """Bare 'network' repo with one commit on main; returns its URL."""
-        bare = os.path.join(self.net, f"{name}.git")
-        sh("git", "init", "-q", "--bare", bare)
-        seed = os.path.join(self.tmp, f"seed-{name}")
-        sh("git", "clone", "-q", f"{NET}{name}.git", seed)
-        self.write(seed, "README.md", "hello\n")
-        self.write(seed, ".gitignore", ".venv/\ndb.sqlite3\n.cache/\n")
-        sh("git", "add", "-A", cwd=seed)
-        sh("git", "commit", "-qm", "init", cwd=seed)
-        sh("git", "push", "-q", "origin", "main", cwd=seed)
-        shutil.rmtree(seed)
+        shutil.copytree(network_template(), os.path.join(self.net, f"{name}.git"), copy_function=shutil.copyfile)
         return f"{NET}{name}.git"
 
     def main_checkout(self, url, name="proj"):

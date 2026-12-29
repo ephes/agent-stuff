@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the fake server ends without the half second `http.server` takes by default, the runner's pauses are capped
+  (`tests/quick_agent_run.py`), and repositories are copied from one prepared copy. The program itself is unchanged.
 - Review relay: a worker that replaces its branch `fix` by `fix/part2` can go on asking for reviews. The fetch into
   the snapshot failed on the old name, and every further request of the attempt was refused.
 - A start asked for with `--run-as vibe` that is put off (limit, busy host, `claude` down) starts as `vibe` later. The

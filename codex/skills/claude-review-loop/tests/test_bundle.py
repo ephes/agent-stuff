@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 from claude_review_loop import bundle
+from tests.repos import committed_repo
 
 
 def git(repo, *args):
@@ -18,13 +19,7 @@ class TestBundle(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = self.tmp.name
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "user.email", "t@t")
-        git(self.repo, "config", "user.name", "t")
-        with open(os.path.join(self.repo, "a.py"), "w") as fh:
-            fh.write("print('one')\n")
-        git(self.repo, "add", "a.py")
-        git(self.repo, "commit", "-qm", "init")
+        committed_repo(self.repo, {"a.py": "print('one')\n"}, "init")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -516,14 +511,8 @@ class TestBaselineDelta(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = os.path.join(self.tmp.name, "repo")
         self.out_dir = os.path.join(self.tmp.name, "run")
-        os.makedirs(self.repo)
         os.makedirs(self.out_dir)
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "user.email", "t@t")
-        git(self.repo, "config", "user.name", "t")
-        self._write("a.py", "print('one')\n")
-        git(self.repo, "add", "a.py")
-        git(self.repo, "commit", "-qm", "init")
+        committed_repo(self.repo, {"a.py": "print('one')\n"}, "init")
 
     def tearDown(self):
         self.tmp.cleanup()

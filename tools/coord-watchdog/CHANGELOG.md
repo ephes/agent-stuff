@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: the ones about a child that holds the output open no longer wait out its 30 seconds. No change to the script.
+
 - `load-high` counts busy CPUs as `heavy-slot` does (`load1` of its status) instead of the 5-minute load average, which
   also counts waiting threads and raised false alarms (110 on studio with 13 of 16 CPUs busy). `LOAD_THRESHOLD` is now
   a number of CPUs, by default 95 % of them. Without a readable status an open finding stays open and none is opened.

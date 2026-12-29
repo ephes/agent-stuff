@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tests: stub programs start without the check of new files by macOS (`tools/testkit/stubs.py`). No change to the tool.
+
 - Reject band timestamps more than five minutes ahead of the probe and repair
   future maxima from older probes without resetting the stall timer. The first
   valid timestamp after a rejected one only sets a new baseline.

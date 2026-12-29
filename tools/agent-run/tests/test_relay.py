@@ -8,7 +8,7 @@ import sys
 import unittest
 from unittest import mock
 
-from tests.test_agent_run import BIN, TOOL, Base, git
+from tests.test_agent_run import BIN, QUICK, TOOL, Base, git
 
 from agent_run import launch, relay, store, ticks  # noqa: E402
 
@@ -38,7 +38,7 @@ class RelayRunTests(RelayBase):
                             "effort": "medium"}
 
     def review_line(self, tag, args):
-        review = f"{shlex.quote(sys.executable)} {shlex.quote(str(BIN))} review {args}"
+        review = f"{shlex.quote(sys.executable)} {shlex.quote(str(QUICK))} review {args}"
         return (f'FAKE: cd "$PWD/demo" && {review} > "$AGENT_RUN_DIR/logs/{tag}.out" 2>&1;'
                 f' echo $? > "$AGENT_RUN_DIR/logs/{tag}.rc"\n')
 
