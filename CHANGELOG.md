@@ -5,6 +5,8 @@ harnesses with their own changelog record their changes there.
 
 ## Unreleased
 
+- Reviews and other model calls (`claude -p`) run without a `heavy-slot` slot: on 2026-12-28 they held 4.3 of the
+  Studio's 14.9 slot hours. `heavy-slot` itself waits for idle CPUs instead of a low load average.
 - `work-session` and `work-ledger` start a search with `work find`, which looks through everything at once, private
   things included. Valid owner decisions stand first in a subject's summary ("Gilt seit ... Ersetzt ..."), on trial
   with ten subjects (owner 2026-12-28, ops-meta `reviews/second-brain-konzept-20261228.md`).

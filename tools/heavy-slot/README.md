@@ -5,7 +5,7 @@ of parallel agent workers. Python 3 stdlib only.
 
 ```sh
 H=~/projects/agent-stuff/tools/heavy-slot/bin/heavy-slot   # on PATH as `heavy-slot` in agent-run workers
-$H -- just test                      # waits for a free slot and a load below the threshold, then runs
+$H -- just test                      # waits for a free slot and idle CPUs, then runs
 $H --label "daybook gates" -- sh -c 'just lint && just typecheck && just test'
 $H --slots 2 --max-wait 600 -- uv run pytest -n 4
 $H -- uv run pytest tests/app        # a repo whose own config says `-n auto` gets four workers ("Slot width")
@@ -20,7 +20,8 @@ $H --stats 3 --json                  # the last 3 days as one JSON object
 What goes through heavy-slot (coordination rules, `coordination/rules/common.md` "Load cap"): every test
 run that may take longer than about a minute (full suites, gate chains and gate scripts, any
 `pytest -n`, focused selections expected over a minute) and every cold dependency build; load tests
-and benchmarks with `--exclusive`. Short focused tests run directly.
+and benchmarks with `--exclusive`. Short focused tests run directly, and so do model calls
+(`claude -p`, `codex exec`, reviews): they wait for the model and need hardly any CPU.
 
 Why: the Studio's load peaked at 897 (2026-11-08) and 714 (2026-11-17) with
 up to 71 GB of swap (2026-11-07/08) when nine Codex jobs plus merge clerks ran
@@ -34,19 +35,28 @@ step at once.
 On 2026-12-08 the Studio sat at load 105: three slots were not enough of a brake once load tests
 and long focused pytest runs ran beside the slotted suites. Since then:
 
-- **Load gate.** A slot is taken only while the 1-minute load average is below `max_load`
-  (default: the CPU count). Exception: when no slot of the pool is held, the next caller is admitted
+- **Load gate.** A slot is taken only while the load is below `max_load`. Load means the number of
+  CPUs that were busy on average over the last five seconds (`host_statistics` on macOS,
+  `/proc/stat` on Linux; `CpuMeter`), so the default, the CPU count less four, leaves room for one
+  slot. Until 2026-12-29 it was the 1-minute load average with the CPU count as the threshold. That
+  number also counts waiting threads, on macOS above all background work queued for the efficiency
+  cores: on 2026-12-28 callers on the Studio waited nine hours for it, and it stood at 100 with half
+  of the CPUs idle (ops-meta `reviews/flaschenhaelse-macs-20261228.md`). A caller that finds the pool
+  idle starts at once; one that comes while a slot is held measures first, about six seconds. After
+  each admission the others wait until the new command shows in the load (five seconds), so idle
+  CPUs are given away once. Memory is not part of it: a host that swaps can look idle, and then the
+  number of slots is the limit. With `--max-wait` under ten seconds the window is half of it. Exception: when no slot of the pool is held, the next caller is admitted
   whatever the load, because that load does not come from heavy steps and holding back would only
-  starve the queue. Waiting callers say why (`load 18.20 >= max_load 16, waiting` or `no free slot,
-  waiting`). While the gate is closed every caller competes for the same slot (the first usable
+  starve the queue. Waiting callers say why (`load 13.20 >= max_load 12, waiting`, `a slot was just
+  taken, waiting` or `no free slot, waiting`). While the gate is closed every caller competes for the same slot (the first usable
   one), so two callers that both saw an idle pool cannot both start.
 - **Per-host config.** `~/.config/heavy-slot/config` (`HEAVY_SLOT_CONFIG` overrides the path; chezmoi
-  renders it per host: studio `slots = 5`, `max_load = 16`; atlas `slots = 6`, `max_load = 18`,
-  both since 2026-12-09):
+  renders it per host: studio `slots = 5`, `max_load = 12`; atlas `slots = 6`, `max_load = 14`;
+  the thresholds since 2026-12-29):
 
   ```text
   slots = 5
-  max_load = 16
+  max_load = 12
   ```
 
   Precedence: option, environment, config file, default. An empty environment variable counts as
@@ -141,7 +151,7 @@ and long focused pytest runs ran beside the slotted suites. Since then:
   `host`, `cores`, `load1`, `max_load`, `gate`, `slots`, `held`, `held_above`, `waiting` (stopped
   waiters left out), `waiting_exclusive` (the `--exclusive` ones among them, told by the end of their
   label; the work app counts them as one at most), `stopped`, `exclusive`, `slot_states`, `waiters` and `stopped_waiters`;
-  coord-watchdog sends `load1 cores slots held held_above waiting waiting_exclusive stopped max_load` with its work-app
+  `load1` is the load as above, not the load average (the name is older). coord-watchdog sends `load1 cores slots held held_above waiting waiting_exclusive stopped max_load` with its work-app
   heartbeat and reports a waiter stopped for an hour (`waiter-stopped`)
   (`held_above` only when the status has it), and the work app places runs
   with host `any` on the less loaded host (work-ledger `docs/runs-api.md`, "Host placement").
@@ -397,7 +407,7 @@ a slot was free.
 | `--slots N` | `HEAVY_SLOTS` | 3 |
 | `--dir PATH` | `HEAVY_SLOT_DIR` | `~/.cache/heavy-slot` |
 | `--max-wait SEC` | `HEAVY_SLOT_MAX_WAIT` | 7200 |
-| `--max-load LOAD` | `HEAVY_SLOT_MAX_LOAD` | CPU count (0 disables the gate) |
+| `--max-load LOAD` | `HEAVY_SLOT_MAX_LOAD` | CPU count less 4 (0 disables the gate) |
 | `--exclusive` | | off |
 | `--label TEXT` | | executable basename |
 | `--stats [DAYS]` | | off (7 days when given without a number) |

@@ -443,6 +443,8 @@ class TurnTest(Fixture):
         self.assertEqual(self.blocked(slots=1), "slots")
         self.assertIsNone(self.blocked(slots=2))
         self.assertEqual(self.blocked(slots=2, max_load=0.000001), "slots")  # closed gate: one slot
+        with mock.patch.object(hs.METER, "busy", return_value=1.0):  # open gate: one per measurement
+            self.assertEqual(self.blocked(slots=2, max_load=8), "slots")
         self.hold("slot-1.lock")
         self.assertEqual(self.blocked(slots=2), "slots")
         self.assertIsNone(self.blocked(slots=2, max_load=0.000001))  # the gate's wait: ``take`` says so
@@ -962,6 +964,43 @@ class RunTest(Fixture):
         self.assertEqual(hs.holder(self.dir / "slot-0.lock"), "")
 
 
+class CpuMeterTest(unittest.TestCase):
+    def readings(self, meter, *steps):
+        """What ``busy`` answers at each (second, ticks) on a machine with ten CPUs."""
+        answers = []
+        with mock.patch.object(hs, "cores", return_value=10):
+            for now, ticks in steps:
+                with mock.patch.object(hs.time, "monotonic", return_value=now), \
+                        mock.patch.object(hs, "cpu_ticks", return_value=ticks):
+                    answers.append(meter.busy())
+        return answers
+
+    def test_the_busy_share_of_the_last_window(self):
+        meter = hs.CpuMeter()
+        meter.window = 5
+        self.assertEqual(self.readings(meter, (0, [0, 0, 0]), (3, [300, 0, 0]), (6, [300, 200, 100]),
+                                       (9, [300, 500, 100])), [None, None, 5.0, 10.0])
+
+    def test_a_counter_that_wraps(self):
+        meter = hs.CpuMeter()
+        meter.window = 5
+        self.assertEqual(self.readings(meter, (0, [2**32 - 10, 0]), (5, [20, 10])), [None, 2.5])
+
+    def test_this_machine(self):
+        meter = hs.CpuMeter()
+        meter.window = 0.3
+        self.assertIsNone(meter.busy())
+        time.sleep(0.3)
+        self.assertTrue(0 <= meter.busy() <= hs.cores())
+
+    def test_the_gate_while_measuring_and_without_a_reading(self):
+        with mock.patch.object(hs.METER, "busy", return_value=None):
+            self.assertEqual(hs.gate_state(8), ("closed", None))
+        with mock.patch.object(hs.METER, "busy", side_effect=OSError):
+            self.assertEqual(hs.gate_state(8), ("open", None))
+            self.assertEqual(hs.gate_state(0), ("off", None))
+
+
 class CapacityTest(Fixture):
     """Load gate, per-host config, waiter registry and --exclusive (2026-12-09)."""
 
@@ -1003,10 +1042,10 @@ class CapacityTest(Fixture):
         self.assertEqual(rc, hs.EX_USAGE)
         self.assertIn("config max_load='-1' is not valid", err)
 
-    def test_default_max_load_is_the_cpu_count(self):
+    def test_default_max_load_leaves_room_for_one_slot(self):
         self.env.pop("HEAVY_SLOT_MAX_LOAD")
         rc, out, _ = self.finish(self.start("--status", "--json"))
-        self.assertEqual(json.loads(out)["max_load"], float(os.sysconf("SC_NPROCESSORS_ONLN")))
+        self.assertEqual(json.loads(out)["max_load"], max(1, os.sysconf("SC_NPROCESSORS_ONLN") - hs.SLOT_WIDTH))
 
     def test_status_shows_load_threshold_and_gate(self):
         rc, out, _ = self.finish(self.start("--status", "--max-load", "100000"))
@@ -1020,7 +1059,7 @@ class CapacityTest(Fixture):
     def test_closed_gate_waits_while_a_slot_is_held(self):
         self.env["HEAVY_SLOTS"] = "2"
         self.hold("slot-1.lock")
-        rc, out, err = self.finish(self.start("--max-load", "0.000001", "--max-wait", "0.5", "--", "echo", "ran"))
+        rc, out, err = self.finish(self.start("--max-load", "0.000001", "--max-wait", "2", "--", "echo", "ran"))
         self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""))
         self.assertIn(">= max_load 1e-06, waiting (holders: pid 1", err)
 
@@ -1032,8 +1071,26 @@ class CapacityTest(Fixture):
     def test_open_gate_admits_beside_a_holder(self):
         self.env["HEAVY_SLOTS"] = "2"
         self.hold("slot-0.lock")
-        rc, out, err = self.finish(self.start("--max-load", "100000", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"'))
+        rc, out, err = self.finish(self.start("--max-load", "100000", "--max-wait", "2", "--", "sh", "-c", 'echo "$HEAVY_SLOT_HELD"'))
         self.assertEqual((rc, out), (0, "slot-1.lock\n"), err)
+
+    def test_one_admission_per_measurement(self):
+        self.dir.mkdir()
+        paths = hs.slot_paths(self.dir, 3)
+        with mock.patch.object(hs.METER, "busy", return_value=1.0), mock.patch.object(hs.METER, "window", 5.0):
+            self.hold("slot-0.lock")
+            self.assertEqual(hs.take(paths, self.dir, False, 8, []), "load")  # does not show in the load yet
+            os.utime(self.dir / "slot-0.lock", (time.time() - 6,) * 2)
+            mine = []
+            self.addCleanup(lambda: hs.release(mine))
+            self.assertIsNone(hs.take(paths, self.dir, False, 8, mine))
+            self.assertIsNone(hs.take(paths, self.dir, False, 0, mine))  # no gate, no pause
+
+    def test_an_idle_pool_admits_without_measuring(self):
+        started = time.monotonic()
+        rc, out, err = self.finish(self.start("--max-load", "100000", "--", "echo", "ran"))
+        self.assertEqual((rc, out, err), (0, "ran\n", ""))
+        self.assertLess(time.monotonic() - started, hs.WINDOW)
 
     def test_waiters_are_listed_and_removed_when_gone(self):
         self.hold()
@@ -1233,10 +1290,11 @@ class CapacityTest(Fixture):
             self.assertEqual(hs.take(paths, self.dir, True, 0, mine), "slots")
             # who waits holds nothing: an exclusive caller gave the exclusive lock back
             self.assertEqual((mine, hs.is_held(self.dir / hs.EXCLUSIVE)), ([], False))
-        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(hs, "load1", return_value=50.0):
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(hs.METER, "busy", return_value=50.0):
             fresh = self.tmp / "other"
             fresh.mkdir()
             fd = os.open(fresh / "slot-1.lock", os.O_RDWR | os.O_CREAT, 0o644)
+            os.utime(fresh / "slot-1.lock", (1, 1))  # taken long ago
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.addCleanup(os.close, fd)
             self.assertEqual(hs.take(hs.slot_paths(fresh, 2), fresh, False, 10, []), "load")
@@ -1460,7 +1518,7 @@ class FollowConfigTest(Fixture):
         self.hold("slot-2.lock")
         self.dir.chmod(0o300)  # enter and write, not list
         try:
-            rc, out, err = self.finish(self.start("--max-wait", "0.5", "--", "echo", "ran"))
+            rc, out, err = self.finish(self.start("--max-wait", "2", "--", "echo", "ran"))
         finally:
             self.dir.chmod(0o755)  # before tearDown removes the pool
         self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
@@ -1474,8 +1532,8 @@ class FollowConfigTest(Fixture):
         with mock.patch.object(hs, "cores", return_value=7), mock.patch.object(hs, "warn") as said:
             self.assertTrue(followed.changed())
             self.assertFalse(followed.changed())  # nothing new: no second read
-        self.assertEqual((followed.slots, followed.max_load), (hs.DEFAULT_SLOTS, 7.0))
-        said.assert_called_once_with(f"heavy-slot: {path} changed: slots {hs.DEFAULT_SLOTS}, max_load 7")
+        self.assertEqual((followed.slots, followed.max_load), (hs.DEFAULT_SLOTS, 3.0))
+        said.assert_called_once_with(f"heavy-slot: {path} changed: slots {hs.DEFAULT_SLOTS}, max_load 3")
 
     def test_an_exclusive_run_does_not_wait_for_a_slot_above_the_count(self):
         self.config("slots = 1\nmax_load = 0\n")
@@ -1522,7 +1580,7 @@ class FollowConfigTest(Fixture):
     def test_a_held_slot_above_the_count_keeps_a_closed_gate_closed(self):
         self.config("slots = 1\nmax_load = 0.000001\n")
         self.hold("slot-2.lock")
-        rc, out, err = self.finish(self.start("--max-wait", "0.5", "--", "echo", "ran"))
+        rc, out, err = self.finish(self.start("--max-wait", "2", "--", "echo", "ran"))
         self.assertEqual((rc, out), (hs.EX_TEMPFAIL, ""), err)
         self.assertIn(">= max_load 1e-06, waiting", err)
 
@@ -1659,7 +1717,7 @@ class WidthTest(Fixture):
         rc, out, err = self.finish(self.start(
             "--", sys.executable, str(BIN), "--status", "--json"))
         snap = json.loads(out)
-        self.assertEqual((rc, snap["cores"], snap["max_load"]), (0, machine, float(machine)), err)
+        self.assertEqual((rc, snap["cores"], snap["max_load"]), (0, machine, max(1, machine - hs.SLOT_WIDTH)), err)
 
     def test_cores_falls_back_to_pythons_count(self):
         with mock.patch.object(hs.os, "sysconf", side_effect=ValueError("unknown name")), \

@@ -422,7 +422,8 @@ cap". In short:
   never test the same tree twice.
 - Runs that may take over a minute go through `heavy-slot --` with time limits
   inside the slot (`heavy-slot -- timeout 3600 <command>`), long runs in the
-  background, one heavy step at a time.
+  background, one heavy step at a time. A review itself takes no slot: it waits
+  for the model, not for the CPU.
 - Reviewers read: they run no tests, linters, builds or installs (the review sandbox refused most such runs), at most a stdlib-only reproduction under `timeout -k 10 110`, with paths relative to its copy (shared `REVIEWER_GUIDANCE`, since 2026-12-15); when only a run could settle a question it says so in the finding.
   Testing the change stays the implementer's job.
 

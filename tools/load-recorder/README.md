@@ -8,7 +8,7 @@ tools/load-recorder/bin/load-recorder      # one check, threshold 64
 tools/load-recorder/bin/load-recorder 0.1  # the same with another threshold
 ```
 
-The LaunchAgent `de.wersdoerfer.load-recorder` (chezmoi, atlas only) runs it
+The LaunchAgent `de.wersdoerfer.load-recorder` (chezmoi, studio and atlas) runs it
 every minute. Above the threshold it writes
 `~/.local/state/load-recorder/load-<UTC time>.txt`, unless a snapshot of the
 last 10 minutes exists, and keeps the 50 newest. Directory and files are

@@ -11,8 +11,9 @@ process holds it too until the command has ended, for commands that close inheri
 stay stale. A command that is already
 inside a slot can run at once when it requests the same pool and still holds the slot descriptor.
 
-Load gate: a slot is only taken while the host's 1-minute load average is below ``max_load`` (per-host
-config file, default: the CPU count), except when no slot of the pool is held at all (the load then does
+Load gate: a slot is only taken while the host's load, the number of CPUs that were busy over the last
+seconds (``CpuMeter``), is below ``max_load`` (per-host config file, default: the CPU count less one slot's
+width), except when no slot of the pool is held at all (the load then does
 not come from heavy steps, and holding back would only starve the queue). A caller that waits reads a
 changed config file again, so a raised ``slots`` or ``max_load`` reaches it without a restart. A slot
 stands for SLOT_WIDTH CPUs: the admitted command is told so through its environment (pytest-xdist's ``-n auto`` and Python's
@@ -75,6 +76,8 @@ DEFAULT_SLOTS = 3
 MAX_SLOTS = 64
 DEFAULT_MAX_WAIT = 7200.0
 POLL = 2.0
+WINDOW = 5.0  # seconds the load is measured over, and how long a new holder's CPUs may take to show in it
+STATUS_WINDOW = 1.0  # the same for ``--status``, which waits for it
 # A waiter refreshes its entry with every attempt. One not refreshed for this long (stopped, or a
 # version from before the order) has no place in the order. Longer than POLL for a host under load.
 ENTRY_FRESH = 5 * POLL
@@ -130,8 +133,8 @@ def parser() -> argparse.ArgumentParser:
                    help=f"seconds to wait for a slot, then exit {EX_TEMPFAIL}; 0 waits forever "
                         f"(HEAVY_SLOT_MAX_WAIT, default {DEFAULT_MAX_WAIT:.0f})")
     p.add_argument("--max-load", type=nonnegative_finite_float, default=None,
-                   help="take a slot only while the 1-minute load average is below this (unless no slot is "
-                        "held); 0 disables the gate (HEAVY_SLOT_MAX_LOAD, config max_load, default: CPU count)")
+                   help="take a slot only while fewer CPUs than this are busy (unless no slot is held); 0 disables "
+                        f"the gate (HEAVY_SLOT_MAX_LOAD, config max_load, default: CPU count less {SLOT_WIDTH})")
     p.add_argument("--exclusive", action="store_true",
                    help="one exclusive COMMAND per pool at a time (load tests, benchmarks), in a slot like any other")
     p.add_argument("--label", default="", help="shown to waiting callers (default: executable basename)")
@@ -240,7 +243,7 @@ class FollowedConfig:
             values = parse_config(self.path, text)
             slots = slot_count(values["slots"]) if self.follow_slots and "slots" in values else DEFAULT_SLOTS
             max_load = (nonnegative_finite_float(values["max_load"]) if self.follow_load and "max_load" in values
-                        else float(cores()))
+                        else default_max_load())
         except Exception as exc:  # whatever the file holds: the caller keeps waiting with what it has
             warn(f"heavy-slot: WARNING {self.path} changed but cannot be used ({exc}); "
                  f"still slots {self.slots}, max_load {self.max_load:g}")
@@ -281,19 +284,79 @@ def cores() -> int:
     return count if count > 0 else os.cpu_count() or 1
 
 
-def load1() -> float | None:
-    try:
-        return os.getloadavg()[0]
-    except (OSError, AttributeError):
-        return None
+def default_max_load() -> float:
+    """Room for one more slot: the CPU count less the width of a slot."""
+    return float(max(1, cores() - SLOT_WIDTH))
+
+
+def cpu_ticks() -> list[int]:
+    """The machine's CPU time since boot in ticks, all CPUs together: idle first, then the busy kinds."""
+    if sys.platform == "darwin":
+        import ctypes
+        lib = ctypes.CDLL(None)
+        lib.mach_host_self.restype = ctypes.c_uint32
+        info, count = (ctypes.c_uint32 * 4)(), ctypes.c_uint32(4)
+        rc = lib.host_statistics(ctypes.c_uint32(lib.mach_host_self()), 3, info, ctypes.byref(count))  # HOST_CPU_LOAD_INFO
+        if rc:
+            raise OSError(errno.EIO, f"host_statistics: {rc}")
+        user, system, idle, nice = info
+        return [idle, user, system, nice]
+    with open("/proc/stat", encoding="ascii") as stream:
+        user, nice, system, idle, iowait, irq, softirq, steal = map(int, stream.readline().split()[1:9])
+    return [idle + iowait, user, nice, system, irq, softirq, steal]
+
+
+class CpuMeter:
+    """The load as heavy-slot means it: how many CPUs were busy on average over the last ``window``
+    seconds. Not the load average: that also counts threads that wait, on macOS above all background
+    work queued for the efficiency cores, and stood at 100 with half of the Studio's CPUs idle
+    (ops-meta ``reviews/flaschenhaelse-macs-20261228.md``)."""
+
+    def __init__(self) -> None:
+        self.window = WINDOW
+        self.readings: list[tuple[float, list[int]]] = []
+
+    def busy(self) -> float | None:
+        """None until the readings of this process span ``window`` seconds. Raises OSError or
+        ValueError when the ticks cannot be read."""
+        now = time.monotonic()
+        self.readings.append((now, cpu_ticks()))
+        while len(self.readings) > 1 and now - self.readings[1][0] >= self.window:
+            self.readings.pop(0)
+        since, before = self.readings[0]
+        if now - since < self.window:
+            return None
+        # A counter of the Mach interface has 32 bits.
+        idle, *used = ((new - old) % 2**32 for new, old in zip(self.readings[-1][1], before))
+        total = idle + sum(used)
+        return cores() * sum(used) / total if total else None
+
+
+METER = CpuMeter()
 
 
 def gate_state(max_load: float) -> tuple[str, float | None]:
-    """``off`` (no threshold), ``open`` (load below it or unreadable) or ``closed``, and the load."""
-    load = load1()
+    """``off`` (no threshold), ``open`` (load below it or unreadable) or ``closed``, and the load. Closed
+    without a load: still measuring."""
     if not max_load:
-        return "off", load
-    return ("open" if load is None or load < max_load else "closed"), load
+        return "off", None
+    try:
+        load = METER.busy()
+    except (OSError, ValueError):
+        return "open", None
+    return ("open" if load is not None and load < max_load else "closed"), load
+
+
+def just_taken(paths: list[Path]) -> bool:
+    """Whether one of these slots is held since less than the measuring window (the holder line is
+    written on admission): the load does not show that command yet."""
+    for path in paths:
+        try:
+            if 0 <= time.time() - path.stat().st_mtime < METER.window and is_held(path):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def slot_paths(directory: Path, slots: int) -> list[Path]:
@@ -572,12 +635,17 @@ class Turn:
                 states.append(slot_state(path)[0])
             except OSError:
                 continue  # unusable: nobody gets it
+        held = paths + above(self.directory, len(paths))
+        if max_load and just_taken(held):
+            return None  # the gate's wait, like the next one
         if gate_state(max_load)[0] == "closed":
             if any(states) or any_held(above(self.directory, len(paths))):
                 return None  # the gate's wait
             free = min(1, len(states))  # behind a closed gate one slot is eligible (``take_slot``)
         else:
             free = states.count(False)
+            if max_load:
+                free = min(1, free)  # one admission per measurement (``take_slot``)
         if not free:
             return None
         ordinary = sum(not is_exclusive for is_exclusive in ahead.values())
@@ -632,7 +700,14 @@ def unregister_waiter(entry: Path | None) -> None:
 
 def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
     """Load, threshold, slots, holders and waiters of one pool (``--status``; the watchdog heartbeat)."""
-    gate, load = gate_state(max_load)
+    METER.window = STATUS_WINDOW
+    try:
+        METER.busy()
+        time.sleep(STATUS_WINDOW)
+        load = METER.busy()
+    except (OSError, ValueError):
+        load = None
+    gate = "off" if not max_load else "open" if load is None or load < max_load else "closed"
     slots = []
     for path in paths:
         try:
@@ -656,7 +731,7 @@ def snapshot(directory: Path, paths: list[Path], max_load: float) -> dict:
     return {
         "host": socket.gethostname().split(".")[0],
         "cores": cores(),
-        "load1": None if load is None else round(load, 2),
+        "load1": None if load is None else round(load, 2),  # busy CPUs; the name is from the load average
         "max_load": max_load,
         "gate": gate,
         "slots": len(paths),
@@ -1231,6 +1306,8 @@ def take_slot(paths: list[Path], directory: Path, max_load: float,
 
     candidates = paths
     gated = gate_state(max_load)[0] == "closed"
+    if not gated and max_load and just_taken(paths + above(directory, len(paths))):
+        return "load"  # one admission per measurement: else every waiter would take the same idle CPUs
     if gated:
         if any_held(paths + above(directory, len(paths))):
             return "load"  # above max_load only an idle pool admits (else the queue could starve)
@@ -1260,7 +1337,7 @@ def main(argv: list[str] | None = None) -> int:
     config = read_config(config_path)
     slots = setting(args.slots, "HEAVY_SLOTS", DEFAULT_SLOTS, slot_count, config, "slots")
     max_wait = setting(args.max_wait, "HEAVY_SLOT_MAX_WAIT", DEFAULT_MAX_WAIT, nonnegative_finite_float)
-    max_load = setting(args.max_load, "HEAVY_SLOT_MAX_LOAD", float(cores()),
+    max_load = setting(args.max_load, "HEAVY_SLOT_MAX_LOAD", default_max_load(),
                        nonnegative_finite_float, config, "max_load")
     directory = Path(setting(args.dir, "HEAVY_SLOT_DIR", DEFAULT_DIR, str)).expanduser()
     if args.status and args.stats is not None:
@@ -1301,6 +1378,8 @@ def main(argv: list[str] | None = None) -> int:
         label = label[:120 - len(EXCLUSIVE_MARK)] + EXCLUSIVE_MARK
     # Use the full budget if dividing a tiny positive wait rounds down to zero.
     interval = min(POLL, max_wait / 4 or max_wait) if max_wait else POLL
+    if max_wait:
+        METER.window = min(WINDOW, max_wait / 2)  # a short wait must be able to end in an admission
     started = time.monotonic()
     arrived = time.time_ns()
     turn = Turn(directory, arrived)
@@ -1352,12 +1431,14 @@ def main(argv: list[str] | None = None) -> int:
                 note(directory, "gave_up", waited_s=round(waited, 1), waited_by=rounded(waited_by),
                      label=label, cmd=shown_command(command), exclusive=args.exclusive)
                 return EX_TEMPFAIL
-            if not announced:
+            gate, load = gate_state(max_load)
+            measuring = blocked == "load" and gate == "closed" and load is None  # nothing to say yet
+            if not announced and not measuring:
                 holders = "; ".join(h for h in (holder(p) for p in paths) if h)
-                gate, load = gate_state(max_load)
                 why = ("older callers first" if behind
                        else "exclusive run" if blocked == "exclusive"
-                       else f"load {load:.2f} >= max_load {max_load:g}" if blocked == "load" and load is not None
+                       else f"load {load:.2f} >= max_load {max_load:g}" if blocked == "load" and gate == "closed"
+                       else "a slot was just taken" if blocked == "load"
                        else "no free slot")
                 warn(f"heavy-slot: {why}, waiting (holders: {holders or 'unknown'})")
                 others = len(waiters(directory, check_states=False))

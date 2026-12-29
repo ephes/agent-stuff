@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The load gate looks at the CPUs that are really busy (average of five seconds) and no longer at the 1-minute load
+  average, which on macOS also counts background work queued for the efficiency cores: on 2026-12-28 callers on the
+  Studio waited nine hours for it, often with idle fast CPUs. `max_load` is now a number of busy CPUs, default the CPU
+  count less four. One admission per measurement: after each one the others wait until it shows in the load. `--status`
+  takes a second for its own measurement; `load1` in its JSON is the same number, so host placement in the work app
+  follows it too. Reports from an older version count load averages.
+- Model calls (`claude -p`, reviews) need no slot (README, coordination rules).
+
 - Waiting callers are served oldest first, `--exclusive` ones too; so far chance decided, and long
   waiters were overtaken again and again. Each caller looks at the older entries in `waiting/` before it tries.
   Dead and stopped waiters, exclusive ones behind a running exclusive run, waiters of an older version

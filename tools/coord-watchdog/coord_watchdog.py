@@ -1051,8 +1051,8 @@ def check_agent_auth(cfg: Config, now: float, state: dict, res: CheckResult) -> 
 
 def capacity_note(cfg: Config, snap: dict | None = None) -> str:
     """``load1=… cores=… slots=… held=… held_above=… waiting=… waiting_exclusive=… stopped=… max_load=…`` of
-    this host for the work app's host placement, from ``snap`` (``heavy_slot_status``; read here when None). Best effort:
-    without a readable heavy-slot status only the load and the core count."""
+    this host for the work app's host placement (load1: heavy-slot's busy CPUs), from ``snap`` (``heavy_slot_status``; read here when None). Best effort:
+    without a readable heavy-slot status only the load average and the core count."""
     if snap is None:
         snap = heavy_slot_status(cfg)
     load = snap.get("load1")
