@@ -219,6 +219,22 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.refresh()[0], 0)
         self.assertFalse((self.task / "AGENTS.md").exists())
 
+    def test_a_file_that_could_not_be_deleted_goes_with_the_next_run(self):
+        self.refresh()
+        self.answers["coord"] = {"coordinations": []}
+        path = self.task / "AGENTS.md"
+        for _ in range(2):
+            with mock.patch.object(Path, "unlink", side_effect=PermissionError("not now")):
+                self.assertIn("not now", self.refresh()[1])
+        self.assertEqual((0, False), (self.refresh()[0], path.exists()))
+        # one that somebody else took over in between stays
+        path.write_text(lage.MARK)
+        with mock.patch.object(lage, "load", return_value={"happy_files": {"agent": str(path)}}), \
+                mock.patch.object(Path, "unlink", side_effect=PermissionError("not now")):
+            self.refresh()
+        path.write_text("meins")
+        self.assertEqual((0, "meins"), (self.refresh()[0], path.read_text()))
+
     def test_hook_without_cache_says_the_date_and_that_nothing_is_known(self):
         text = self.hook("c1")
         self.assertIn("heute ist So 27.12.2026, 19:00 MEZ", text)

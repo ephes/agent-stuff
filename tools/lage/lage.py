@@ -263,6 +263,7 @@ def write_happy(data: dict, now: datetime.datetime) -> list[str]:
                 Path(path).unlink()
         except (OSError, ValueError) as exc:
             errors.append(f"{path}: {exc}")
+            files[path] = path  # led by no session any more: the next run tries again
     data["happy_files"] = files
     return errors
 
