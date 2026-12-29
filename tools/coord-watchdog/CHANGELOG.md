@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Almost no room left on the disk: the state still fitted at the start of a cycle, but not with the marks of what was
+  sent, so the same Telegram message and note went out every 5 minutes and the heartbeat said nothing. Every message, note
+  and diagnosis run is now marked in the saved state first, or left out. The heartbeat goes out last and has
+  `state=unwritable` whenever a save failed in the cycle.
+
 - A full disk no longer silences the watchdog or makes it repeat itself. A log line that cannot be written used to end
   the cycle before the message; now the cycle goes on. When the state cannot be saved, the same Telegram message went
   out every 5 minutes; now such a cycle sends nothing, exits 2 and marks its heartbeat with `state=unwritable`, and no

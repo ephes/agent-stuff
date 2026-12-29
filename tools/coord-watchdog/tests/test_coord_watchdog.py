@@ -1,7 +1,9 @@
+import errno
 import getpass
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -1368,6 +1370,44 @@ class WorkAppMode(unittest.TestCase):
             self.assertEqual(1, self.run_check(now=T0 + m * MIN)[0])
         self.assertEqual(1, len(self.sent()))
         self.assertEqual(3, self.calls.read_text().count("state=unwritable"))
+
+    def full_disk(self, limit):
+        """No state file of more than ``limit`` characters fits on the disk."""
+        real = Path.write_text
+
+        def write_text(path, text, *args, **kwargs):
+            if path.name == "state.tmp" and len(text) > limit:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, text, *args, **kwargs)
+        return mock.patch.object(Path, "write_text", write_text)
+
+    def test_a_state_that_no_longer_fits_repeats_no_message(self):
+        """Room for the state of a quiet cycle, not for the marks of what this one sends (all sizes up to the last)."""
+        self.telegram()
+        self.coords([self.coord("podcast", seen_min=130, client="codex")])
+        self.run_check()
+        whole = len((self.tmp / "state" / "state.json").read_text())
+        for size in range(150, whole + 400, 50):
+            with self.subTest(size=size):
+                shutil.rmtree(self.tmp / "state")
+                for path in (self.data / "notes", self.calls):
+                    path.unlink(missing_ok=True)
+                before = len(self.sent())
+                codes = []
+                with self.full_disk(size):
+                    for m in (0, 5, 10):
+                        with redirect_stderr(io.StringIO()):
+                            codes.append(self.run_check(now=T0 + m * MIN)[0])
+                notes = (self.data / "notes").read_text() if (self.data / "notes").exists() else ""
+                self.assertLessEqual(len(self.sent()) - before, 1)
+                self.assertLessEqual(notes.count("coord:podcast"), 1)
+                # every cycle that could not keep its state says so in its heartbeat
+                self.assertEqual(codes.count(2), self.calls.read_text().count("state=unwritable"))
+                self.assertEqual(3, self.calls.read_text().count("heartbeat watchdog-studio"))
+                self.run_check(now=T0 + 15 * MIN)  # room again: what was held back is sent, once
+                self.run_check(now=T0 + 80 * MIN)
+                self.assertEqual(1, len(self.sent()) - before)
+                self.assertEqual(1, (self.data / "notes").read_text().count("coord:podcast"))
 
     def test_a_long_topic_is_named_and_a_bad_command_does_not_stop_the_check(self):
         topic = "a" * 64

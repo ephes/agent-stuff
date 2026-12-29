@@ -1164,14 +1164,23 @@ def send_message(cfg: Config, findings: list[Finding], now: float) -> bool:
     return rc == 0
 
 
-def notify(cfg: Config, state: dict, title: str, body: str, now: float) -> None:
-    """Stage (c): file always, and the work-app note; one of the two that failed goes into the outbox of the check's state, which ``check_locked`` sends on (``deliver``)."""
-    logged = log_line(cfg, "notifications.log", f"{title} | {body}", now)
-    noted = work_note(cfg, title, body, now)
-    if not (logged and noted):
-        stamp = time.strftime("%d.%m. %H:%M", time.localtime(now))
-        state.setdefault("outbox", []).append(
-            {"title": f"{title} (verspätet, vom {stamp})", "body": body, "logged": logged, "noted": noted})
+def notify(cfg: Config, state: dict, title: str, body: str, now: float, save) -> None:
+    """Stage (c): file always, and the work-app note. The note is in the outbox of the check's state, and that is
+    saved with the caller's marks, before it is sent: one that cannot be remembered is not sent. It leaves the outbox
+    when both took it; else ``check_locked`` sends it on (``deliver``)."""
+    stamp = time.strftime("%d.%m. %H:%M", time.localtime(now))
+    note = {"title": f"{title} (verspätet, vom {stamp})", "body": body, "logged": False, "noted": False,
+            "retry_at": now + 3600}  # only counts when the result of this try cannot be saved
+    box = state.setdefault("outbox", [])
+    box.append(note)
+    save()
+    note["logged"] = log_line(cfg, "notifications.log", f"{title} | {body}", now)
+    note["noted"] = work_note(cfg, title, body, now)
+    del note["retry_at"]
+    if note["logged"] and note["noted"]:
+        box.remove(note)
+        if not box:
+            del state["outbox"]
 
 
 NOTE_LIMIT = 1500  # characters of one work-app note
@@ -1232,7 +1241,7 @@ def nudge_coordination(cfg: Config, key: str, entry: dict, lead: dict | None, no
     return f"{sent} Anstöße ohne neues Lebenszeichen" if sent else entry["nudge"]
 
 
-def send_telegram(cfg: Config, known: dict, silent: dict[str, str], now: float) -> None:
+def send_telegram(cfg: Config, known: dict, silent: dict[str, str], now: float, save) -> None:
     """One Telegram message per silent coordination (``silent``: key -> reason) and broken login, those of one
     cycle together; a failed send is tried again after an hour while the finding is open. The text holds
     names and fixed words only."""
@@ -1254,16 +1263,18 @@ def send_telegram(cfg: Config, known: dict, silent: dict[str, str], now: float) 
             lines[key] = f"Anmeldung kaputt: {name} auf {cfg.host}. Arbeit über diese Anmeldung steht still."
     if not lines:
         return
+    for key in lines:  # saved before the send: without room for the result it is an hour to the next one, not a cycle
+        known[key]["telegram_retry"] = now + 3600
+    save()
     try:
         rc, out = run_quiet(shlex.split(cfg.s("TELEGRAM_CMD")), 90, stdin="\n".join(lines.values()))
     except ValueError as exc:  # an unbalanced quote
         rc, out = -1, f"TELEGRAM_CMD: {exc}"
     log_line(cfg, "watchdog.log", f"telegram rc={rc} {list(lines)} {out}", now)
-    for key in lines:
-        if rc == 0:
+    if rc == 0:
+        for key in lines:
             known[key]["telegram"] = True
-        else:
-            known[key]["telegram_retry"] = now + 3600
+            del known[key]["telegram_retry"]
 
 
 def render_brief(cfg: Config, findings: list[Finding], run_dir: Path) -> str:
@@ -1336,7 +1347,9 @@ def diag_summary(diag: dict) -> str:
     return f"{head}: {text[:600]}" if text else head
 
 
-def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
+def escalate(cfg: Config, state: dict, res: CheckResult, now: float, save) -> None:
+    """The stages for every finding. ``save`` keeps ``state``, always before something is sent or started, and raises
+    StateError when that fails: what the next cycle would not know of is left out."""
     known: dict = state.setdefault("findings", {})
     current = {f.key: f for f in res.findings}
     for key in list(known):
@@ -1354,6 +1367,8 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
             fresh.append(f)
         entry["detail"] = f.detail
         entry["last_seen"] = now
+    if fresh:
+        save()
     if fresh and send_message(cfg, fresh, now):
         for f in fresh:
             known[f.key]["message"] = True
@@ -1367,15 +1382,15 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
         summary = diag_summary(diag)
         log_line(cfg, "watchdog.log", f"diag {diag['id']} finished: {summary[:200]}", now)
         open_keys = [k for k in diag["keys"] if k in known]
+        for k in open_keys:
+            known[k]["notified"] = True
         if open_keys:
             notify(cfg, state, f"Koordinations-Watchdog: {len(open_keys)} Befund(e) offen",
                    "; ".join(f"{k}: {known[k]['detail']}" for k in open_keys)
-                   + f" | {summary} | {diag['dir']}", now)
+                   + f" | {summary} | {diag['dir']}", now, save)
         else:
             notify(cfg, state, "Koordinations-Watchdog: Befunde behoben",
-                   f"{', '.join(diag['keys'])} | {summary} | {diag['dir']}", now)
-        for k in open_keys:
-            known[k]["notified"] = True
+                   f"{', '.join(diag['keys'])} | {summary} | {diag['dir']}", now, save)
     # (b) one diagnosis run per finding, one at a time, rate-limited.
     due = [current[k] for k, e in known.items()
            if e["diag"] is None and not e["notified"]
@@ -1390,14 +1405,16 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
             for f in due:
                 known[f.key]["diag"] = "rate-limited"
         else:
+            state["last_diag_start"] = now
+            save()
             started = start_diag(cfg, due, now)
             if started:
                 state["diag"] = started
-                state["last_diag_start"] = now
                 log_line(cfg, "watchdog.log", f"diag {started['id']} started for {started['keys']}", now)
                 for f in due:
                     known[f.key]["diag"] = started["id"]
             else:
+                state["last_diag_start"] = last
                 for f in due:
                     known[f.key]["diag"] = "failed"
 
@@ -1416,17 +1433,17 @@ def escalate(cfg: Config, state: dict, res: CheckResult, now: float) -> None:
         title, why = OWNER_STEP_NOTES.get(known[k]["kind"], ("Koordinations-Watchdog: Anmeldung prüfen",
                                                              reasons["owner-step"]))
         cause = f" | {silent[k]}" if k in silent else ""
-        notify(cfg, state, title, f"{k}: {known[k]['detail']}{cause} | {why}", now)
         known[k]["notified"] = True
+        notify(cfg, state, title, f"{k}: {known[k]['detail']}{cause} | {why}", now, save)
     direct = [k for k in direct if not known[k]["notified"]]
     if direct:
         why = "; ".join(sorted({reasons[known[k]["diag"]] for k in direct}))
-        notify(cfg, state, f"Koordinations-Watchdog: {len(direct)} Befund(e) offen",
-               "; ".join(f"{k}: {known[k]['detail']}" for k in direct) + f" | {why}", now)
         for k in direct:
             known[k]["notified"] = True
+        notify(cfg, state, f"Koordinations-Watchdog: {len(direct)} Befund(e) offen",
+               "; ".join(f"{k}: {known[k]['detail']}" for k in direct) + f" | {why}", now, save)
     # Not for an unregistered topic: its session may have ended for good.
-    send_telegram(cfg, known, {k: why for k, why in silent.items() if why and res.leads.get(k)}, now)
+    send_telegram(cfg, known, {k: why for k, why in silent.items() if why and res.leads.get(k)}, now, save)
 
 
 # ---------------------------------------------------------------- daily duties
@@ -1461,16 +1478,19 @@ def deliver(cfg: Config, state: dict, now: float, save) -> None:
     """Send the outbox of ``state`` (the daily state, or the check's own with refused stage (c) notes).
     Every queued note goes to two destinations, each tried on its own and marked done when it
     worked: ``notifications.log`` and the work-app note (done at once without NOTIFY_WORK_ITEM). A
-    note leaves the outbox when both are done; the state is saved after every note, and a note that
+    note leaves the outbox when both are done; the state is saved before and after every note, and a note that
     is left waits an hour (its own ``retry_at``; a new note is tried at once). Neither destination
     holds back the other or another note.
     At least once: a destination whose success cannot be saved (a crash, a failed save, a
-    `work note` that timed out after the work app took it) gets the note again."""
+    `work note` that timed out after the work app took it) gets the note again after that hour."""
     box, left = list(state.get("outbox") or []), []
     for k, note in enumerate(box):
         if now < note.get("retry_at", 0):
             left.append(note)
             continue
+        note["retry_at"] = now + 3600
+        state["outbox"] = left + box[k:]
+        save()
         if not note.get("logged"):
             note["logged"] = log_line(cfg, "notifications.log", f"{note['title']} | {note['body']}", now)
         if not note.get("noted"):
@@ -1479,7 +1499,6 @@ def deliver(cfg: Config, state: dict, now: float, save) -> None:
             except Exception:  # noqa: BLE001, S110 - not delivered; tried again
                 pass
         if not (note.get("logged") and note.get("noted")):
-            note["retry_at"] = now + 3600
             left.append(note)
         state["outbox"] = left + box[k + 1:]
         save()
@@ -2035,22 +2054,25 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
     if args.dry_run:
         state_after = state
     else:
-        try:
+        def save() -> None:
             save_state(state_path, state)
+
+        try:
+            save()
+            # Notes an earlier cycle could not send, before new ones; not while the work app is away.
+            if state.get("outbox") and state.get("workapp_failed") != now:
+                deliver(cfg, state, now, save)
+            escalate(cfg, state, res, now, save)
+            state["last_check"] = now
+            save()
         except StateError as exc:
             # What was sent is remembered there only: without it every cycle would send all of it again.
-            log_line(cfg, "watchdog.log", f"{exc}: nothing sent, findings {[f.key for f in res.findings]}", now)
+            log_line(cfg, "watchdog.log", f"{exc}: nothing more sent, findings {[f.key for f in res.findings]}", now)
             if cfg.workapp:
                 report_alive(cfg, res, now, "state=unwritable")
             raise
-        # Notes an earlier cycle could not send, before new ones; not while the work app is away.
-        if state.get("outbox") and state.get("workapp_failed") != now:
-            deliver(cfg, state, now, lambda: save_state(state_path, state))
-        escalate(cfg, state, res, now)
         if cfg.workapp:
             report_alive(cfg, res, now)
-        state["last_check"] = now
-        save_state(state_path, state)
         state_after = state
         latest = {"checked_at": now, "info": res.info,
                   "findings": [{"key": f.key, "kind": f.kind, "detail": f.detail,

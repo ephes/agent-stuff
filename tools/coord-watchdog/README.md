@@ -147,9 +147,11 @@ resolved and its state dropped (a recurrence is a new episode).
      an hour while the finding is open. Each try is a `telegram rc=…` line in `watchdog.log`.
 
 On a full disk: a log that cannot be written stops nothing (a missing `notifications.log` line follows from the
-`outbox`). A cycle that cannot save `state.json` sends nothing at all, because the next one would not know of it and
-send everything again every 5 minutes. It exits 2 and puts `state=unwritable` into the note of its heartbeat
-`watchdog-<host>` (page "System" of the work app); no other message reports it.
+`outbox`). Everything that is sent or started is first marked in `state.json`. When that cannot be saved, the cycle
+stops there and sends nothing more, because the next one would not know of it and send everything again every 5
+minutes. When only the result of a try cannot be saved, the next try follows after an hour. Such a cycle exits 2 and
+puts `state=unwritable` into the note of its heartbeat `watchdog-<host>` (page "System" of the work app); no other
+message reports it.
 
 ## Nudging a silent coordination
 
@@ -214,7 +216,7 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
   host's capacity in the note: `findings N load1=<busy CPUs> cores=<n> slots=<n> held=<n>
   held_above=<n> waiting=<n> waiting_exclusive=<n> stopped=<n> max_load=<x>` (from `heavy-slot --status --json`,
   `HEAVY_SLOT_BIN`, read once per cycle; without it only `cores`, and the work app takes the capacity as unknown).
-  `state=unwritable` after the findings: this cycle could not save its state and sent nothing. `waiting` leaves
+  `state=unwritable` after the findings: this cycle could not save its state and stopped sending. `waiting` leaves
   waiters out that are stopped (`kill -STOP`, Ctrl-Z): they ask for no slot while stopped, and
   `stopped` counts them (sent only when the status has a number there). `waiting_exclusive` is the
   part of `waiting` that asks for the exclusive place (`heavy-slot --exclusive`); the work app counts
@@ -252,12 +254,12 @@ due again an hour later; the other duty still runs. Both report only what is new
 queues its notes in an outbox; `daily.json` is saved before anything is sent. Each note goes to
 two destinations, tried independently and marked done when they worked: `notifications.log` and
 the work-app note (done at once when `NOTIFY_WORK_ITEM` is empty). A note leaves the outbox when
-both are done; the state is saved after every note, and a note that is left waits an hour (its
+both are done; the state is saved before and after every note, and a note that is left waits an hour (its
 own retry time: a new note is tried at once).
 So neither an unwritable log nor a work-app outage loses a note or holds back another one.
 Delivery is at least once: a destination whose success cannot be confirmed and saved (a crash or
 a failed save right after it, a `work note` that timed out after the work app took it) gets the
-note again.
+note again, an hour later.
 
 - **Harness problems** (work-app mode only). Workers record harness problems with `agent-run
   problem`; the runner puts them into the report under `## Runner: harness problems`. The job
