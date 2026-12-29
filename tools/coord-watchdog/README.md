@@ -146,6 +146,11 @@ resolved and its state dropped (a recurrence is a new episode).
      or login name, the host and fixed words, nothing from a model or a log. A failed send is tried again after
      an hour while the finding is open. Each try is a `telegram rc=…` line in `watchdog.log`.
 
+On a full disk: a log that cannot be written stops nothing (a missing `notifications.log` line follows from the
+`outbox`). A cycle that cannot save `state.json` sends nothing at all, because the next one would not know of it and
+send everything again every 5 minutes. It exits 2 and puts `state=unwritable` into the note of its heartbeat
+`watchdog-<host>` (page "System" of the work app); no other message reports it.
+
 ## Nudging a silent coordination
 
 In work-app mode, while `coord:<topic>` is open and the register names a Happy session of this user on this
@@ -208,7 +213,8 @@ overrides the path, setting `SOURCE` overrides the file) decides what a cycle re
 - it runs on studio and atlas and writes its own heartbeat `watchdog-<host>` every cycle, with the
   host's capacity in the note: `findings N load1=<busy CPUs> cores=<n> slots=<n> held=<n>
   held_above=<n> waiting=<n> waiting_exclusive=<n> stopped=<n> max_load=<x>` (from `heavy-slot --status --json`,
-  `HEAVY_SLOT_BIN`, read once per cycle; without it only `cores`, and the work app takes the capacity as unknown). `waiting` leaves
+  `HEAVY_SLOT_BIN`, read once per cycle; without it only `cores`, and the work app takes the capacity as unknown).
+  `state=unwritable` after the findings: this cycle could not save its state and sent nothing. `waiting` leaves
   waiters out that are stopped (`kill -STOP`, Ctrl-Z): they ask for no slot while stopped, and
   `stopped` counts them (sent only when the status has a number there). `waiting_exclusive` is the
   part of `waiting` that asks for the exclusive place (`heavy-slot --exclusive`); the work app counts
@@ -360,6 +366,7 @@ Defaults below; override with `CW_<NAME>` environment variables or a
 Only a missing state file starts an empty history. On a read error, invalid JSON or a
 malformed escalation, cursor or outbox, the affected job names the file on stderr
 and exits 2 before running checks or sending notes. The file stays untouched.
+A state that cannot be written also exits 2 before anything is sent or a daily duty starts.
 The regular check and daily duties remain independent. A failed regular check still
 schedules due daily work, and a failed daily read leaves the regular check's results
 in place. A detached child's errors appear in `daily.log`.

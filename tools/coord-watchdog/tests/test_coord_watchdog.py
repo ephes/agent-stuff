@@ -1336,6 +1336,39 @@ class WorkAppMode(unittest.TestCase):
             self.run_check(now=T0 + m * MIN)
         self.assertEqual(3, len(self.sent()))
 
+    def test_logs_that_cannot_grow_do_not_hold_back_the_message(self):
+        self.telegram()
+        self.coords([self.coord("podcast", seen_min=130, client="codex")])
+        for name in ("watchdog.log", "notifications.log"):
+            (self.tmp / "state" / name).mkdir(parents=True)  # no line can be written
+        for m in (0, 5, 10):
+            self.assertEqual(1, self.run_check(now=T0 + m * MIN)[0])
+        self.assertEqual(1, len(self.sent()))
+        self.assertEqual(1, (self.data / "notes").read_text().count("coord:podcast"))
+        (self.tmp / "state" / "notifications.log").rmdir()
+        self.run_check(now=T0 + 70 * MIN)  # the missing copy follows, the work app does not get it twice
+        self.assertIn("coord:podcast", (self.tmp / "state" / "notifications.log").read_text())
+        self.assertEqual(1, (self.data / "notes").read_text().count("coord:podcast"))
+
+    def test_nothing_is_sent_while_the_state_cannot_be_saved(self):
+        self.telegram()
+        self.coords([self.coord("podcast", seen_min=130, client="codex")])
+        blocker = self.tmp / "state" / "state.tmp"
+        blocker.mkdir(parents=True)  # like a full disk: the new state cannot be written
+        for m in (0, 5, 10):
+            with redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(2, self.run_check(now=T0 + m * MIN)[0])
+            self.assertIn("cannot write", err.getvalue())
+        self.assertEqual([], self.sent())
+        self.assertFalse((self.data / "notes").exists())
+        self.assertEqual(3, self.calls.read_text().count(
+            "heartbeat watchdog-studio --note findings 1 state=unwritable load1=3.50"))
+        blocker.rmdir()
+        for m in (15, 20):
+            self.assertEqual(1, self.run_check(now=T0 + m * MIN)[0])
+        self.assertEqual(1, len(self.sent()))
+        self.assertEqual(3, self.calls.read_text().count("state=unwritable"))
+
     def test_a_long_topic_is_named_and_a_bad_command_does_not_stop_the_check(self):
         topic = "a" * 64
         self.telegram()
@@ -1843,6 +1876,18 @@ class DailyTest(unittest.TestCase):
                 for key, value in finding.items():
                     self.assertEqual(value, recovered[key])
 
+    def test_no_daily_duty_starts_while_its_result_cannot_be_kept(self):
+        (self.tmp / "state" / "daily.tmp").mkdir(parents=True)
+        self.audit([self.finding("filelock", "GHSA-a")])
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(2, self.run_check())
+        self.assertIn("daily.json", err.getvalue())
+        self.assertFalse((self.tmp / "audit.args").exists())
+        self.assertEqual([], self.notes())
+        (self.tmp / "state" / "daily.tmp").rmdir()
+        self.run_check(now=T0 + 300)
+        self.assertEqual(1, len(self.notes()))
+
     def test_regular_state_retains_cursors_from_before_daily_split(self):
         directory = self.tmp / "state"
         directory.mkdir()
@@ -2225,9 +2270,7 @@ class DailyTest(unittest.TestCase):
         real_log = cw.log_line
 
         def log(cfg, name, text, now):
-            if name == "notifications.log":
-                raise OSError("read-only")
-            real_log(cfg, name, text, now)
+            return name != "notifications.log" and real_log(cfg, name, text, now)
 
         with mock.patch.object(cw, "log_line", side_effect=log), mock.patch.object(cw, "work_note", return_value=True):
             self.run_check(now=T0 + 3 * 86400, extra={"CW_PROBLEMS_INTERVAL_MIN": "0"})

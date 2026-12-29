@@ -1087,10 +1087,10 @@ def capacity_note(cfg: Config, snap: dict | None = None) -> str:
     return " ".join(parts)
 
 
-def report_alive(cfg: Config, res: CheckResult, now: float) -> None:
+def report_alive(cfg: Config, res: CheckResult, now: float, extra: str = "") -> None:
     """Workapp mode: this watchdog's own heartbeat with the host's capacity (best effort; a failure is
     logged)."""
-    note = f"findings {len(res.findings)} {capacity_note(cfg, res.slots)}".strip()
+    note = " ".join(filter(None, (f"findings {len(res.findings)}", extra, capacity_note(cfg, res.slots))))
     rc, out = run_quiet([cfg.s("WORK_BIN"), "heartbeat", f"watchdog-{cfg.host}", "--note", note], 60)
     if rc != 0:
         log_line(cfg, "watchdog.log", f"own heartbeat failed rc={rc} {out}", now)
@@ -1129,7 +1129,8 @@ def run_checks(cfg: Config, state: dict, now: float) -> CheckResult:
 # ---------------------------------------------------------------- escalation
 
 
-def log_line(cfg: Config, name: str, text: str, now: float) -> None:
+def log_line(cfg: Config, name: str, text: str, now: float) -> bool:
+    """Append one line. False when that failed (a full disk): a log never stops a cycle."""
     path = cfg.state_dir / name
     try:
         if path.stat().st_size > 1_000_000:
@@ -1137,8 +1138,12 @@ def log_line(cfg: Config, name: str, text: str, now: float) -> None:
     except OSError:
         pass
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))
-    with open(path, "a", encoding="utf-8", errors="replace") as fh:
-        fh.write(f"{stamp} {text}\n")
+    try:
+        with open(path, "a", encoding="utf-8", errors="replace") as fh:
+            fh.write(f"{stamp} {text}\n")
+    except OSError:
+        return False
+    return True
 
 
 def run_quiet(cmd: list[str], timeout: float, stdin: str = "") -> tuple[int, str]:
@@ -1160,12 +1165,13 @@ def send_message(cfg: Config, findings: list[Finding], now: float) -> bool:
 
 
 def notify(cfg: Config, state: dict, title: str, body: str, now: float) -> None:
-    """Stage (c): file always, and the work-app note; a note that failed goes into the outbox of the check's state, which ``check_locked`` sends on (``deliver``)."""
-    log_line(cfg, "notifications.log", f"{title} | {body}", now)
-    if not work_note(cfg, title, body, now):
+    """Stage (c): file always, and the work-app note; one of the two that failed goes into the outbox of the check's state, which ``check_locked`` sends on (``deliver``)."""
+    logged = log_line(cfg, "notifications.log", f"{title} | {body}", now)
+    noted = work_note(cfg, title, body, now)
+    if not (logged and noted):
         stamp = time.strftime("%d.%m. %H:%M", time.localtime(now))
         state.setdefault("outbox", []).append(
-            {"title": f"{title} (verspätet, vom {stamp})", "body": body, "logged": True, "noted": False})
+            {"title": f"{title} (verspätet, vom {stamp})", "body": body, "logged": logged, "noted": noted})
 
 
 NOTE_LIMIT = 1500  # characters of one work-app note
@@ -1292,13 +1298,13 @@ def diag_running(cfg: Config, state: dict, now: float) -> bool:
 def start_diag(cfg: Config, findings: list[Finding], now: float) -> dict | None:
     run_id = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
     run_dir = cfg.state_dir / f"diag-{run_id}"
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / "brief.md").write_text(render_brief(cfg, findings, run_dir))
     cmd = [cfg.s("PYTHON_BIN"), str(TOOL_DIR / "bin" / "coord-watchdog"),
            "diag-run", "--run-dir", str(run_dir)]
     env = dict(os.environ)
     env.update({f"CW_{k}": v for k, v in cfg.raw.items()})
     try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "brief.md").write_text(render_brief(cfg, findings, run_dir))
         with open(run_dir / "supervisor.log", "w") as log:
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                              start_new_session=True, env=env)
@@ -1466,11 +1472,7 @@ def deliver(cfg: Config, state: dict, now: float, save) -> None:
             left.append(note)
             continue
         if not note.get("logged"):
-            try:
-                log_line(cfg, "notifications.log", f"{note['title']} | {note['body']}", now)
-                note["logged"] = True
-            except Exception:  # noqa: BLE001, S110 - not written; tried again
-                pass
+            note["logged"] = log_line(cfg, "notifications.log", f"{note['title']} | {note['body']}", now)
         if not note.get("noted"):
             try:
                 note["noted"] = bool(work_note(cfg, note["title"], note["body"], now))
@@ -1965,8 +1967,11 @@ def load_state(path: Path) -> dict:
 
 def save_state(path: Path, state: dict) -> None:
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
-    tmp.replace(path)
+    try:
+        tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+        tmp.replace(path)
+    except OSError as exc:
+        raise StateError(f"cannot write {path}: {exc.strerror or type(exc).__name__}") from exc
 
 
 def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
@@ -2016,6 +2021,7 @@ def run_daily(cfg: Config, now: float) -> None:
             return
         path = cfg.state_dir / "daily.json"
         state = load_state(path)
+        save_state(path, state)  # a result that cannot be kept would be worked out again every cycle
         daily(cfg, state, now, save=lambda: save_state(path, state))
         save_state(path, state)
 
@@ -2029,6 +2035,14 @@ def check_locked(cfg: Config, args: argparse.Namespace) -> int:
     if args.dry_run:
         state_after = state
     else:
+        try:
+            save_state(state_path, state)
+        except StateError as exc:
+            # What was sent is remembered there only: without it every cycle would send all of it again.
+            log_line(cfg, "watchdog.log", f"{exc}: nothing sent, findings {[f.key for f in res.findings]}", now)
+            if cfg.workapp:
+                report_alive(cfg, res, now, "state=unwritable")
+            raise
         # Notes an earlier cycle could not send, before new ones; not while the work app is away.
         if state.get("outbox") and state.get("workapp_failed") != now:
             deliver(cfg, state, now, lambda: save_state(state_path, state))

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A full disk no longer silences the watchdog or makes it repeat itself. A log line that cannot be written used to end
+  the cycle before the message; now the cycle goes on. When the state cannot be saved, the same Telegram message went
+  out every 5 minutes; now such a cycle sends nothing, exits 2 and marks its heartbeat with `state=unwritable`, and no
+  daily duty starts whose result could not be kept.
+
 - The daily lock audit covers 12 more repositories with a lockfile, among them `podcast-transcript`, `podcast-pipeline`,
   `kptncook` and `daybook`. `LOCK_AUDIT_MORE_PATHS` (from the private site file) adds those whose names must not
   stand in this repository.
