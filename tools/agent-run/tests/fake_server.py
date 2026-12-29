@@ -20,6 +20,7 @@ class State:
     def __init__(self):
         self.lock = threading.Lock()
         self.runs, self.attempts, self.bundles = {}, {}, {}
+        self.items = {}            # slug -> item, its notes under "notes"
         self.flags = []
         self.calls = []            # (method, path)
         self.down = False          # answer 503 to everything
@@ -98,6 +99,12 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw)
         if path == "/api/flags" and method == "GET":
             return self._send(200, {"flags": st.flags})
+        if path.startswith("/api/items/") and method == "GET":
+            slug, _, rest = path[len("/api/items/"):].partition("/")
+            if slug not in st.items:
+                return self._send(404, {"error": "not found"})
+            item = st.items[slug]
+            return self._send(200, {"notes": item["notes"]} if rest == "notes" else {"item": item})
         if path == "/api/runs" and method == "GET":
             rows = list(st.runs.values())
             for k, v in query.items():

@@ -1,7 +1,6 @@
 import argparse
 import fcntl
 import os
-import re
 import signal
 import shutil
 import subprocess

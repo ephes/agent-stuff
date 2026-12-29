@@ -453,6 +453,21 @@ class RunTests(Base):
             self.assertEqual("", launch.item_state({"item": "a-b"}, App(error)))
         self.assertEqual("", launch.item_state({}, app))
 
+    def test_a_started_run_gets_the_state_of_its_item(self):
+        self.st.items["a-b"] = {"slug": "a-b", "stage": "dropped", "title": "Theme", "next_action": "Nichts mehr",
+                                "notes": [{"created_at": "2026-12-28T17:12:43+00:00", "text": "Verworfen."}]}
+        for name, item, provider in (("claude-run", "a-b", "claude"), ("codex-run", "a-b", "codex"),
+                                     ("lost-item", "gone", "claude")):
+            with self.subTest(name):
+                self.st.add_run(name=name, item=item)
+                self.st.dispatch.update(pool=provider, provider=provider,
+                                        model="gpt-6.3-astra" if provider == "codex" else "claude-opus-5-6")
+                r = self.agent_run(name)
+                self.assertEqual(0, r.returncode, r.stderr)
+                brief = (self.only_attempt(name) / "brief.md").read_text()
+                for part in ("a-b [dropped]: Theme", "Next step: Nichts mehr", "Note 2026-12-28T17:12Z: Verworfen."):
+                    (self.assertIn if item == "a-b" else self.assertNotIn)(part, brief)
+
     def test_claude_brief_names_the_direct_review_path(self):
         # 9 harness problems 2026-12-16 to 22: Claude runs were sent to the Codex runs' review relay.
         for kind in ("worker", "implement"):
@@ -3296,6 +3311,25 @@ class ApiTests(unittest.TestCase):
             f.write_text("export WORK_API_URL=https://w.example\nWORK_API_TOKEN='abc'\n")
             self.assertEqual(("https://w.example", "abc"),
                              api.config({"AGENT_RUN_ENV": str(f), "HOME": d}))
+
+    def test_reader_prefers_the_coordinators_login(self):
+        # A host's runner token can be limited to runs, so it may not read items.
+        runner_env = "WORK_API_URL=https://runner.example\nWORK_API_TOKEN=runner\n"
+        work_env = "WORK_API_URL=https://work.example\nWORK_API_TOKEN=coordinator\n"
+        given = {"WORK_API_URL": "https://env.example", "WORK_API_TOKEN": "env"}
+        for env, files, expected in (
+                ({}, {"agent-run": runner_env, "work": work_env}, ("https://work.example", "coordinator")),
+                ({}, {"agent-run": runner_env}, ("https://runner.example", "runner")),
+                (given, {"agent-run": runner_env, "work": work_env}, ("https://env.example", "env"))):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as home:
+                for folder, text in files.items():
+                    path = Path(home, ".config", folder, "env")
+                    path.parent.mkdir(parents=True)
+                    path.write_text(text)
+                with mock.patch.dict(os.environ, {"HOME": home, **env}, clear=True):
+                    client = api.reader()
+                self.assertEqual(expected, (client.url, client.token))
+                self.assertEqual(10, client.timeout)  # a start waits for it
 
     def test_retry_stops_at_deadline(self):
         calls = []
