@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- When the runner dies after its worker had finished, the report holds the worker's final message (`report.out`), not
+  only the tail of the log. Until now that was so only for runs as `vibe`; for the others the finished report stayed
+  in a file on the host.
+- `gc` recognises work that was pushed after a rebase (same author, author date and changed lines) and names it in the
+  reason. It removes such attempts only with `AGENT_RUN_GC_REBASED=1`; without it nothing more is deleted than before.
 - `resync` after a restore of the work app sends the attempts oldest first instead of by name, and exits 1 with the
   number of attempts the app refused or whose result was not delivered. A clerk (`merge-<job>`) used to go before its
   job, was refused, and `resync` still reported success; the app then started a second clerk for merged work.

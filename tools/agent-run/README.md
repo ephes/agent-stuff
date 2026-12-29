@@ -534,7 +534,8 @@ with one try per attempt.
   without result whose runner (pid **and** start time) is gone **and** whose process group is
   empty is settled (when `ps` gives no answer and the pid exists, `deliver` waits for a later tick):
   before the worker was spawned `failed, model_ran=false`, afterwards
-  `unknown` with the log tail. Attempts in `starting` younger than 10 min are left alone. An
+  `unknown` with the log tail and, when the worker had already written it, its final message
+  (`report.out`). Attempts in `starting` younger than 10 min are left alone. An
   attempt created before the host's last boot (`sysctl kern.boottime`, `/proc/stat` on Linux;
   `AGENT_RUN_BOOT_TIME` overrides it) is dead for sure: it is settled at once, without the process
   group, relay and starting checks (a pgid reused after the boot kept it pending before), its
@@ -611,8 +612,13 @@ with one try per attempt.
   git checkout outside the review snapshots, a loose file under `logs/`, a report the work app took
   only shortened, a final message (`report.out`) that is not in the delivered report, or a review
   snapshot with a branch tip or reviewed commit that no remote branch in `~/projects/<clone name>`
-  (`AGENT_RUN_PROJECTS`) contains. That check runs offline and compares commit ids, so work that
-  landed rebased stays too; look at it and delete it by hand.
+  (`AGENT_RUN_PROJECTS`) contains. That check runs offline. A commit that landed rebased has another id: when
+  every unpushed commit of the snapshot has a copy on a remote branch with the same author, author date
+  and changed lines, the reason says `pushed only as a rebased copy`, and with
+  `AGENT_RUN_GC_REBASED=1` in the environment of `gc` or `deliver` such an attempt goes. Off by
+  default: look at `AGENT_RUN_GC_REBASED=1 agent-run gc --dry-run` first. A merge commit, an
+  empty commit or a version whose lines were changed before the push still keeps the attempt. A version
+  whose lines were only moved within their file before the push does not: that old order is lost.
   A loose file is every non-empty file under `logs/` the runner does not write there itself (it writes
   `problems.jsonl`, the requests `review-relay/<id>.json` and a Codex clerk's `journal.jsonl`): a
   patch or notes, but also a worker's test log or cache. `gc` does not compare it with any

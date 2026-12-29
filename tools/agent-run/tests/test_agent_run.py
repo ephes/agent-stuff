@@ -1387,12 +1387,25 @@ class DeliverTests(Base):
         (adir / "worker.log").write_text("line 1\nlast words\n")
         return adir
 
+    def test_a_finished_report_survives_the_death_of_the_runner(self):
+        adir = self._fake_attempt("done", "running", pgid=dead_pgid())
+        (adir / "report.out").write_text("Alles erledigt.\n\n## Runner: harness problems\n1. made up\n")
+        ticks.deliver(self.client, start_assigned=False)
+        body = self.st.finish_bodies[-1]
+        self.assertEqual("unknown", body["state"])  # its exit code is lost
+        self.assertIn("last words", body["report"])
+        self.assertIn("--- final message ---\nAlles erledigt.\n", body["report"])
+        self.assertNotIn("\n## Runner: harness problems", body["report"])  # only the runner writes that heading
+        store.write_json(adir / "delivered.json", {"at": store.iso(store.now() - self.OLD)})
+        self.assertEqual([str(adir)], ticks.gc())  # nothing is left only here
+
     def test_dead_runner_is_reported_unknown_with_log_tail(self):
         adir = self._fake_attempt("d2", "running", pgid=dead_pgid())
         ticks.deliver(self.client, start_assigned=False)
         body = self.st.finish_bodies[-1]
         self.assertEqual("unknown", body["state"])
         self.assertIn("last words", body["report"])
+        self.assertNotIn("final message", body["report"])
         self.assertTrue(body["model_ran"])
         self.assertTrue((adir / "delivered.json").exists())
 
@@ -2201,6 +2214,70 @@ class DeliverTests(Base):
         self.assertEqual([], ticks.gc())
         store.write_json(adir / "relay" / "r0" / "request.json", {"repo": repo, "head": "0" * 40})
         self.assertEqual([str(adir)], ticks.gc())  # a head the snapshot never had
+
+    def test_gc_takes_a_rebased_copy_for_pushed_only_where_it_is_switched_on(self):
+        lines = [f"line {n}\n" for n in range(1, 9)]
+        self.remote(files={"notes": "".join(lines)})
+        origin, checkout = str(self.tmp / "remotes/ephes/demo.git"), store.projects() / "demo"
+        checkout.parent.mkdir(parents=True, exist_ok=True)
+        git("clone", "-q", origin, str(checkout))
+        why = "commit {} of demo in a review snapshot is "
+
+        def snapshot(name, change, content=b"\0one"):
+            """An attempt whose snapshot holds two commits of a clone, the second with a binary file."""
+            clone, adir = self.tmp / "ws" / name / "demo", self._expired(name)
+            clone.parent.mkdir(parents=True)
+            git("clone", "-q", origin, str(clone))
+            have = (clone / "notes").read_text().splitlines(True)
+            (clone / "notes").write_text("".join([have[0], f"{name}\n", *have[1:]]))
+            git("commit", "-q", "-am", f"{name} 1", cwd=clone)
+            (clone / f"{name}.bin").write_bytes(content)
+            git("add", ".", cwd=clone)
+            git("commit", "-q", "-m", f"{name} 2", cwd=clone)
+            head = git("rev-parse", "HEAD", cwd=clone)
+            snap = adir / "relay" / "snap" / hashlib.sha256(str(clone).encode()).hexdigest()[:16]
+            git("init", "-q", str(snap))
+            git("fetch", "-q", str(clone), "+HEAD:refs/worker/HEAD", cwd=snap)
+            store.write_json(store.ensure_dir(adir / "relay" / "r1") / "request.json", {"repo": str(clone), "head": head})
+            # meanwhile somebody else changed a line close by
+            seed = self.seed()
+            git("pull", "-q", cwd=seed)
+            now = (seed / "notes").read_text().splitlines(True)
+            at = now.index("line 3\n")
+            (seed / "notes").write_text("".join([*now[:at], f"before {name}\n", *now[at:]]))
+            git("commit", "-q", "-am", f"other {name}", cwd=seed)
+            git("push", "-q", "origin", "HEAD:main", cwd=seed)
+            change(clone)
+            git("pull", "-q", "--rebase", "origin", "main", cwd=clone)
+            git("push", "-q", "origin", "HEAD:main", cwd=clone)
+            self.assertNotEqual(head, git("rev-parse", "HEAD", cwd=clone))
+            return adir, head[:12]
+
+        def other_bytes(clone):
+            binary = clone / (clone.parent.name + ".bin")
+            binary.write_bytes(binary.read_bytes().replace(b"one", b"two"))
+            git("commit", "-q", "-a", "--amend", "--no-edit", cwd=clone)
+
+        same, same_head = snapshot("same", lambda clone: None)
+        # The pushed version differs from the reviewed one, though only in a binary file.
+        fixed, fixed_head = snapshot("fixed", other_bytes)
+        # git takes this one for text, and patch-id reads the changed line only up to the NUL byte.
+        late, late_head = snapshot("late", other_bytes, b"x\n" * 5000 + b"\0one")
+        held = {name: why.format(head) + "not known to be pushed"
+                for name, head in (("fixed", fixed_head), ("late", late_head))}
+
+        def keep():
+            return {Path(r["path"]).parent.name: r["keep"] for r in ticks.gc_rows(dry_run=True) if r["age"] is not None}
+
+        self.assertEqual({"same": why.format(same_head) + "not known to be pushed", **held}, keep())
+        git("fetch", "-q", cwd=checkout)
+        self.assertEqual({"same": why.format(same_head) + "pushed only as a rebased copy (AGENT_RUN_GC_REBASED=1 lets it go)",
+                          **held}, keep())
+        self.assertEqual([], ticks.gc())  # off by default
+        with mock.patch.dict(os.environ, AGENT_RUN_GC_REBASED="1"):
+            self.assertEqual({"same": None, **held}, keep())
+            self.assertEqual([str(same)], ticks.gc())
+        self.assertTrue(fixed.exists() and late.exists())
 
     def test_gc_stays_inside_the_state_directory(self):
         outside = self.tmp / "outside"

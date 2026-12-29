@@ -98,10 +98,9 @@ def dead_attempt_result(adir, att, model_ran=True, rebooted=None):
             **extra))
     report = (f"({why}runner ended without a result; state unknown)\n--- log tail ---\n"
               + problems.neutralize(store.tail(adir / "worker.log")))
-    if att.get("run_as") == "vibe":
-        text = (adir / "report.out").read_text(errors="replace") if (adir / "report.out").is_file() else ""
-        if text.strip():
-            report += "\n--- final message (from the starter) ---\n" + problems.neutralize(text)
+    text = (adir / "report.out").read_text(errors="replace") if (adir / "report.out").is_file() else ""
+    if text.strip():  # the worker was done (or got this far) before the runner died
+        report += "\n--- final message ---\n" + problems.neutralize(text)
     report += problems.section(adir)
     if (adir / vibe.BUNDLE).exists():
         report += f"\n\nRunner: its commits are in {adir / vibe.BUNDLE} (not handed off, not checked).\n"

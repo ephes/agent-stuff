@@ -45,6 +45,7 @@ RESULTS = "relay"           # under <attempt> (outside the sandbox's writable pa
 MAX_REQUESTS = 40           # per attempt
 MAX_REQUEST_BYTES = 4096
 READY_WAIT_S = float(os.environ.get("AGENT_RUN_RELAY_READY_WAIT", "15"))
+REBASED_ENV = "AGENT_RUN_GC_REBASED"   # "1": gc also takes snapshots whose commits are pushed as rebased copies
 POLL_S = float(os.environ.get("AGENT_RUN_RELAY_POLL", "1"))
 
 ID_RE = re.compile(r"^[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$")
@@ -167,7 +168,9 @@ def unpublished(adir):
     """Why the review snapshots of ``adir`` may hold the only copy of a commit, else None. Every
     branch tip fetched from the worker's clone and every reviewed head (a later fetch replaces the
     tips of a rebased branch) must be on a remote branch the owner's checkout
-    ``<projects>/<clone name>`` knows; git never runs in the worker's clone."""
+    ``<projects>/<clone name>`` knows; git never runs in the worker's clone. With REBASED_ENV=1 it is
+    enough that the change of each of its unpushed commits is there (``_same_changes``)."""
+    rebased = None
     root = results_dir(adir) / "snap"
     snaps = sorted(root.iterdir()) if root.is_dir() else []
     names, heads = {}, {}
@@ -193,9 +196,47 @@ def unpublished(adir):
             found = subprocess.run(["git", "-C", str(store.projects() / name), "rev-list", "-1", tip,
                                     "--not", "--remotes"], env=_git_env(), capture_output=True,
                                    text=True, timeout=600)
-            if found.returncode != 0 or found.stdout.strip():
+            if found.returncode == 0 and not found.stdout.strip():
+                continue
+            if not _same_changes(snap, store.projects() / name, tip):
                 return f"commit {tip[:12]} of {name} in a review snapshot is not known to be pushed"
-    return None
+            rebased = rebased or (f"commit {tip[:12]} of {name} in a review snapshot is pushed only as a"
+                                  f" rebased copy ({REBASED_ENV}=1 lets it go)")
+    return None if os.environ.get(REBASED_ENV) == "1" else rebased
+
+
+def _same_changes(snap, checkout, tip):
+    """Whether every commit of ``tip`` that is on no remote branch of ``checkout`` has a copy there with the
+    same author, author date and changed lines per file. The lines around them do not count, a rebase
+    changes those (nearly always in a changelog), and so a copy with the same lines at another place in
+    the file counts too. A merge or an empty commit has no patch and never counts as copied."""
+    def log(repo, *what):
+        out = subprocess.run(["git", "-C", str(repo), "log", "--format=%H %at %ae", *what], env=_git_env(),
+                             capture_output=True, text=True, errors="replace", timeout=600)
+        return [line.split(" ", 1) for line in out.stdout.splitlines()] if out.returncode == 0 else []
+
+    pushed = dict(log(checkout, "--remotes"))
+    own = {sha: author for sha, author in log(snap, tip) if sha not in pushed}
+    if not pushed or not own:
+        return False
+    copies = _patch_ids(checkout, [sha for sha, author in pushed.items() if author in own.values()])
+    there = {(pushed[sha], patch) for sha, patch in copies.items()}
+    patches = _patch_ids(snap, list(own))
+    return all((author, patches.get(sha)) in there for sha, author in own.items())
+
+
+def _patch_ids(repo, shas):
+    """``{commit: patch id}``; a commit without a patch (a merge, an empty one) is left out."""
+    env = _git_env()
+    # --full-index: a binary file counts with the ids of its contents.
+    diff = subprocess.run(["git", "-C", str(repo), "-c", "core.fsmonitor=false", "diff-tree", "--stdin", "-p", "-U0",
+                           "--root", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames"],
+                          input="".join(f"{sha}\n" for sha in shas).encode(), env=env, capture_output=True, timeout=600)
+    ids = subprocess.run(["git", "patch-id", "--verbatim"], input=diff.stdout, env=env, capture_output=True,
+                         timeout=600)
+    if diff.returncode or ids.returncode or b"\0" in diff.stdout:  # patch-id reads a line only up to a NUL byte
+        return {}
+    return {sha: patch for patch, sha in (line.split() for line in ids.stdout.decode().splitlines())}
 
 
 def harness_argv(req, adir, snap, rid):
